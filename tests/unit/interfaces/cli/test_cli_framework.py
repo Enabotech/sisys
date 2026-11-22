@@ -21,6 +21,7 @@ import typer
 from typer.testing import CliRunner
 
 from src.interfaces.cli import _params
+from tests.unit.interfaces.cli._ansi_helpers import strip_ansi
 
 runner = CliRunner()
 
@@ -55,7 +56,7 @@ class TestCreateCliAppFactory:
         result = runner.invoke(create_cli_app(stub), ["--help"])
         assert result.exit_code == 0, result.output
         for module_name in _SIX_MODULES:
-            assert module_name in result.output, f"--help 缺模块 {module_name}: {result.output}"
+            assert module_name in strip_ansi(result.output), f"--help 缺模块 {module_name}: {result.output}"
 
     @pytest.mark.parametrize("module_name", list(_SIX_MODULES))
     def test_each_module_help_reachable(self, module_name: str) -> None:

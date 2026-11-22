@@ -24,6 +24,8 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
+from tests.unit.interfaces.cli._ansi_helpers import strip_ansi
+
 runner = CliRunner()
 
 _DOC_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
@@ -252,21 +254,21 @@ class TestDocumentCommandGroupMount:
         app = _build_app({})
         result = runner.invoke(app, ["document", "upload", "--help"])
         assert result.exit_code == 0
-        assert "--file" in result.output
+        assert "--file" in strip_ansi(result.output)
 
     def test_parse_help_exit_zero(self) -> None:
         """sisys document parse --help 自描述可达（AC-5）。"""
         app = _build_app({})
         result = runner.invoke(app, ["document", "parse", "--help"])
         assert result.exit_code == 0
-        assert "--id" in result.output
+        assert "--id" in strip_ansi(result.output)
 
     def test_version_subcommand_removed(self) -> None:
         """version 子命令已随重写移除（7-1-DF5 归宿——旧命令面不可达）。"""
         app = _build_app({})
         result = runner.invoke(app, ["document", "--help"])
         assert result.exit_code == 0
-        assert "version" not in result.output
+        assert "version" not in strip_ansi(result.output)
 
     def test_default_format_table_rendering(self, tmp_path: Path) -> None:
         """缺省 --format=table 渲染（R1-F30 锚在命令面落地）。"""

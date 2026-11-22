@@ -23,6 +23,7 @@ from typer.testing import CliRunner
 
 from src.application.skills.skill_manifest import SLUG_TO_TOOL_ID
 from src.interfaces.cli.main import create_cli_app
+from tests.unit.interfaces.cli._ansi_helpers import strip_ansi
 
 runner = CliRunner()
 
@@ -372,4 +373,4 @@ class TestToolCommandGroupMount:
         app = _build_app(**_tool_services())
         result = runner.invoke(app, args)
         assert result.exit_code == 0
-        assert anchor in result.output
+        assert anchor in strip_ansi(result.output)

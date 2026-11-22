@@ -22,6 +22,7 @@ import typer
 from typer.testing import CliRunner
 
 from src.interfaces.cli.main import create_cli_app
+from tests.unit.interfaces.cli._ansi_helpers import strip_ansi
 
 runner = CliRunner()
 
@@ -254,10 +255,10 @@ class TestAgentPlanCommandMount:
         app = _build_app(**_agent_plan_services())
         result = runner.invoke(app, ["agent", "run", "--help"])
         assert result.exit_code == 0
-        assert "--task" in result.output
+        assert "--task" in strip_ansi(result.output)
 
     def test_plan_generate_help(self) -> None:
         app = _build_app(**_agent_plan_services())
         result = runner.invoke(app, ["plan", "generate", "--help"])
         assert result.exit_code == 0
-        assert "--agent-id" in result.output
+        assert "--agent-id" in strip_ansi(result.output)
