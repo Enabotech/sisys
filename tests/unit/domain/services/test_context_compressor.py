@@ -384,7 +384,8 @@ class TestContextCompressorEdgeCases:
     """ContextCompressor 边界情况测试"""
 
     async def test_empty_docs_with_persisted_note(self) -> None:
-        """空文档列表但笔记已持久化时正常返回"""
+        """空文档列表但笔记已持久化时空语料早退（不调 LLM；ratio=1.0 完全压缩语义——
+        ratio 分母为 0 的旧链门禁恒拒缺陷修复后的演进断言）"""
         mock_llm = AsyncMock()
         mock_llm.generate = AsyncMock(return_value=LLMResponse(content="无相关内容"))
         mock_note_taker = AsyncMock(spec=PersistentNoteTaker)
@@ -402,7 +403,10 @@ class TestContextCompressorEdgeCases:
         )
 
         assert result.context is not None
-        assert result.original_token_count == 1
+        assert result.original_token_count == 0
+        assert result.compression_ratio == 1.0
+        assert result.quality_score == 1.0
+        mock_llm.generate.assert_not_awaited(), "空语料早退不应调用 LLM"
 
     async def test_single_doc_with_persisted_note(self) -> None:
         """单文档压缩"""

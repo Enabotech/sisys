@@ -38,8 +38,13 @@ logger = logging.getLogger(__name__)
 _COMPRESSION_RATIO_TARGET: float = 0.70
 _CONTEXT_SIZE_LIMIT: int = 2000
 _LLM_TEMPERATURE: float = 0.3
-_LLM_MAX_TOKENS: int = 2500
-_LLM_TIMEOUT: float = 60.0
+# 思考模型兼容预算：reasoning 计入 completion tokens（实测 glm-5.3-flash 压缩
+# 场景 reasoning 约 1400 字符≈消耗 1400+ tokens）——产出预算 2500 时思考链
+# 耗尽预算致 content 空→压缩降级→ratio=0 门禁拒；4400 = 思考余量 1900 +
+# 压缩产物预算 2500（UDMR 默认思考模型下压缩链可用；非思考模型 max_tokens
+# 上限宽松不收紧产物）
+_LLM_MAX_TOKENS: int = 4400
+_LLM_TIMEOUT: float = 120.0
 _KEY_ENTITY_LIMIT: int = 20
 _DOCUMENT_CONTEXT_LIMIT: int = 20
 _DOCUMENT_PREVIEW_CHARS: int = 500
@@ -134,6 +139,25 @@ class ContextCompressor:
             raise EntityValidationError(
                 message="Compression requires persistent note to be persisted first",
                 context={"service": "ContextCompressor", "note_id": str(persistent_note.note_id)},
+            )
+
+        # 0.5 空语料早退：零文档无可压缩内容——ratio 分母为 0 语义无意义
+        # （门禁 1-x/max(0,1) 恒≤0 必拒）；产出仅含查询锚的最小上下文，
+        # ratio 视作 1.0（无可压缩内容即完全压缩——7-1 checkpoint 最小前置
+        # retrieved_docs=[] 形态），并跳过 LLM 调用与质量评估
+        if not retrieved_docs:
+            empty_context = self._build_context("", query)
+            await self._cache_compressed(persistent_note.note_id, empty_context)
+            return CompressedContext(
+                context=empty_context,
+                compression_ratio=1.0,
+                quality_score=1.0,
+                token_count=self._estimate_chars_tokens(empty_context),
+                original_token_count=0,
+                persistent_note_ref=str(persistent_note.note_id),
+                query=query,
+                key_entities=persistent_note.entities[:_KEY_ENTITY_LIMIT],
+                rerun_count=0,
             )
 
         # 获取关键实体（Top-20）

@@ -2054,7 +2054,12 @@ def bootstrap() -> None:
             tenant_id=str(MVP_TENANT_ID),
         ),
         module="src.application.services.traceability_tree_service",
-        lifetime=Lifetime.SINGLETON,
+        # Story 7-2（AC-7 R1 重设计）：SINGLETON→SCOPED 迁移——捕获主体兑现触发器
+        # 注记（SINGLETON 捕获 strategic_archive_service/document_repository 等 SCOPED
+        # 依赖）；机制诚实注记：clear_scoped 生产未接线（resolver.py :253）下
+        # SCOPED≡SINGLETON 行为等价——本迁移为生命周期声明语义正确化（未来接线
+        # 自动生效），真实 per-request 隔离归 clear_scoped 接线专项（7-2-DF8/OD-15）
+        lifetime=Lifetime.SCOPED,
         owner="platform",
         tags=("traceability", "tree", "application"),
     )
@@ -2069,7 +2074,9 @@ def bootstrap() -> None:
             tree_service=resolver.resolve("traceability_tree_service"),
         ),
         module="src.application.use_cases.get_traceability_tree",
-        lifetime=Lifetime.SINGLETON,
+        # Story 7-2（AC-7 R1 重设计）：SINGLETON→SCOPED 迁移——消费面与捕获主体
+        # （traceability_tree_service）双对象一并兑现（仅迁 use_case 不解决捕获）
+        lifetime=Lifetime.SCOPED,
         owner="platform",
         tags=("traceability", "use_case", "application"),
     )

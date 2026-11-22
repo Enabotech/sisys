@@ -26,11 +26,16 @@ def test_ports_registered() -> None:
 
 @pytest.mark.parametrize("name", PORT_NAMES)
 def test_spec_metadata(name: str) -> None:
-    """断言族 2：spec 元数据（version v1.0.0 / SINGLETON / owner / tags 含 traceability）."""
+    """断言族 2：spec 元数据（version v1.0.0 / lifetime / owner / tags 含 traceability）.
+
+    Story 7-2（AC-7 R1 重设计）迁移注记：双对象 SINGLETON→SCOPED（长驻 REST 面
+    生命周期声明语义正确化——SINGLETON 捕获 SCOPED 依赖触发器注记兑现；
+    clear_scoped 未接线下行为等价，声明面断言随迁移同步演进）.
+    """
     spec = _global_registry.get(name)
     assert spec is not None
     assert spec.version == "v1.0.0", f"{name} 版本应为 v1.0.0，实际 {spec.version}"
-    assert spec.lifetime == Lifetime.SINGLETON, f"{name} 应 SINGLETON（无状态聚合读），实际 {spec.lifetime}"
+    assert spec.lifetime == Lifetime.SCOPED, f"{name} 应 SCOPED（7-2 长驻面迁移），实际 {spec.lifetime}"
     assert spec.owner, f"{name} owner 应非空"
     assert "traceability" in spec.tags, f"{name} tags 应含 traceability，实际 {spec.tags}"
 

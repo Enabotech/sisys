@@ -12,9 +12,20 @@ from fastapi.testclient import TestClient
 
 from src.domain.ports.audit_repository import AuditSearchCriteria, AuditSearchResult
 from src.domain.ports.audit_service import AuditRecord
+from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.audit import create_audit_router
 from src.interfaces.api.exception_handlers import register_exception_handlers
 from src.interfaces.api.middleware.exception_context import ExceptionContextMiddleware
+
+
+def _auth_override() -> TokenPayload:
+    """认证 override stub（Story 7-2 audit 5 端点补挂认证后的测试装配——R8-1 同款形态）."""
+    return TokenPayload(
+        user_id=uuid4(),
+        username="audit-test-user",
+        roles=("admin",),
+        exp=datetime(2099, 1, 1, tzinfo=timezone.utc),
+    )
 
 
 class FakeAuditRepository:
@@ -182,6 +193,7 @@ def app(fake_repo: FakeAuditRepository, fake_service: FakeAuditService) -> FastA
         create_audit_router(
             get_audit_service=lambda: fake_service,
             get_audit_repository=lambda: fake_repo,
+            get_current_user=_auth_override,
         )
     )
     return application
@@ -197,7 +209,7 @@ class TestSearchAuditLogs:
 
     def test_search_returns_empty_list(self, client: TestClient) -> None:
         """Test search returns empty when no logs exist."""
-        response = client.get("/audit/logs")
+        response = client.get("/api/v1/audit/logs")
         assert response.status_code == 200
         data = response.json()
         assert data["items"] == []
@@ -221,7 +233,7 @@ class TestSearchAuditLogs:
             "correlation_id": "corr-123",
         }
 
-        response = client.get("/audit/logs")
+        response = client.get("/api/v1/audit/logs")
 
         assert response.status_code == 200
         data = response.json()
@@ -248,7 +260,7 @@ class TestSearchAuditLogs:
                 "correlation_id": None,
             }
 
-        response = client.get("/audit/logs", params={"actor": "user-0"})
+        response = client.get("/api/v1/audit/logs", params={"actor": "user-0"})
 
         assert response.status_code == 200
         data = response.json()
@@ -288,7 +300,7 @@ class TestSearchAuditLogs:
             "correlation_id": None,
         }
 
-        response = client.get("/audit/logs", params={"action_type": "login"})
+        response = client.get("/api/v1/audit/logs", params={"action_type": "login"})
 
         assert response.status_code == 200
         data = response.json()
@@ -314,7 +326,7 @@ class TestSearchAuditLogs:
                 "correlation_id": None,
             }
 
-        response = client.get("/audit/logs", params={"offset": 2, "limit": 2})
+        response = client.get("/api/v1/audit/logs", params={"offset": 2, "limit": 2})
 
         assert response.status_code == 200
         data = response.json()
@@ -345,7 +357,7 @@ class TestGetAuditLog:
             "correlation_id": None,
         }
 
-        response = client.get(f"/audit/logs/{log_id}")
+        response = client.get(f"/api/v1/audit/logs/{log_id}")
 
         assert response.status_code == 200
         data = response.json()
@@ -354,7 +366,7 @@ class TestGetAuditLog:
 
     def test_get_log_invalid_uuid(self, client: TestClient) -> None:
         """Test get log with invalid UUID returns 400."""
-        response = client.get("/audit/logs/not-a-uuid")
+        response = client.get("/api/v1/audit/logs/not-a-uuid")
 
         assert response.status_code == 400
         data = response.json()
@@ -362,7 +374,7 @@ class TestGetAuditLog:
 
     def test_get_log_not_found(self, client: TestClient) -> None:
         """Test get log not found returns 404."""
-        response = client.get(f"/audit/logs/{uuid4()}")
+        response = client.get(f"/api/v1/audit/logs/{uuid4()}")
 
         assert response.status_code == 404
         data = response.json()
@@ -390,7 +402,7 @@ class TestVerifyIntegrity:
             "correlation_id": None,
         }
 
-        response = client.post("/audit/verify", json={})
+        response = client.post("/api/v1/audit/verify", json={})
 
         assert response.status_code == 200
         data = response.json()
@@ -430,7 +442,7 @@ class TestVerifyIntegrity:
             "correlation_id": None,
         }
 
-        response = client.post("/audit/verify", json={"log_ids": [str(log_id1), str(log_id2)]})
+        response = client.post("/api/v1/audit/verify", json={"log_ids": [str(log_id1), str(log_id2)]})
 
         assert response.status_code == 200
         data = response.json()
@@ -439,7 +451,7 @@ class TestVerifyIntegrity:
 
     def test_verify_invalid_log_id_format(self, client: TestClient) -> None:
         """Test verify with invalid log_id format returns 400."""
-        response = client.post("/audit/verify", json={"log_ids": ["not-a-uuid"]})
+        response = client.post("/api/v1/audit/verify", json={"log_ids": ["not-a-uuid"]})
 
         assert response.status_code == 400
         assert "Invalid log_id format" in response.json()["error"]["message"]
@@ -466,7 +478,7 @@ class TestGetArchiveStatus:
             "correlation_id": None,
         }
 
-        response = client.get("/audit/archive/status", params={"log_id": str(log_id)})
+        response = client.get("/api/v1/audit/archive/status", params={"log_id": str(log_id)})
 
         assert response.status_code == 200
         data = response.json()
@@ -476,14 +488,14 @@ class TestGetArchiveStatus:
 
     def test_get_archive_status_invalid_uuid(self, client: TestClient) -> None:
         """Test get archive status with invalid UUID returns 400."""
-        response = client.get("/audit/archive/status", params={"log_id": "invalid"})
+        response = client.get("/api/v1/audit/archive/status", params={"log_id": "invalid"})
 
         assert response.status_code == 400
         assert "Invalid log_id format" in response.json()["error"]["message"]
 
     def test_get_archive_status_not_found(self, client: TestClient) -> None:
         """Test get archive status not found returns 404."""
-        response = client.get("/audit/archive/status", params={"log_id": str(uuid4())})
+        response = client.get("/api/v1/audit/archive/status", params={"log_id": str(uuid4())})
 
         assert response.status_code == 404
 
@@ -511,7 +523,7 @@ class TestArchiveLogs:
             "correlation_id": None,
         }
 
-        response = client.post("/audit/archive", json={})
+        response = client.post("/api/v1/audit/archive", json={})
 
         assert response.status_code == 200
         data = response.json()
@@ -537,7 +549,7 @@ class TestArchiveLogs:
             "correlation_id": None,
         }
 
-        response = client.post("/audit/archive", json={"older_than_days": 10})
+        response = client.post("/api/v1/audit/archive", json={"older_than_days": 10})
 
         assert response.status_code == 200
         data = response.json()
@@ -563,7 +575,7 @@ class TestArchiveLogs:
             "correlation_id": None,
         }
 
-        response = client.post("/audit/archive", json={"older_than_days": 30})
+        response = client.post("/api/v1/audit/archive", json={"older_than_days": 30})
 
         assert response.status_code == 200
         data = response.json()
@@ -575,5 +587,5 @@ class TestAuditRouterPrefix:
 
     def test_router_has_correct_prefix(self, app: FastAPI) -> None:
         """Test router has /audit prefix."""
-        audit_paths = [r.path for r in app.routes if hasattr(r, "path") and r.path.startswith("/audit")]
+        audit_paths = [r.path for r in app.routes if hasattr(r, "path") and r.path.startswith("/api/v1/audit")]
         assert len(audit_paths) == 5  # 5 audit endpoints

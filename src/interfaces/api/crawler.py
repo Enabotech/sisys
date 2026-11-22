@@ -9,12 +9,14 @@ from __future__ import annotations
 import logging
 from typing import Any, cast
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
 
 from src.domain.exceptions import ServiceUnavailableError
 from src.domain.ports.crawler_client import CrawlerClientPort
 from src.domain.ports.resolver import get_resolver
+from src.domain.value_objects.token_payload import TokenPayload
+from src.interfaces.api.auth import get_current_user_dependency, oauth2_scheme
 
 logger = logging.getLogger(__name__)
 
@@ -107,16 +109,32 @@ class SupportedFormatsResponse(BaseModel):
 
 def create_crawler_router(
     get_crawler_client: Any | None = None,
+    get_current_user_override: Any | None = None,
 ) -> APIRouter:
     """创建 Crawler API 路由
 
     Args:
         get_crawler_client: 获取 CrawlerClientPort 实例的工厂函数（可选）
             默认使用 get_resolver().resolve("crawler_client")
+        get_current_user_override: 可选的认证依赖注入（返回 TokenPayload 的函数——
+            document_upload.py 先例参数名；缺省走 lazy resolve auth_service
+            三级 fallback。Story 7-2 R6 勘正：4 端点补挂认证）
 
     Returns:
         APIRouter 实例
     """
+    get_current_user = get_current_user_override
+    if get_current_user is None:
+
+        async def get_current_user(token: str | None = Depends(oauth2_scheme)) -> TokenPayload:
+            """三级 fallback 认证依赖（lazy resolve auth_service——document_upload 先例形态）."""
+            from src.domain.ports.auth_service import AuthServicePort
+            from src.domain.ports.resolver import get_resolver as _get_resolver
+
+            svc: AuthServicePort = _get_resolver().resolve("auth_service")
+            result: TokenPayload = await get_current_user_dependency(svc)(token)
+            return result
+
     router = APIRouter(prefix="/api/v1/crawler", tags=["crawler"])
 
     def _get_client() -> CrawlerClientPort:
@@ -132,7 +150,10 @@ def create_crawler_router(
         summary="提交爬取任务",
         description="提交一个新的爬取任务到 Crawler Service",
     )
-    async def submit_task(request: SubmitTaskRequest) -> SubmitTaskResponse:
+    async def submit_task(
+        request: SubmitTaskRequest,
+        current_user: TokenPayload = Depends(get_current_user),
+    ) -> SubmitTaskResponse:
         """提交爬取任务
 
         Args:
@@ -169,7 +190,10 @@ def create_crawler_router(
         summary="查询任务状态",
         description="查询指定爬取任务的状态信息",
     )
-    async def get_task_status(task_id: str) -> TaskStatusResponse:
+    async def get_task_status(
+        task_id: str,
+        current_user: TokenPayload = Depends(get_current_user),
+    ) -> TaskStatusResponse:
         """查询任务状态
 
         Args:
@@ -206,7 +230,10 @@ def create_crawler_router(
         summary="取消任务",
         description="取消指定的爬取任务",
     )
-    async def cancel_task(task_id: str) -> CancelTaskResponse:
+    async def cancel_task(
+        task_id: str,
+        current_user: TokenPayload = Depends(get_current_user),
+    ) -> CancelTaskResponse:
         """取消任务
 
         Args:
@@ -235,7 +262,9 @@ def create_crawler_router(
         summary="列出支持的文件格式",
         description="获取 Crawler Service 支持的文件格式列表",
     )
-    async def list_supported_formats() -> SupportedFormatsResponse:
+    async def list_supported_formats(
+        current_user: TokenPayload = Depends(get_current_user),
+    ) -> SupportedFormatsResponse:
         """列出支持的文件格式
 
         Returns:

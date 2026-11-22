@@ -53,10 +53,40 @@ class TestLifespanStartup:
     """Lifespan 启动路径测试"""
 
     def test_lifespan_starts_with_bootstrap(self) -> None:
-        """启动时 bootstrap() 应被调用"""
+        """未引导时启动应调用 bootstrap()（懒 bootstrap 幂等守卫——7-2 适配：
+        守卫探测 registry 关键端口已存在即跳过，需 patch 探测返回 None 模拟未引导态）"""
         with patch("src.composition_root.bootstrap") as mock_bootstrap:
             mock_bootstrap.return_value = None
 
+            with patch("src.domain.ports.registry._global_registry") as mock_registry:
+                mock_registry.get.return_value = None
+
+                with patch("src.domain.ports.resolver.get_resolver") as mock_get_resolver:
+                    mock_resolver = MagicMock()
+                    mock_poller = MagicMock()
+                    mock_poller.run = AsyncMock(return_value=None)
+                    mock_rabbitmq_publisher = MagicMock()
+                    mock_rabbitmq_publisher.connect = AsyncMock(return_value=None)
+                    mock_resolver.resolve.side_effect = lambda name: {
+                        "rabbitmq_publisher": mock_rabbitmq_publisher,
+                        "outbox_poller": mock_poller,
+                    }[name]
+                    mock_get_resolver.return_value = mock_resolver
+
+                    app = FastAPI()
+
+                    async def run_test():
+                        async with _lifespan(app):
+                            pass
+
+                    asyncio.run(run_test())
+
+                    mock_bootstrap.assert_called_once()
+
+    def test_lifespan_skips_bootstrap_when_registry_ready(self) -> None:
+        """registry 已引导时启动跳过 bootstrap（幂等守卫——防 lambda 工厂
+        spec 不幂等的 ConflictError，main_cli/agent_cli 先例同款）"""
+        with patch("src.composition_root.bootstrap") as mock_bootstrap:
             with patch("src.domain.ports.resolver.get_resolver") as mock_get_resolver:
                 mock_resolver = MagicMock()
                 mock_poller = MagicMock()
@@ -77,7 +107,8 @@ class TestLifespanStartup:
 
                 asyncio.run(run_test())
 
-                mock_bootstrap.assert_called_once()
+                # 真实 registry 已由 conftest 引导（agent_workflow_use_case 在位）——守卫应短路
+                mock_bootstrap.assert_not_called()
 
 
 class TestLifespanShutdown:
@@ -115,30 +146,42 @@ class TestCreateAppWithTestClient:
     """使用 TestClient 测试完整 lifespan 周期"""
 
     def test_test_client_triggers_lifespan(self) -> None:
-        """TestClient 应触发 lifespan 上下文"""
+        """TestClient 应触发 lifespan 上下文（7-2 适配：create_app 装配段挂载激活
+        4 router 需扩展 resolve mock 面 + patch registry 探测模拟未引导态）"""
         with patch("src.composition_root.bootstrap") as mock_bootstrap:
             with patch("src.composition_root.shutdown"):
-                with patch("src.domain.ports.resolver.get_resolver") as mock_get_resolver:
-                    mock_resolver = MagicMock()
-                    mock_poller = MagicMock()
-                    mock_poller.run = AsyncMock(return_value=None)
-                    mock_poller.stop = MagicMock()
-                    mock_rabbitmq_publisher = MagicMock()
-                    mock_rabbitmq_publisher.connect = AsyncMock(return_value=None)
-                    mock_resolver.resolve.side_effect = lambda name: {
-                        "rabbitmq_publisher": mock_rabbitmq_publisher,
-                        "outbox_poller": mock_poller,
-                    }[name]
-                    mock_get_resolver.return_value = mock_resolver
+                with patch("src.domain.ports.registry._global_registry") as mock_registry:
+                    mock_registry.get.return_value = None
 
-                    app = create_app()
-                    with TestClient(app):
-                        pass  # TestClient 进入 lifespan
+                    with patch("src.domain.ports.resolver.get_resolver") as mock_get_resolver:
+                        mock_resolver = MagicMock()
+                        mock_poller = MagicMock()
+                        mock_poller.run = AsyncMock(return_value=None)
+                        mock_poller.stop = MagicMock()
+                        mock_rabbitmq_publisher = MagicMock()
+                        mock_rabbitmq_publisher.connect = AsyncMock(return_value=None)
+                        mock_resolver.resolve.side_effect = lambda name: {
+                            "rabbitmq_publisher": mock_rabbitmq_publisher,
+                            "outbox_poller": mock_poller,
+                            "auth_service": MagicMock(),
+                            "role_repo": MagicMock(),
+                            "user_role_repo": MagicMock(),
+                            "metrics": MagicMock(),
+                            "audit_service": MagicMock(),
+                            "audit_repository": MagicMock(),
+                            "exception_metrics": MagicMock(),
+                        }[name]
+                        mock_get_resolver.return_value = mock_resolver
 
-                    # 验证 bootstrap 被调用
-                    mock_bootstrap.assert_called_once()
-                    # 验证 poller.run 被调用（通过 create_task）
-                    mock_poller.run.assert_called()
+                        app = create_app()
+                        with TestClient(app):
+                            pass  # TestClient 进入 lifespan
+
+                        # 验证 bootstrap 被调用（装配段+lifespan 双守卫独立探测，
+                        # mock 环境下两处均判未引导——至少一次即可）
+                        mock_bootstrap.assert_called()
+                        # 验证 poller.run 被调用（通过 create_task）
+                        mock_poller.run.assert_called()
 
 
 class TestLifespanCancelledError:

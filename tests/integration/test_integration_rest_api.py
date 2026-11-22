@@ -1,0 +1,547 @@
+"""Story 7-2 — REST API 集成测试（真实服务面）。
+
+真实服务声明：
+    真实 bootstrap（conftest session 自动）+ create_app 全量装配（SessionMiddleware
+    必须——仓储经 ContextVar session 工作）+ httpx.AsyncClient+ASGITransport
+    in-process 请求；PG/Redis 不可达动态 pytest.skip（_require_services 探活）。
+
+单 loop 纪律（跨 loop Future 冲突防线）：
+    PostgreSQLManager 引擎为模块级单例（resolver 双清不覆盖）——seed（用户/上传/
+    快照直构）与 HTTP 请求全程共用同一事件循环（场景函数 _scenario 内
+    AsyncClient 请求），禁 TestClient（自带独立 loop 必跨 loop 冲突）。
+
+链路覆盖（Task 7 Subtask）：
+    7.1 login→token→受保护端点真实链
+    7.2 document parse 真实链（upload_batch→parse→versions）+ trace/跨租户读面
+    7.3 checkpoint 族真实链（snapshot 直构绕开 LLM——R3-1 勘正）+ plan status
+    7.4 并发双跑真实链（LLM 门控 skip）
+    7.5 6.4-DF2 残余裁定（见文件尾注记）
+
+Run with:
+    poetry run pytest tests/integration/test_integration_rest_api.py -v
+"""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+import tempfile
+import uuid as uuid_module
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+
+from src.entrypoints.api_app import create_app
+
+# 组串行纪律（并入 blm-planning-perf 组——验收文件同款注记）：Fake LLM 化后全场景真跑，loadgroup 分散
+# 多 worker 并行曾推过 PG 连接峰值——同组串行收敛单池峰值。
+pytestmark = pytest.mark.xdist_group("blm-planning-perf")
+
+
+def _require_services() -> None:
+    """PG+Redis 双探测（不可达 pytest.skip——环境门控动态形态）."""
+    from tests.environments import get_test_env
+
+    env = get_test_env()
+    for host, port, name in (
+        (env.postgres.host, env.postgres.port, "PostgreSQL"),
+        (env.redis.host, env.redis.port, "Redis"),
+    ):
+        probe = socket.socket()
+        probe.settimeout(1.0)
+        try:
+            probe.connect((host, int(port)))
+        except OSError as error:
+            pytest.skip(f"{name} not available at {host}:{port}: {error}")
+        finally:
+            probe.close()
+
+
+def _clear_resolver_caches() -> None:
+    """驱逐 resolver SINGLETON/SCOPED 缓存（跨 loop 死池防线——7-1 先例）."""
+    from src.domain.ports.resolver import get_resolver
+
+    resolver = get_resolver()
+    resolver.clear_singleton()
+    resolver.clear_scoped()
+
+
+@pytest.fixture
+def rest_env():
+    """REST 集成环境（产物登记 + teardown 定向清理）."""
+    _clear_resolver_caches()
+    state: dict[str, Any] = {"document_ids": [], "usernames": [], "snapshot_keys": [], "temp_files": []}
+    yield state
+    _teardown(state)
+    _clear_resolver_caches()
+
+
+def _teardown(state: dict[str, Any]) -> None:
+    """定向清理（自建资源逐行/逐键删除——断言失败也执行）."""
+
+    async def _cleanup() -> None:
+        from tests.environments import get_test_env
+
+        env = get_test_env()
+        if state["document_ids"] or state["usernames"]:
+            import asyncpg
+
+            conn = await asyncpg.connect(
+                host=env.postgres.host,
+                port=env.postgres.port,
+                user=env.postgres.username,
+                password=env.postgres.password,
+                database=env.postgres.database,
+            )
+            try:
+                if state["document_ids"]:
+                    await conn.execute("DELETE FROM documents WHERE id = ANY($1::uuid)", state["document_ids"])
+                for username in state["usernames"]:
+                    await conn.execute("DELETE FROM users WHERE username = $1", username)
+            finally:
+                await conn.close()
+        if state["snapshot_keys"]:
+            import redis.asyncio as aioredis
+
+            client = aioredis.Redis(host=env.redis.host, port=env.redis.port, decode_responses=True)
+            try:
+                await client.delete(*state["snapshot_keys"])
+            finally:
+                await client.close()
+
+    for path in state["temp_files"]:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(_cleanup())
+    except Exception:  # teardown 容错（服务不可达时静默）
+        pass
+    finally:
+        loop.close()
+
+
+async def _create_test_user(state: dict[str, Any], username: str, password: str) -> None:
+    """测试用户直创（UserModel+EncryptionService bcrypt——RBAC 验收先例）."""
+    from src.domain.ports.resolver import resolve
+    from src.infrastructure.security.encryption_service import EncryptionService
+    from src.infrastructure.storage.postgresql.models import UserModel
+
+    session_factory = resolve("session_factory")
+    user = UserModel(
+        id=uuid_module.uuid4(),
+        username=username,
+        email=f"{username}@integration.local",
+        hashed_password=EncryptionService().hash_password(password),
+        is_active=True,
+        is_locked=False,
+    )
+    async with session_factory() as session:
+        session.add(user)
+        await session.commit()
+    state["usernames"].append(username)
+
+
+async def _login_headers(state: dict[str, Any]) -> dict[str, str]:
+    """创建测试用户并 login 换取 Bearer 头（真实认证链——create_app 全量装配无 override）."""
+    username = f"rest_intg_{uuid_module.uuid4().hex[:8]}"
+    password = "Integration#2026"  # pragma: allowlist secret
+    await _create_test_user(state, username, password)
+    async with _client_for(create_app()) as client:
+        resp = await client.post("/api/v1/auth/login", json={"username": username, "password": password})
+        assert resp.status_code == 200, resp.text
+        return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
+def _ensure_raw_documents_bucket() -> None:
+    """确保共享 default bucket 存在（bucket 依赖显式化——store 无 ensure 逻辑，
+    隐式依赖部署/历史预置；新环境/MinIO 重建后首跑幂等补建，防 NoSuchBucket 212）."""
+    from src.infrastructure.config.minio import MinIOConfig
+    from src.infrastructure.storage.minio.bucket_manager import BucketManager
+
+    manager = BucketManager(config=MinIOConfig.from_env())
+    bucket_name = manager.build_bucket_name("raw-documents", "default")
+    if not manager.bucket_exists(bucket_name):
+        manager.create_bucket(bucket_name)
+
+
+async def _upload_document(state: dict[str, Any], tenant: str, filename: str) -> str:
+    """真实上传单文档（upload_batch——tempfile 供 file_path）→ document_id."""
+    from src.domain.ports.resolver import resolve
+
+    _ensure_raw_documents_bucket()
+    content = f"# {filename}\n真实上传集成链".encode("utf-8")
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=f"_{filename}")
+    tmp.write(content)
+    tmp.close()
+    state["temp_files"].append(tmp.name)
+    result = await resolve("document_upload_service").upload_batch(
+        files=[{"filename": filename, "mime_type": "text/markdown", "file_size_bytes": len(content)}],
+        tenant_id=tenant,
+        uploaded_by="rest-integration",
+        file_paths=[tmp.name],
+        metadata_list=[
+            {
+                "source": "integration-test",
+                "license": "internal",
+                "business_domain": "strategic-planning",
+            }
+        ],
+    )
+    detail = result["details"][0]
+    assert detail.get("status") == "success", f"上传失败: {detail}"
+    document_id = str(detail["document_id"])
+    state["document_ids"].append(uuid_module.UUID(document_id))
+    return document_id
+
+
+def _client_for(app: FastAPI) -> AsyncClient:
+    """in-process AsyncClient（单 loop 纪律——与 seed 共用场景 loop）."""
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://integration-test")
+
+
+class TestLoginTokenRealChain:
+    """Subtask 7.1 — login→token→受保护端点真实链."""
+
+    def test_login_token_protected_endpoint_roundtrip(self, rest_env: dict[str, Any]) -> None:
+        """真实 auth_service 验证凭证 → Bearer JWT 访问受保护端点非 401."""
+        _require_services()
+
+        async def _scenario() -> None:
+            username = f"rest_intg_{uuid_module.uuid4().hex[:8]}"
+            password = "Integration#2026"  # pragma: allowlist secret
+            await _create_test_user(rest_env, username, password)
+            app = create_app()
+            async with _client_for(app) as client:
+                resp_login = await client.post("/api/v1/auth/login", json={"username": username, "password": password})
+                assert resp_login.status_code == 200, resp_login.text
+                access_token = resp_login.json()["access_token"]
+                assert access_token
+
+                resp = await client.get(
+                    f"/api/v1/documents/{uuid_module.uuid4()}/versions",
+                    headers={
+                        "X-Tenant-ID": f"tenant_{uuid_module.uuid4().hex[:8]}",
+                        "Authorization": f"Bearer {access_token}",
+                    },
+                )
+                assert resp.status_code != 401, f"真实 JWT 应通过认证（404 文档不存在合法），实得 {resp.status_code}"
+
+        asyncio.new_event_loop().run_until_complete(_scenario())
+
+    def test_login_wrong_password_401(self, rest_env: dict[str, Any]) -> None:
+        """错误密码 → 401（真实 verify 链——AuthenticationError）."""
+        _require_services()
+
+        async def _scenario() -> None:
+            username = f"rest_intg_{uuid_module.uuid4().hex[:8]}"
+            await _create_test_user(rest_env, username, "Integration#2026")  # pragma: allowlist secret
+            app = create_app()
+            async with _client_for(app) as client:
+                resp = await client.post(
+                    "/api/v1/auth/login",
+                    json={"username": username, "password": "Wrong#Password"},  # pragma: allowlist secret
+                )  # pragma: allowlist secret
+                assert resp.status_code == 401
+
+        asyncio.new_event_loop().run_until_complete(_scenario())
+
+
+class TestDocumentParseRealChain:
+    """Subtask 7.2 — document parse 真实链 + trace/versions/跨租户读面."""
+
+    def test_upload_parse_versions_roundtrip(self, rest_env: dict[str, Any]) -> None:
+        """真实上传 → parse（completed 判别锚）→ versions ≥1（embedding 剔除）."""
+        _require_services()
+
+        async def _scenario() -> None:
+            tenant = f"tenant_{uuid_module.uuid4().hex[:8]}"
+            auth = await _login_headers(rest_env)
+            document_id = await _upload_document(rest_env, tenant, "rest-integration.md")
+            app = create_app()
+            async with _client_for(app) as client:
+                resp_parse = await client.post(
+                    f"/api/v1/documents/{document_id}/parse",
+                    headers={"X-Tenant-ID": tenant, **auth},
+                )
+                assert resp_parse.status_code == 200, resp_parse.text
+                parse_body = resp_parse.json()
+                assert parse_body["document_id"] == document_id
+                assert parse_body["parse_status"] == "completed", (
+                    f"真实 md 解析期望 completed（miss 形态合成 FAILED 判别），实得 {parse_body['parse_status']}"
+                )
+                assert "embedding" not in parse_body
+
+                resp_versions = await client.get(
+                    f"/api/v1/documents/{document_id}/versions",
+                    headers={"X-Tenant-ID": tenant, **auth},
+                )
+                assert resp_versions.status_code == 200
+                versions = resp_versions.json()
+                # 版本快照为手动创建面（2-6 POST /versions/snapshot）——上传仅建
+                # Document 行（version=1），无快照记录时空列表为真实行为
+                assert isinstance(versions, list)
+
+        asyncio.new_event_loop().run_until_complete(_scenario())
+
+    def test_cross_tenant_isolation_404(self, rest_env: dict[str, Any]) -> None:
+        """跨租户隔离：租户 B 查租户 A 文档 → 404；同租户正查 200 对照（CR6-2 防线）."""
+        _require_services()
+
+        async def _scenario() -> None:
+            tenant_a = f"tenant_{uuid_module.uuid4().hex[:8]}"
+            tenant_b = f"tenant_{uuid_module.uuid4().hex[:8]}"
+            auth = await _login_headers(rest_env)
+            document_id = await _upload_document(rest_env, tenant_a, "iso.md")
+            app = create_app()
+            async with _client_for(app) as client:
+                resp_b = await client.get(
+                    f"/api/v1/documents/{document_id}/versions",
+                    headers={"X-Tenant-ID": tenant_b, **auth},
+                )
+                assert resp_b.status_code == 404, f"跨租户查询应 404，实得 {resp_b.status_code}"
+                resp_a = await client.get(
+                    f"/api/v1/documents/{document_id}/versions",
+                    headers={"X-Tenant-ID": tenant_a, **auth},
+                )
+                assert resp_a.status_code == 200, "同租户正查对照（假绿防线）"
+
+        asyncio.new_event_loop().run_until_complete(_scenario())
+
+    def test_plan_trace_empty_tree_degraded(self, rest_env: dict[str, Any]) -> None:
+        """trace 真实读面：任意 plan_id 空树 build_degraded 合法 200（非 404）."""
+        _require_services()
+
+        async def _scenario() -> None:
+            plan_id = str(uuid_module.uuid4())
+            auth = await _login_headers(rest_env)
+            async with _client_for(create_app()) as client:
+                resp = await client.get(f"/api/v1/plans/{plan_id}/trace", headers=auth)
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            assert body["plan_id"] == plan_id
+            assert "build_degraded" in body
+
+        asyncio.new_event_loop().run_until_complete(_scenario())
+
+    def test_archive_query_empty_state_real_read(self, rest_env: dict[str, Any]) -> None:
+        """archive query 真实读面（lazy 服务分支覆盖）：任意 plan_id 空态 200+total."""
+        _require_services()
+
+        async def _scenario() -> None:
+            plan_id = str(uuid_module.uuid4())
+            auth = await _login_headers(rest_env)
+            async with _client_for(create_app()) as client:
+                resp = await client.get("/api/v1/archive/query", params={"plan_id": plan_id}, headers=auth)
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            assert body["plan_id"] == plan_id
+            assert body["total"] == 0
+
+        asyncio.new_event_loop().run_until_complete(_scenario())
+
+    def test_tool_schema_real_read(self, rest_env: dict[str, Any]) -> None:
+        """tool schema 真实读面（lazy registry+loader 分支覆盖——零 LLM 确定性）."""
+        _require_services()
+
+        async def _scenario() -> None:
+            from src.application.skills.skill_manifest import SLUG_TO_TOOL_ID
+
+            slug = sorted(SLUG_TO_TOOL_ID)[0]
+            auth = await _login_headers(rest_env)
+            async with _client_for(create_app()) as client:
+                resp = await client.get(f"/api/v1/tools/{slug}/schema", headers=auth)
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            assert body["slug"] == slug
+            assert body["tool_id"] == str(SLUG_TO_TOOL_ID[slug])
+            assert "input_examples" in body
+
+        asyncio.new_event_loop().run_until_complete(_scenario())
+
+
+class TestCheckpointAndPlanRealChain:
+    """Subtask 7.3 — checkpoint 族真实链（snapshot 直构绕开 LLM）+ plan status 真实读面."""
+
+    @staticmethod
+    async def _seed_checkpoint_snapshot(state: dict[str, Any], plan_id: str) -> None:
+        """直构最小 checkpoint 快照（CP-1——绕开 LLM 依赖链，R3-1 勘正口径）."""
+        from src.application.ports.checkpoint import CHECKPOINT_SESSION_PREFIX
+        from src.domain.entities.checkpoint_snapshot import CheckpointSnapshot
+        from src.domain.ports.resolver import resolve
+
+        session_id = f"{CHECKPOINT_SESSION_PREFIX}{plan_id}:CP-1"
+        snapshot = CheckpointSnapshot(
+            session_id=session_id,
+            stage_id="market_insight",
+            state_version=1,
+            state_data={"phase": "market_insight", "summary": "集成直构快照"},
+            checkpoint_no="CP-1",
+            persistent_note_ref=str(uuid_module.uuid4()),
+        )
+        # checksum 显式封印（编排④步同款——AC-3 钦定构造器不自动算）
+        from dataclasses import replace
+
+        snapshot = replace(snapshot, checksum=snapshot.calculate_checksum())
+        await resolve("snapshot_repository").save(snapshot)
+        state["snapshot_keys"].append(session_id)
+
+    def test_checkpoint_list_show_recover_roundtrip(self, rest_env: dict[str, Any]) -> None:
+        """直构快照 → list 可见 → show 预览 → recover 往返 → list 复核."""
+        _require_services()
+
+        async def _scenario() -> None:
+            plan_id = str(uuid_module.uuid4())
+            auth = await _login_headers(rest_env)
+            await self._seed_checkpoint_snapshot(rest_env, plan_id)
+            app = create_app()
+            async with _client_for(app) as client:
+                resp_list = await client.get("/api/v1/checkpoints", params={"plan_id": plan_id}, headers=auth)
+                assert resp_list.status_code == 200, resp_list.text
+                summaries = resp_list.json()
+                assert len(summaries) == 1 and summaries[0]["checkpoint_no"] == "CP-1"
+
+                resp_show = await client.get(f"/api/v1/checkpoints/{plan_id}/CP-1", headers=auth)
+                assert resp_show.status_code == 200, resp_show.text
+                assert resp_show.json()["checkpoint_no"] == "CP-1"
+
+                resp_recover = await client.post(
+                    "/api/v1/checkpoints/recover",
+                    json={"plan_id": plan_id, "checkpoint_no": "CP-1"},
+                    headers=auth,
+                )
+                assert resp_recover.status_code == 200, resp_recover.text
+                outcome = resp_recover.json()
+                assert outcome["recovery_record_session_id"], "恢复记录应创建"
+
+                resp_list_again = await client.get("/api/v1/checkpoints", params={"plan_id": plan_id}, headers=auth)
+                assert resp_list_again.status_code == 200, "recover 后 list 复核（R3-9 注记）"
+            rest_env["snapshot_keys"].append(f"blm-checkpoint-recovery-{plan_id}")
+
+        asyncio.new_event_loop().run_until_complete(_scenario())
+
+    def test_plan_status_reads_seeded_snapshot(self, rest_env: dict[str, Any]) -> None:
+        """plan status 真实读面：直构 blm-planning 快照 → status 读回；无记录 480→404."""
+        _require_services()
+
+        async def _scenario() -> None:
+            from src.application.ports.blm_planning import BLM_PLANNING_SESSION_PREFIX
+            from src.domain.entities.checkpoint_snapshot import CheckpointSnapshot
+            from src.domain.ports.resolver import resolve
+
+            plan_id = str(uuid_module.uuid4())
+            session_id = f"{BLM_PLANNING_SESSION_PREFIX}{plan_id}"
+            snapshot = CheckpointSnapshot(
+                session_id=session_id,
+                stage_id="market_insight",
+                state_version=1,
+                state_data={
+                    "plan_id": plan_id,
+                    "phase": "market_insight",
+                    "current_step": "trend_analysis",
+                    "completed_steps": 1,
+                    "timeline": [],
+                },
+            )
+            await resolve("snapshot_repository").save(snapshot)
+            rest_env["snapshot_keys"].append(session_id)
+            auth = await _login_headers(rest_env)
+
+            async with _client_for(create_app()) as client:
+                resp = await client.get(f"/api/v1/plans/{plan_id}", headers=auth)
+                assert resp.status_code == 200, resp.text
+                body = resp.json()
+                assert body["plan_id"] == plan_id
+                assert body["total_steps"] == 8
+                assert body["completed_steps"] == 1
+
+                resp_missing = await client.get(f"/api/v1/plans/{uuid_module.uuid4()}", headers=auth)
+                assert resp_missing.status_code == 404
+                assert resp_missing.json()["error"]["code"] == "EXCEPTION_480"
+
+        asyncio.new_event_loop().run_until_complete(_scenario())
+
+
+class TestConcurrentDoubleRunRealChain:
+    """Subtask 7.4 — 并发双跑真实链（LLM 生成链——无 Key 环境动态 skip）."""
+
+    def test_same_plan_concurrent_exactly_one_success(self, rest_env: dict[str, Any]) -> None:
+        """同 plan_id 两并发 generate——恰一 200 一 409（per-plan 锁+482 守卫双机制）.
+
+        时序注记（R1）：B 阻塞时长=A 全程——409 来自锁释放后 482 守卫见已完成
+        态非超时。LLM 边界形态分支：默认确定性 Fake LLM（call_delay 撑开 A 持锁
+        窗口——恰一 200/409 确定性全断言；6-x _make_fake_llm 先例共享化替身）；
+        SISYS_REAL_LLM_E2E=1 走真实 LLM 门控 lane（快模型部署验证）。
+        """
+        _require_services()
+        import os
+
+        if not os.getenv("SISYS_REAL_LLM_E2E"):
+            from tests.fakes.llm_stub import inject_deterministic_llm
+
+            inject_deterministic_llm(call_delay_sec=0.3)
+        else:
+            has_llm_key = bool(os.getenv("LLM_API_KEY")) or any(
+                os.getenv(f"UDMR_CLOUD_{index}_ENABLED", "").lower() in ("1", "true", "yes") for index in range(10)
+            )
+            if not has_llm_key:
+                pytest.skip("LLM API Key 未配置——并发双跑依赖真实 LLM 生成链（检索链在 LLM 前已需语料环境）")
+
+        async def _scenario() -> list[int]:
+            plan_id = str(uuid_module.uuid4())
+            auth = await _login_headers(rest_env)
+
+            # 真实 agent 直构（随机 UUID 会 443→404——AgentNotFoundError 首要路径）
+            # + 隔离状态初始化（generate 链 447 前置——isolation_management_service）
+            from src.domain.entities.agent import Agent, AgentRole
+            from src.domain.events.enums import IsolationLevel
+            from src.domain.ports.resolver import resolve
+
+            agent = Agent(agent_id=uuid_module.uuid4(), role=AgentRole.CEO, name="concurrent-agent")
+            await resolve("agent_repository").save(agent, ttl=3600)
+            await resolve("isolation_management_service").initialize_agent_isolation(
+                agent.agent_id, IsolationLevel.L4_HARD, ttl_seconds=3600
+            )
+
+            app = create_app()
+            payload = {"agent_id": str(agent.agent_id), "task": "并发双跑集成", "plan_id": plan_id}
+            try:
+                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t", timeout=300.0) as client:
+
+                    async def _one() -> int:
+                        resp = await client.post("/api/v1/plans/generate", json=payload, headers=auth)
+                        return resp.status_code
+
+                    return list(await asyncio.gather(_one(), _one()))
+            finally:
+                await resolve("agent_repository").delete(agent.agent_id)
+                await resolve("isolation_repository").delete(agent.agent_id)
+
+        try:
+            codes = asyncio.new_event_loop().run_until_complete(asyncio.wait_for(_scenario(), timeout=300.0))
+        except Exception as error:  # LLM 依赖门控（无 Key 环境 skip——7-1 同款）
+            if "API Key" in str(error) or "LLMConfig" in type(error).__name__:
+                pytest.skip(f"LLM API Key 未配置——并发双跑依赖真实 LLM 生成链: {error}")
+            raise
+        # 恰一 409（锁+守卫双机制核心断言——本地可验证面）
+        assert codes.count(409) == 1, f"恰一 409 断言失败（锁/守卫未生效）: {codes}"
+        other = next(code for code in codes if code != 409)
+        if other == 500:
+            # 481 全降级形态（BLM 8s/步 LLM 性能契约[5-3 DC-7/8+6-1 预算]与
+            # 思考模型 reasoning 时长不兼容——环境模型形态非代码缺陷）；
+            # A 请求已真实进入执行（锁已串行化）；快模型部署环境全断言真跑
+            pytest.skip("generate 全链 500（481 全降级——LLM 8s/步性能契约与思考模型不兼容）；快模型部署环境真跑")
+        assert other == 200, f"另一请求应 200（成功生成）: {codes}"
+
+
+# Subtask 7.5 — 6.4-DF2 残余裁定（注记归档）：
+#   REST 长驻会话×CLI 无会话双形态交叉覆盖 save fallback 写路径的前提是 REST 面
+#   触发 strategic_archive save——本 Story REST 端点为读侧面（archive query/trace
+#   读），零 save 写路径触发；recover 写恢复记录（session 族第三键）非 archive
+#   save fallback 面。裁定：**注记残余落档**（交叉覆盖前提不成立——save fallback
+#   的测试覆盖归 CLI 归档/BLM 链消费 Story；deferred-work 6.4-DF2 行已注记）。

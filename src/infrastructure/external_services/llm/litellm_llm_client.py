@@ -264,6 +264,39 @@ class LitellmLLMClient(LLMClientPort):
                 config_key="api_key",
             )
 
+    def _merge_config(self, config: LLMConfig | None) -> LLMConfig:
+        """调用 config 与默认配置合并（调优型回落连接基底+完整型直用）.
+
+        domain/application 调用方（compressor/agent_workflow/blm_planning 等 5 服务
+        9 处）仅传调优参数的裸 LLMConfig（domain 层无 env 访问——连接字段属 infra
+        职责）；修复前的 ``config or self._config`` 整体替换语义会丢
+        api_key/endpoint 触发 332（UDMR-only 环境必现）。
+
+        合并语义（api_key 为连接凭据判别字段）：
+        - config.api_key 非空 → 完整连接配置（structured_generate 的 anthropic
+          通道切换先例——连接字段全取调用值，调优字段同步取调用值）；
+        - config.api_key 空 → 调优型（连接四字段取默认配置基底，调优三字段
+          temperature/max_tokens/timeout 取调用 config）。
+
+        Args:
+            config: 调用方传入配置（None 则直接用默认配置）
+
+        Returns:
+            合并后的调用配置。
+        """
+        if config is None or config.api_key:
+            return config or self._config
+        base = self._config
+        return LLMConfig(
+            api_type=base.api_type,
+            model=base.model,
+            endpoint=base.endpoint,
+            api_key=base.api_key,
+            temperature=config.temperature,
+            max_tokens=config.max_tokens,
+            timeout=config.timeout,
+        )
+
     def _build_acompletion_kwargs(
         self,
         prompt: str,
@@ -280,7 +313,7 @@ class LitellmLLMClient(LLMClientPort):
         Returns:
             litellm.acompletion() 关键字参数字典
         """
-        cfg = config or self._config
+        cfg = self._merge_config(config)
         messages: list[dict[str, Any]] = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
@@ -528,7 +561,7 @@ class LitellmLLMClient(LLMClientPort):
             TimeoutError: 请求超时
         """
         self._check_closed()
-        cfg = config or self._config
+        cfg = self._merge_config(config)
         self._validate_config(cfg)
 
         # 第 1 步：检查熔断器状态（快速失败，不发起网络请求）
@@ -610,7 +643,7 @@ class LitellmLLMClient(LLMClientPort):
             TimeoutError: 请求超时
         """
         self._check_closed()
-        cfg = config or self._config
+        cfg = self._merge_config(config)
         self._validate_config(cfg)
 
         # 第 1 步：检查熔断器状态

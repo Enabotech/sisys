@@ -10,10 +10,12 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from src.domain.exceptions import NotFoundError, ValidationError
+from src.domain.value_objects.token_payload import TokenPayload
+from src.interfaces.api.auth import get_current_user_dependency, oauth2_scheme
 
 # =============================================================================
 # Request/Response Models
@@ -124,19 +126,31 @@ class ArchiveResponse(BaseModel):
 def create_audit_router(
     get_audit_service,  # Callable that returns AuditServicePort
     get_audit_repository=None,  # Callable that returns AuditRepositoryPort
-    get_current_user=None,  # Optional auth dependency
+    get_current_user=None,  # Optional auth dependency（None 时 lazy resolve 三级 fallback）
 ) -> APIRouter:
     """创建审计日志路由.
 
     Args:
         get_audit_service: 获取审计服务的工厂函数
         get_audit_repository: 获取审计仓储的工厂函数（用于检索操作）
-        get_current_user: 可选的当前用户认证依赖
+        get_current_user: 可选的当前用户认证依赖（缺省走 lazy resolve auth_service——
+            document_upload.py 三级 fallback 先例同款）
 
     Returns:
         APIRouter 实例
     """
-    router = APIRouter(prefix="/audit", tags=["audit"])
+    if get_current_user is None:
+
+        async def get_current_user(token: str | None = Depends(oauth2_scheme)) -> TokenPayload:
+            """三级 fallback 认证依赖（lazy resolve auth_service——document_upload :158-163 先例形态）."""
+            from src.domain.ports.auth_service import AuthServicePort
+            from src.domain.ports.resolver import get_resolver
+
+            svc: AuthServicePort = get_resolver().resolve("auth_service")
+            result: TokenPayload = await get_current_user_dependency(svc)(token)
+            return result
+
+    router = APIRouter(prefix="/api/v1/audit", tags=["audit"])
 
     @router.get("/logs", response_model=AuditLogListResponse)
     async def search_audit_logs(
@@ -148,6 +162,7 @@ def create_audit_router(
         offset: int = 0,
         limit: int = 20,
         match_any: bool = False,
+        current_user: TokenPayload = Depends(get_current_user),
     ):
         """查询审计日志.
 
@@ -192,7 +207,7 @@ def create_audit_router(
         )
 
     @router.get("/logs/{log_id}", response_model=AuditLogResponse)
-    async def get_audit_log(log_id: str):
+    async def get_audit_log(log_id: str, current_user: TokenPayload = Depends(get_current_user)):
         """获取审计日志详情."""
         audit_repository = get_audit_repository()
         try:
@@ -220,7 +235,7 @@ def create_audit_router(
         )
 
     @router.post("/verify", response_model=IntegrityVerifyResponse)
-    async def verify_integrity(request: IntegrityVerifyRequest):
+    async def verify_integrity(request: IntegrityVerifyRequest, current_user: TokenPayload = Depends(get_current_user)):
         """批量验证日志完整性.
 
         SHA256 校验和验证，支持指定 log_ids 或全部
@@ -251,7 +266,7 @@ def create_audit_router(
         )
 
     @router.get("/archive/status", response_model=ArchiveStatusResponse)
-    async def get_archive_status(log_id: str):
+    async def get_archive_status(log_id: str, current_user: TokenPayload = Depends(get_current_user)):
         """查询归档状态."""
         audit_repository = get_audit_repository()
         try:
@@ -271,7 +286,7 @@ def create_audit_router(
         )
 
     @router.post("/archive", response_model=ArchiveResponse)
-    async def archive_logs(request: ArchiveRequest):
+    async def archive_logs(request: ArchiveRequest, current_user: TokenPayload = Depends(get_current_user)):
         """手动归档审计日志.
 
         归档超过指定天数的审计日志到 WORM 存储

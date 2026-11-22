@@ -212,9 +212,16 @@ class TestCompositionRootAssembly:
                 assert marker not in content, f"{file_path.name} 含抑制注释 {marker}（红线）"
 
     def test_openapi_unchanged(self) -> None:
-        """零 REST API 面（OD-5）：docs/api/openapi.yaml 无 BLM 路径新增。"""
+        """零 REST API 面守护（OD-5）——Story 7-2 到期演进。
+
+        6-1 时点红线：BLM 不进 REST API（7-2 前零入口）。Story 7-2 承载
+        BLM REST 面（/plans/generate 等契约补入——6.5a-DF1 清偿），红线
+        使命完成，演进为 BLM 端点契约要素存在性断言（operationId 守护）。
+        """
         openapi = REPO_ROOT / "docs" / "api" / "openapi.yaml"
         if not openapi.is_file():
             return  # 无 openapi 文件形态（零 API 面自然成立）
         content = openapi.read_text(encoding="utf-8")
-        assert "blm" not in content.lower(), "OD-5 红线：BLM 不进 REST API（7-2 才是入口 Story）"
+        # 7-2 演进断言：BLM 生成端点契约在位（此前为"blm" not in content——红线到期）
+        assert "/plans/generate:" in content, "7-2 承载后 BLM 生成端点契约应在 openapi.yaml"
+        assert "operationId: generatePlan" in content, "BLM 生成端点缺 operationId（契约要素）"

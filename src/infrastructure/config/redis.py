@@ -79,7 +79,7 @@ class RedisConfig:
             port=int(os.getenv("REDIS_PORT", "6379")),
             db=int(os.getenv("REDIS_DB", "0")),
             password=os.getenv("REDIS_PASSWORD") or None,
-            max_connections=int(os.getenv("REDIS_MAX_CONNECTIONS", "100")),
+            max_connections=int(os.getenv("REDIS_MAX_CONNECTIONS", "300")),
             socket_timeout=socket_timeout,
             retry_on_timeout=retry_on_timeout_env in ("true", "1", "yes"),
             default_ttl=default_ttl,

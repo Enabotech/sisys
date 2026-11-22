@@ -25,9 +25,13 @@ logger = logging.getLogger(__name__)
 async def _lifespan(app: FastAPI):
     """应用生命周期管理，启动/停止后台轮询器"""
     from src.composition_root import bootstrap, shutdown
+    from src.domain.ports.registry import _global_registry
     from src.domain.ports.resolver import get_resolver
 
-    bootstrap()
+    # 懒 bootstrap 幂等守卫（main_cli/agent_cli 先例——create_app 装配段可能已引导，
+    # 同进程二次 bootstrap 因 lambda 工厂 spec 不幂等必抛 ConflictError）
+    if _global_registry.get("agent_workflow_use_case") is None:
+        bootstrap()
     resolver = get_resolver()
     rabbitmq_publisher = resolver.resolve("rabbitmq_publisher")
     await rabbitmq_publisher.connect()
@@ -61,9 +65,10 @@ def create_app() -> FastAPI:
     # session_middleware_wiring 注入（interfaces→infrastructure 零直接依赖）
     app.add_middleware(SessionMiddleware, **session_middleware_wiring())
     app.add_middleware(ExceptionContextMiddleware)
-    # 注册统一异常处理器
-    register_exception_handlers(app)
-    # 注册路由
+
+    # ------------------------------------------------------------------
+    # 既有 7 router（模块级实例挂载——零回归冻结面）
+    # ------------------------------------------------------------------
     from src.interfaces.api.document_upload import document_upload_router
     from src.interfaces.api.domain_dictionary import document_dictionary_router
     from src.interfaces.api.relevance_evaluation import evaluate_router
@@ -79,4 +84,74 @@ def create_app() -> FastAPI:
     app.include_router(document_dictionary_router)
     app.include_router(document_upload_router)
     app.include_router(tools_router)
+
+    # ------------------------------------------------------------------
+    # 激活 4 router（Story 7-2 AC-1——deferred-work:115 清偿；懒 bootstrap 幂等
+    # 守卫[registry 探测关键端口已存在即跳过——main_cli/agent_cli 先例，防同进程
+    # 二次 bootstrap 因 lambda 工厂 spec 不幂等抛 ConflictError]下 resolve 组装
+    # 零外部 IO；auth/monitoring 工厂需服务实例、audit/crawler 工厂零参走
+    # lazy 三级 fallback）
+    # ------------------------------------------------------------------
+    from src.composition_root import bootstrap
+    from src.domain.ports.registry import _global_registry
+
+    if _global_registry.get("agent_workflow_use_case") is None:
+        bootstrap()
+    from src.domain.ports.resolver import get_resolver
+
+    resolver = get_resolver()
+
+    # 注册统一异常处理器（:116 exception_metrics 接线——Story 7-2 Subtask 1.3
+    # 裁定清偿：端口注册面可用即一行接线，异常遥测激活）
+    register_exception_handlers(app, metrics=resolver.resolve("exception_metrics"))
+
+    from src.application.use_cases.role_management import RoleService
+    from src.interfaces.api.auth import create_auth_router
+
+    app.include_router(
+        create_auth_router(
+            auth_service=resolver.resolve("auth_service"),
+            role_service=RoleService(
+                role_repo=resolver.resolve("role_repo"),
+                user_role_repo=resolver.resolve("user_role_repo"),
+            ),
+        )
+    )
+    from src.interfaces.api.monitoring import create_metrics_router
+
+    app.include_router(
+        create_metrics_router(metrics_port=resolver.resolve("metrics")),
+        prefix="/api/v1/system",
+    )
+    from src.interfaces.api.audit import create_audit_router
+
+    app.include_router(
+        create_audit_router(
+            get_audit_service=lambda: resolver.resolve("audit_service"),
+            get_audit_repository=lambda: resolver.resolve("audit_repository"),
+        )
+    )
+    from src.interfaces.api.crawler import create_crawler_router
+
+    app.include_router(create_crawler_router())
+    # equilibrium_security 不挂载（3 失效 impl——OD-6/7-2-DF3 等保接线专项）
+
+    # ------------------------------------------------------------------
+    # 新增路由族（Story 7-2——system/document/tool/agent/plan/checkpoint/archive）
+    # ------------------------------------------------------------------
+    from src.interfaces.api.agents import create_agents_router
+    from src.interfaces.api.archive_query import create_archive_query_router
+    from src.interfaces.api.checkpoints import create_checkpoints_router
+    from src.interfaces.api.documents import create_documents_router
+    from src.interfaces.api.plans import create_plans_router
+    from src.interfaces.api.system import create_system_router
+    from src.interfaces.api.tool_execution import create_tool_execution_router
+
+    app.include_router(create_system_router())
+    app.include_router(create_documents_router())
+    app.include_router(create_tool_execution_router())
+    app.include_router(create_agents_router())
+    app.include_router(create_plans_router())
+    app.include_router(create_checkpoints_router())
+    app.include_router(create_archive_query_router())
     return app

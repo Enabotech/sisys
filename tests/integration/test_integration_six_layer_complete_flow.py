@@ -373,11 +373,17 @@ def memory_changed_handler(
 # ===================================================================
 
 
+@pytest.mark.xdist_group("six-layer-gateway")
 class TestSixLayerCompleteFlow:
     """L0→L1→L2→L3→L4→L5 complete flow integration tests.
 
     Uses UnifiedStorageGateway as the entry point to validate the
     real user-facing API for the six-layer storage architecture.
+
+    组归属注记：本类六层网关用例为重 PG 连接面（同步 psycopg2 直连+
+    各异步层池）——满载并行下与其他 worker 峰值叠加曾推过 PG
+    max_connections（sorry, too many clients——7-2 Fake LLM 化后五场景
+    真跑推高峰值实测）；loadgroup 串行隔离（blm-planning-perf 同款先例）。
 
     Validates architecture.md §11.2.9:
     - L0: Truth source (always written first via gateway.save())

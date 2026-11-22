@@ -887,3 +887,53 @@ class TestStructuredGenerateAnthropicChannel:
         with pytest.raises(LLMResponseError) as exc_info:
             await client.structured_generate("规划任务", response_schema=plan, config=_make_anthropic_config())
         assert exc_info.value.code == "EXCEPTION_331"
+
+
+# ===================================================================
+# 调用 config 合并语义测试（修复：整体替换丢连接字段——domain 调用方裸调优 config 332）
+# ===================================================================
+
+
+class TestCallConfigMerging:
+    """调优型 config（仅 temperature/max_tokens/timeout——domain 服务调用形态）与
+    默认配置的合并语义：连接字段（api_type/model/endpoint/api_key）取默认基底，
+    调优字段取调用 config。"""
+
+    @patch("src.infrastructure.external_services.llm.litellm_llm_client.litellm.acompletion")
+    async def test_tuning_only_config_inherits_connection_fields(
+        self, mock_acompletion: MagicMock, client: LitellmLLMClient
+    ) -> None:
+        """裸调优 config（无连接字段）不触发 332——api_key/model 取默认配置."""
+        mock_acompletion.return_value = _make_mock_litellm_response()
+        tuning_only = LLMConfig(temperature=0.2, max_tokens=1500, timeout=10.0)
+
+        result = await client.generate(prompt="p", config=tuning_only)
+
+        assert isinstance(result, LLMResponse)
+        call_kwargs = mock_acompletion.call_args.kwargs
+        assert call_kwargs["api_key"] == "test-key", "连接字段应取默认配置基底"  # pragma: allowlist secret
+        assert call_kwargs["model"] == "test-model"
+        assert call_kwargs["temperature"] == 0.2, "调优字段应取调用 config"
+        assert call_kwargs["max_tokens"] == 1500
+
+    @patch("src.infrastructure.external_services.llm.litellm_llm_client.litellm.acompletion")
+    async def test_full_config_overrides_tuning_but_keeps_base_connection(
+        self, mock_acompletion: MagicMock, client: LitellmLLMClient
+    ) -> None:
+        """完整 config（含连接字段）的调优覆盖生效（连接字段合并基底——统一语义）."""
+        mock_acompletion.return_value = _make_mock_litellm_response()
+        full_config = LLMConfig(
+            api_type="anthropic",
+            model="other-model",
+            endpoint="https://other.example.com",
+            api_key="sk-other",  # pragma: allowlist secret
+            temperature=0.9,
+            max_tokens=500,
+            timeout=60.0,
+        )
+
+        await client.generate(prompt="p", config=full_config)
+
+        call_kwargs = mock_acompletion.call_args.kwargs
+        assert call_kwargs["temperature"] == 0.9
+        assert call_kwargs["max_tokens"] == 500

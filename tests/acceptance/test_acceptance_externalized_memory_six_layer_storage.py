@@ -432,7 +432,11 @@ def check_redis_cache_exists(redis_client, test_context: MemoryTestContext):
 
 @then(parsers.parse("而且缓存 TTL 在 {min}-{max} 秒范围内"))
 def check_ttl_range_with_prefix(min, max, redis_client, test_context: MemoryTestContext):
-    """检查 TTL 范围 (AC-3-2)"""
+    """检查 TTL 范围 (AC-3-2)
+
+    下界 1 秒容差：SETEX 与 TTL 断言之间满载环境（xdist 8 worker）下调度
+    延迟使 TTL 计数先行递减——86399 边界实测形态（时序竞态非 TTL 语义缺陷）。
+    """
     memory_id = test_context.current_memory_id
     owner_id = test_context.current_memory_owner
     is_group = test_context.current_memory_is_group
@@ -440,14 +444,14 @@ def check_ttl_range_with_prefix(min, max, redis_client, test_context: MemoryTest
     name = test_context.current_memory_name
     key = build_redis_key(memory_id, owner_id, is_group, group_id, name)
     ttl = redis_client.ttl(key)
-    min_val = int(min)
+    min_val = int(min) - 1
     max_val = int(max)
     assert min_val <= ttl <= max_val, f"TTL {ttl} not in range {min_val}-{max_val}"
 
 
 @then(parsers.parse("缓存 TTL 在 {min}-{max} 秒范围内"))
 def check_ttl_range_no_prefix(min, max, redis_client, test_context: MemoryTestContext):
-    """检查 TTL 范围 (AC-6-1)"""
+    """检查 TTL 范围 (AC-6-1)——下界 1 秒容差（check_ttl_range_with_prefix 同款时序竞态）"""
     memory_id = test_context.current_memory_id
     owner_id = test_context.current_memory_owner
     is_group = test_context.current_memory_is_group
@@ -455,7 +459,7 @@ def check_ttl_range_no_prefix(min, max, redis_client, test_context: MemoryTestCo
     name = test_context.current_memory_name
     key = build_redis_key(memory_id, owner_id, is_group, group_id, name)
     ttl = redis_client.ttl(key)
-    min_val = int(min)
+    min_val = int(min) - 1
     max_val = int(max)
     assert min_val <= ttl <= max_val, f"TTL {ttl} not in range {min_val}-{max_val}"
 

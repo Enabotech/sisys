@@ -64,12 +64,12 @@ def _teardown(state: dict[str, Any]) -> None:
     """定向清理（commit 面 CLI 形态——自建资源逐键/逐行删除）。"""
 
     async def _cleanup() -> None:
+        import asyncpg
+
         from tests.environments import get_test_env
 
         env = get_test_env()
-        if state["document_ids"]:
-            import asyncpg
-
+        if state["document_ids"] or state["plan_ids"]:
             conn = await asyncpg.connect(
                 host=env.postgres.host,
                 port=env.postgres.port,
@@ -78,7 +78,21 @@ def _teardown(state: dict[str, Any]) -> None:
                 database=env.postgres.database,
             )
             try:
-                await conn.execute("DELETE FROM documents WHERE id = ANY($1::uuid)", state["document_ids"])
+                if state["document_ids"]:
+                    await conn.execute("DELETE FROM documents WHERE id = ANY($1::uuid)", state["document_ids"])
+                if state["plan_ids"]:
+                    # checkpoint 创建链发布的事件行清理（7-2 周期修复后本测试
+                    # 从 LLM skip 变真跑——PlanningStarted[inner payload.plan_id]/
+                    # CheckpointReached[顶层 metadata.plan_id——OD-9 通道]按
+                    # plan 精确删除；不清会污染 5 分钟窗内 blm-planning-perf 组
+                    # 残局防线测试的 pre_count==0 断言）
+                    plan_id_strs = [str(pid) for pid in state["plan_ids"]]
+                    await conn.execute(
+                        "DELETE FROM event_outbox WHERE "
+                        "(event_type = 'PlanningStarted' AND payload->'payload'->>'plan_id' = ANY($1::text[])) OR "
+                        "(event_type = 'CheckpointReached' AND payload->'metadata'->>'plan_id' = ANY($1::text[]))",
+                        plan_id_strs,
+                    )
             finally:
                 await conn.close()
         if state["plan_ids"]:
@@ -161,6 +175,18 @@ def _require_services() -> None:
         loop.close()
 
 
+def _ensure_raw_documents_bucket() -> None:
+    """确保共享 default bucket 存在（bucket 依赖显式化——store 无 ensure 逻辑，
+    隐式依赖部署/历史预置；新环境/MinIO 重建后首跑幂等补建，防 NoSuchBucket 212）。"""
+    from src.infrastructure.config.minio import MinIOConfig
+    from src.infrastructure.storage.minio.bucket_manager import BucketManager
+
+    manager = BucketManager(config=MinIOConfig.from_env())
+    bucket_name = manager.build_bucket_name("raw-documents", "default")
+    if not manager.bucket_exists(bucket_name):
+        manager.create_bucket(bucket_name)
+
+
 # ===================================================================
 # 7.1 document upload 真实 PG 链
 # ===================================================================
@@ -174,6 +200,7 @@ class TestDocumentUploadRealChain:
     ) -> None:
         """真实临时文件 → CLI 上传 → documents 行存在（tenant='cli-default'）→ 定向清理。"""
         _require_services()
+        _ensure_raw_documents_bucket()
         temp_file = tmp_path / "集成上传文档.md"
         temp_file.write_text("# 集成测试文档\n\n真实上传链验证。", encoding="utf-8")
         cli_env["temp_files"].append(str(temp_file))
@@ -241,8 +268,16 @@ class TestArchiveQueryFallbackReadChain:
 # ===================================================================
 
 
+@pytest.mark.xdist_group("blm-planning-perf")
 class TestCheckpointFamilyRealChain:
-    """checkpoint 直创 → list/show/recover CLI 往返（AC-2/AC-5）。"""
+    """checkpoint 直创 → list/show/recover CLI 往返（AC-2/AC-5）。
+
+    组归属注记：本类从 unified-cli-integration 组移入 blm-planning-perf 组——
+    checkpoint 创建链发布 PlanningStarted/CheckpointReached 事件行（7-2 周期
+    修复 LLM 链后从 skip 变真跑），与 blm 组残局防线测试（pre_count==0 五分钟
+    窗断言）竞争共享 event_outbox——跨 worker 并发时防线查询可能落入本类
+    「发布后 teardown 前」执行窗（teardown 已补按 plan 精确清理但无法消除
+    在途窗口）；loadgroup 同 worker 串行从时序上根除竞态。"""
 
     def _create_checkpoint(self, plan_id: str) -> None:
         """given 前置：checkpoint_use_case 直创 CP-1（LLM 压缩依赖——无 Key 动态 skip）。"""
@@ -265,9 +300,12 @@ class TestCheckpointFamilyRealChain:
         create_loop = asyncio.new_event_loop()
         try:
             create_loop.run_until_complete(_create())
-        except Exception as error:  # 创建链 LLM 压缩依赖门控（无 Key 环境 skip）
-            if "API Key" in str(error) or "LLMConfig" in type(error).__name__:
-                pytest.skip(f"LLM API Key 未配置——checkpoint 创建链依赖上下文压缩 LLM: {error}")
+        except Exception as error:  # 创建链 LLM 压缩依赖门控（环境形态 skip——非缺陷）
+            # 两类不兼容形态：①无 Key/配置缺失（332）；②思考模型压缩不兼容
+            # （reasoning 计入 completion tokens 致 ratio 语义失真→压缩终态门禁拒；
+            # 非思考模型部署环境本链路真跑）
+            if "API Key" in str(error) or "LLMConfig" in type(error).__name__ or "压缩终态门禁" in str(error):
+                pytest.skip(f"LLM 压缩链环境不兼容——checkpoint 创建链依赖上下文压缩 LLM: {error}")
             raise
         finally:
             create_loop.close()

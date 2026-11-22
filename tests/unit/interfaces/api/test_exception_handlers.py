@@ -1375,3 +1375,226 @@ class TestSubclassMapping:
         client = self._make_app_with_exc(VersionError("version conflict"))
         resp = client.get("/test")
         assert resp.status_code == status.HTTP_409_CONFLICT
+
+
+# =============================================================================
+# Story 7-2 Task 6 — REST API 错误响应矩阵 + 消息安全 + 认证矩阵
+# =============================================================================
+
+
+def _make_matrix_app(exc: BaseException) -> TestClient:
+    """矩阵测试装配（middleware+handlers——X-Request-ID 头由 middleware 回写）."""
+    from src.interfaces.api.middleware.exception_context import ExceptionContextMiddleware
+
+    app = FastAPI()
+    app.add_middleware(ExceptionContextMiddleware)
+    register_exception_handlers(app)
+
+    @app.get("/test")
+    def route():
+        raise exc
+
+    return TestClient(app, raise_server_exceptions=False)
+
+
+class TestRestApiExceptionMatrix:
+    """Story 7-2 端点消费异常族→HTTP 状态码映射矩阵（AC-4——映射断言）.
+
+    与 Task 3/4/5 端点单测的调用契约断言语义不同非重复（R8-5 注记）：
+    本矩阵直构异常过 handler 断言映射；端点单测经真实端点触发断言调用链。
+    """
+
+    def test_tool_not_found_380_maps_404(self):
+        """ToolNotFoundError 380→404（未知 slug 首要路径——R6-4 补行）."""
+        client = _make_matrix_app(ToolNotFoundError(tool_name="ghost-slug"))
+        resp = client.get("/test")
+        assert resp.status_code == 404
+        assert resp.json()["error"]["code"] == "EXCEPTION_380"
+
+    def test_agent_not_found_443_maps_404(self):
+        """AgentNotFoundError 443→404（agent 不存在首要路径——R6-4 补行）."""
+        client = _make_matrix_app(AgentNotFoundError(agent_id="x" * 8))
+        resp = client.get("/test")
+        assert resp.status_code == 404
+        assert resp.json()["error"]["code"] == "EXCEPTION_443"
+
+    def test_planning_not_found_480_maps_404(self):
+        """PlanningNotFoundError 480→404（R6-3 勘正——非泛 202）."""
+        client = _make_matrix_app(PlanningNotFoundError(plan_id="p1"))
+        resp = client.get("/test")
+        assert resp.status_code == 404
+        assert resp.json()["error"]["code"] == "EXCEPTION_480"
+
+    def test_planning_state_482_maps_409(self):
+        """PlanningStateError 482→409（BLM 并发双跑守卫——实测类名非 ConflictError）."""
+        client = _make_matrix_app(PlanningStateError(plan_id="p1", transition="rerun"))
+        resp = client.get("/test")
+        assert resp.status_code == 409
+        assert resp.json()["error"]["code"] == "EXCEPTION_482"
+
+    def test_entity_validation_242_maps_400(self):
+        """EntityValidationError 242→400（confirmed_by 空串守卫等）."""
+        client = _make_matrix_app(EntityValidationError(message="plan_id 值域违规", context={"field": "plan_id"}))
+        resp = client.get("/test")
+        assert resp.status_code == 400
+        assert resp.json()["error"]["code"] == "EXCEPTION_242"
+
+    def test_permission_denied_maps_403(self):
+        """PermissionDeniedError→403（RBAC 映射正确性——AC-3）."""
+        client = _make_matrix_app(PermissionDeniedError(message="角色不足"))
+        resp = client.get("/test")
+        assert resp.status_code == 403
+
+    def test_business_rule_violation_maps_422(self):
+        """BusinessRuleViolationError→422."""
+        client = _make_matrix_app(BusinessRuleViolationError(message="业务约束"))
+        resp = client.get("/test")
+        assert resp.status_code == 422
+
+    def test_not_found_202_maps_404(self):
+        """NotFoundError 202→404（端点层 find 前置查询锚定路径）."""
+        client = _make_matrix_app(NotFoundError(message="Document not found"))
+        resp = client.get("/test")
+        assert resp.status_code == 404
+        assert resp.json()["error"]["code"] == "EXCEPTION_202"
+
+    def test_matrix_body_three_fields_and_headers(self):
+        """矩阵响应体三字段+双头（X-Error-Code+X-Request-ID——middleware 回写）."""
+        client = _make_matrix_app(NotFoundError(message="x"))
+        resp = client.get("/test")
+        body = resp.json()
+        for field in ("code", "message", "context"):
+            assert field in body["error"]
+        assert "request_id" in body
+        assert resp.headers["x-error-code"] == "EXCEPTION_202"
+        assert resp.headers.get("x-request-id"), "X-Request-ID 头应由 middleware 回写"
+
+
+class TestRestApiMessageSafety:
+    """消息安全新增断言（R6-6 勘正——全仓零既有承载，本 Story 补主路径）."""
+
+    def test_main_path_no_stack_trace_leak(self):
+        """主路径 to_dict 三字段无堆栈子串（Traceback/文件路径泄露检查）."""
+        try:
+            try:
+                raise ValueError("inner cause")
+            except ValueError as inner:
+                raise NotFoundError(message="not found", cause=inner) from inner
+        except NotFoundError as exc:
+            client = _make_matrix_app(exc)
+        resp = client.get("/test")
+        text = resp.text
+        assert "Traceback" not in text
+        assert ".py" not in text, f"响应泄露源码文件路径: {text[:200]}"
+
+    def test_main_path_no_sql_leak(self):
+        """主路径响应无 SQL 语句子串."""
+        client = _make_matrix_app(NotFoundError(message="Document not found", context={"document_id": "d1"}))
+        text = client.get("/test").text
+        for sql_fragment in ("SELECT ", "INSERT ", "DELETE FROM", "UPDATE "):
+            assert sql_fragment not in text
+
+
+class TestRestApiAuthMatrix:
+    """Story 7-2 新增端点族认证矩阵（AC-3——每族 ≥1 受保护端点无 token→401）.
+
+    豁免面（三态口径 R6-2）：login/health 设计豁免 2xx+metrics 既有形态豁免 200；
+    refresh/logout 弱形态不在断言面。
+    """
+
+    @staticmethod
+    def _no_auth_client(mount: str) -> TestClient:
+        """无认证装配（lazy fallback——真实认证依赖）."""
+        from src.interfaces.api.middleware.exception_context import ExceptionContextMiddleware
+
+        app = FastAPI()
+        app.add_middleware(ExceptionContextMiddleware)
+        register_exception_handlers(app)
+        if mount == "documents":
+            from src.interfaces.api.documents import create_documents_router
+
+            app.include_router(create_documents_router())
+        elif mount == "tools":
+            from src.interfaces.api.tool_execution import create_tool_execution_router
+
+            app.include_router(create_tool_execution_router())
+        elif mount == "agents":
+            from src.interfaces.api.agents import create_agents_router
+
+            app.include_router(create_agents_router())
+        elif mount == "plans":
+            from src.interfaces.api.plans import create_plans_router
+
+            app.include_router(create_plans_router())
+        elif mount == "checkpoints":
+            from src.interfaces.api.checkpoints import create_checkpoints_router
+
+            app.include_router(create_checkpoints_router())
+        elif mount == "archive_query":
+            from src.interfaces.api.archive_query import create_archive_query_router
+
+            app.include_router(create_archive_query_router())
+        return TestClient(app)
+
+    def test_documents_family_no_token_401(self):
+        """document 族受保护端点无 token→401+WWW-Authenticate."""
+        resp = self._no_auth_client("documents").get(f"/api/v1/documents/{uuid4()}/versions", headers={"X-Tenant-ID": "t1"})
+        assert resp.status_code == 401
+        assert "www-authenticate" in resp.headers
+
+    def test_tools_family_no_token_401(self):
+        """tool 族受保护端点无 token→401."""
+        resp = self._no_auth_client("tools").get("/api/v1/tools/ansoff-matrix/schema")
+        assert resp.status_code == 401
+
+    def test_agents_family_no_token_401(self):
+        """agent 族受保护端点无 token→401."""
+        resp = self._no_auth_client("agents").post(f"/api/v1/agents/{uuid4()}/run", json={"task": "t"})
+        assert resp.status_code == 401
+
+    def test_plans_family_no_token_401(self):
+        """plan 族受保护端点无 token→401."""
+        resp = self._no_auth_client("plans").get(f"/api/v1/plans/{uuid4()}")
+        assert resp.status_code == 401
+
+    def test_checkpoints_family_no_token_401(self):
+        """checkpoint 族受保护端点无 token→401."""
+        resp = self._no_auth_client("checkpoints").get("/api/v1/checkpoints", params={"plan_id": str(uuid4())})
+        assert resp.status_code == 401
+
+    def test_archive_query_family_no_token_401(self):
+        """archive query 族受保护端点无 token→401."""
+        resp = self._no_auth_client("archive_query").get("/api/v1/archive/query", params={"plan_id": str(uuid4())})
+        assert resp.status_code == 401
+
+    def test_health_exempt_no_token_200(self):
+        """豁免面 health 无 token→200（三态口径①）."""
+        from src.interfaces.api.system import create_system_router
+
+        app = FastAPI()
+        register_exception_handlers(app)
+        app.include_router(create_system_router())
+        resp = TestClient(app).get("/api/v1/system/health")
+        assert resp.status_code == 200
+
+    def test_metrics_exempt_no_token_200(self):
+        """既有形态豁免 metrics 无 token→200（三态口径②——Prometheus 抓取形态）."""
+        from src.domain.ports.resolver import get_resolver
+        from src.interfaces.api.monitoring import create_metrics_router
+
+        app = FastAPI()
+        register_exception_handlers(app)
+        app.include_router(
+            create_metrics_router(metrics_port=get_resolver().resolve("metrics")),
+            prefix="/api/v1/system",
+        )
+        resp = TestClient(app).get("/api/v1/system/metrics")
+        assert resp.status_code == 200
+
+    def test_forged_token_401(self):
+        """伪造 token→401（documents 族抽查——verify 失败链）."""
+        resp = self._no_auth_client("documents").get(
+            f"/api/v1/documents/{uuid4()}/versions",
+            headers={"X-Tenant-ID": "t1", "Authorization": "Bearer forged-invalid"},
+        )
+        assert resp.status_code == 401

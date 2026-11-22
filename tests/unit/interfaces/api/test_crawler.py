@@ -6,12 +6,15 @@
 
 from __future__ import annotations
 
+import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.crawler import SubmitTaskRequest, create_crawler_router
 from src.interfaces.api.exception_handlers import register_exception_handlers
 
@@ -218,6 +221,16 @@ class _MockCrawlerClient:
         return self._list_supported_formats_return
 
 
+def _auth_override() -> TokenPayload:
+    """认证 override stub（Story 7-2 crawler 4 端点补挂认证后的测试装配——R8-1 形态）."""
+    return TokenPayload(
+        user_id=uuid.UUID("44444444-4444-4444-4444-444444444444"),
+        username="crawler-test-user",
+        roles=("admin",),
+        exp=datetime(2099, 1, 1, tzinfo=UTC),
+    )
+
+
 def _create_app(mock_client: _MockCrawlerClient) -> FastAPI:
     """创建包含 Crawler 路由和异常处理器的 FastAPI 测试应用
 
@@ -225,11 +238,14 @@ def _create_app(mock_client: _MockCrawlerClient) -> FastAPI:
         mock_client: 模拟的 CrawlerClientPort 实例
 
     Returns:
-        配置好的 FastAPI 应用
+        配置好的 FastAPI 应用（含认证 override 注入——4 端点已挂 get_current_user）
     """
     app = FastAPI()
     register_exception_handlers(app)
-    router = create_crawler_router(get_crawler_client=lambda: mock_client)
+    router = create_crawler_router(
+        get_crawler_client=lambda: mock_client,
+        get_current_user_override=_auth_override,
+    )
     app.include_router(router)
     return app
 
@@ -567,3 +583,35 @@ class TestRouterConfiguration:
             "/api/v1/crawler/tasks/{task_id}",
         ]
         assert crawler_paths == expected
+
+
+# =============================================================================
+# 认证契约测试（Story 7-2 Task 1——4 端点补挂 get_current_user 后的 401 矩阵锚点）
+# =============================================================================
+
+
+class TestAuthContract:
+    """crawler 路由认证契约（R6-1 勘正承载：工厂加认证参数+4 端点补挂 Depends）。"""
+
+    @pytest.mark.asyncio
+    async def test_submit_task_without_token_returns_401(self) -> None:
+        """无 token 提交任务 → 401（无 override 装配走 lazy fallback 认证——
+        Task 1 变异第三项可红锚点）。"""
+        mock_client = _MockCrawlerClient()
+        # 无认证 override 装配（三级 fallback 真实认证依赖——无 token 分支
+        # 先抛 AuthenticationError，不触达 auth_service resolve）
+        app = FastAPI()
+        register_exception_handlers(app)
+        app.include_router(create_crawler_router(get_crawler_client=lambda: mock_client))
+        transport = ASGITransport(app=app)
+        async with AsyncClient(
+            transport=transport,
+            base_url="http://test",
+        ) as client:
+            response = await client.post("/api/v1/crawler/tasks", json={"domains": ["example.com"]})
+
+        assert response.status_code == 401, (
+            f"crawler 任务提交端点须挂认证（CLAUDE.md 硬约束），无 token 期望 401 实得 {response.status_code}"
+        )
+        body = response.json()
+        assert str(body["error"]["code"]).endswith("205")

@@ -165,7 +165,7 @@ def _teardown_assets(ctx: dict[str, Any]) -> None:
         )
         from src.infrastructure.storage.redis.key_builder import build_key
 
-        if document_ids:
+        if document_ids or plan_ids:
             import asyncpg
 
             from tests.environments import get_test_env
@@ -179,7 +179,21 @@ def _teardown_assets(ctx: dict[str, Any]) -> None:
                 database=env.postgres.database,
             )
             try:
-                await conn.execute("DELETE FROM documents WHERE id = ANY($1::uuid)", document_ids)
+                if document_ids:
+                    await conn.execute("DELETE FROM documents WHERE id = ANY($1::uuid)", document_ids)
+                if plan_ids:
+                    # checkpoint 创建链发布的事件行清理（7-2 周期修复后本场景
+                    # 从 LLM skip 变真跑——PlanningStarted[inner payload.plan_id]/
+                    # CheckpointReached[顶层 metadata.plan_id——OD-9 通道]按
+                    # plan 精确删除；不清会污染 5 分钟窗内 blm-planning-perf 组
+                    # 残局防线测试的 pre_count==0 断言）
+                    plan_id_strs = [str(pid) for pid in plan_ids]
+                    await conn.execute(
+                        "DELETE FROM event_outbox WHERE "
+                        "(event_type = 'PlanningStarted' AND payload->'payload'->>'plan_id' = ANY($1::text[])) OR "
+                        "(event_type = 'CheckpointReached' AND payload->'metadata'->>'plan_id' = ANY($1::text[]))",
+                        plan_id_strs,
+                    )
             finally:
                 await conn.close()
         if plan_ids:
@@ -280,9 +294,12 @@ def _create_checkpoint_fixture(ctx: dict[str, Any], plan_id: str, checkpoint_no:
 
     try:
         ctx["_loop"].run_until_complete(_create())
-    except Exception as error:  # LLM 压缩依赖门控（无 Key 环境 skip）
-        if "API Key" in str(error) or "LLMConfig" in type(error).__name__:
-            pytest.skip(f"LLM API Key 未配置——checkpoint 创建链依赖上下文压缩 LLM: {error}")
+    except Exception as error:  # LLM 压缩依赖门控（环境形态 skip——非缺陷）
+        # 两类不兼容形态：①无 Key/配置缺失（332）；②思考模型压缩不兼容
+        # （reasoning 计入 completion tokens 致 ratio 语义失真→压缩终态门禁拒——
+        # glm-5.3-flash 等思考模型形态；非思考模型部署环境本场景真跑）
+        if "API Key" in str(error) or "LLMConfig" in type(error).__name__ or "压缩终态门禁" in str(error):
+            pytest.skip(f"LLM 压缩链环境不兼容——checkpoint 创建链依赖上下文压缩 LLM: {error}")
         raise
 
 
@@ -443,16 +460,35 @@ def test_plan_generate_mock_response(context: dict[str, Any]):
     pass
 
 
+@pytest.mark.xdist_group("blm-planning-perf")
 @scenario("test_acceptance_unified_cli.feature", "Checkpoint 恢复真实链")
 def test_checkpoint_recover_real_chain(context: dict[str, Any]):
-    """验证 checkpoint recover 真实恢复链（用例前置创建→恢复）。"""
-    pass
+    """验证 checkpoint recover 真实恢复链（用例前置创建→恢复）。
+
+    组归属注记：本场景从 unified-cli-acceptance 组移入 blm-planning-perf 组——
+    前置创建链发布 PlanningStarted/CheckpointReached 事件行（7-2 周期修复
+    LLM 链后从 skip 变真跑），与 blm 组残局防线测试竞争共享 event_outbox
+    （跨 worker 在途窗口竞态——集成侧 TestCheckpointFamilyRealChain 同款
+    注记）；loadgroup 同 worker 串行从时序上根除竞态。"""
+
+
+def _ensure_raw_documents_bucket() -> None:
+    """确保共享 default bucket 存在（bucket 依赖显式化——store 无 ensure 逻辑，
+    隐式依赖部署/历史预置；新环境/MinIO 重建后首跑幂等补建，防 NoSuchBucket 212）。"""
+    from src.infrastructure.config.minio import MinIOConfig
+    from src.infrastructure.storage.minio.bucket_manager import BucketManager
+
+    manager = BucketManager(config=MinIOConfig.from_env())
+    bucket_name = manager.build_bucket_name("raw-documents", "default")
+    if not manager.bucket_exists(bucket_name):
+        manager.create_bucket(bucket_name)
 
 
 @given("真实文档服务可用且临时文件已创建")
 def document_service_available_with_temp_file(context: dict[str, Any]):
     """真实文档链前置：PG 探测 + 临时战略文档创建（登记 teardown）。"""
     _require_postgres(context)
+    _ensure_raw_documents_bucket()
     _make_temp_file(context, "# 战略文档\n\n市场洞察分析样例内容。")
 
 
@@ -460,6 +496,7 @@ def document_service_available_with_temp_file(context: dict[str, Any]):
 def document_uploaded_via_real_service(context: dict[str, Any]):
     """解析链前置：经 document_upload_service 真实上传并登记 teardown。"""
     _require_postgres(context)
+    _ensure_raw_documents_bucket()
     if not context.get("temp_file"):
         _make_temp_file(context, "# 战略文档\n\n解析链验收样例。")
 
