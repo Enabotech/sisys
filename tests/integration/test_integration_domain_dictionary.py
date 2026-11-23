@@ -234,7 +234,13 @@ class TestDomainDictionaryPersistence:
 
 
 class TestDictionaryHotReloadPipeline:
-    """词典热更新管线（真实 RuleBasedExtractor）"""
+    """词典热更新管线（真实 RuleBasedExtractor）.
+
+    词条名 UUID 后缀隔离：固定名（"元宇宙"/"SWOT"）共享字典表全局键空间——
+    交叉并行回归（cr.yaml 双 pytest 进程跑同库）下固定名互踩（唯一索引
+    savepoint 锁跨进程等待+get_active_dictionary 全表读干扰断言），UUID
+    后缀使各进程键空间不相交（测试隔离纪律：资源唯一性）。
+    """
 
     def test_hot_reload_new_term_recognized(self, repo_session, event_loop):
         """添加词条 -> 热更新 -> 抽取识别新词"""
@@ -248,19 +254,20 @@ class TestDictionaryHotReloadPipeline:
 
         repo = PostgreSQLDomainDictionaryRepository()
         extractor = RuleBasedExtractor()
+        term = f"元宇宙{uuid.uuid4().hex[:8]}"
 
-        # 初始词典不含"元宇宙"
-        result = event_loop.run_until_complete(extractor.extract_entities("元宇宙技术趋势"))
-        assert all(e.name != "元宇宙" for e in result.entities)
+        # 初始词典不含该词条（本进程隔离键空间）
+        result = event_loop.run_until_complete(extractor.extract_entities(f"{term}技术趋势"))
+        assert all(e.name != term for e in result.entities)
 
         # 添加词条 + 热更新
-        event_loop.run_until_complete(repo.add_entry(DictionaryEntry(term="元宇宙", entity_type="CONCEPT")))
+        event_loop.run_until_complete(repo.add_entry(DictionaryEntry(term=term, entity_type="CONCEPT")))
         active = event_loop.run_until_complete(repo.get_active_dictionary())
         extractor.reload_dictionary(active)
 
         # 热更新后识别
-        result = event_loop.run_until_complete(extractor.extract_entities("元宇宙技术趋势"))
-        assert any(e.name == "元宇宙" and e.entity_type == "CONCEPT" for e in result.entities)
+        result = event_loop.run_until_complete(extractor.extract_entities(f"{term}技术趋势"))
+        assert any(e.name == term and e.entity_type == "CONCEPT" for e in result.entities)
 
     def test_hot_reload_deleted_term_no_longer_recognized(self, repo_session, event_loop):
         """删除词条 -> 热更新 -> 抽取不再匹配"""
@@ -274,24 +281,26 @@ class TestDictionaryHotReloadPipeline:
 
         repo = PostgreSQLDomainDictionaryRepository()
         extractor = RuleBasedExtractor()
+        deleted_term = f"元宇宙{uuid.uuid4().hex[:8]}"
+        kept_term = f"SWOT{uuid.uuid4().hex[:8]}"
 
         # 添加两个词条并热更新（reload 后自动机已构建）
-        event_loop.run_until_complete(repo.add_entry(DictionaryEntry(term="元宇宙", entity_type="CONCEPT")))
-        event_loop.run_until_complete(repo.add_entry(DictionaryEntry(term="SWOT", entity_type="CONCEPT")))
+        event_loop.run_until_complete(repo.add_entry(DictionaryEntry(term=deleted_term, entity_type="CONCEPT")))
+        event_loop.run_until_complete(repo.add_entry(DictionaryEntry(term=kept_term, entity_type="CONCEPT")))
         active = event_loop.run_until_complete(repo.get_active_dictionary())
         extractor.reload_dictionary(active)
 
-        # 此时词典包含"元宇宙"和"SWOT"，自动机有效
-        result = event_loop.run_until_complete(extractor.extract_entities("元宇宙技术趋势"))
-        assert any(e.name == "元宇宙" for e in result.entities)
+        # 此时词典包含两词条，自动机有效
+        result = event_loop.run_until_complete(extractor.extract_entities(f"{deleted_term}技术趋势"))
+        assert any(e.name == deleted_term for e in result.entities)
 
-        # 删除"元宇宙"再热更新（SWOT 仍存在，自动机非空）
-        event_loop.run_until_complete(repo.delete_entry("元宇宙"))
+        # 删除目标词条再热更新（保留词条仍在，自动机非空）
+        event_loop.run_until_complete(repo.delete_entry(deleted_term))
         active = event_loop.run_until_complete(repo.get_active_dictionary())
         extractor.reload_dictionary(active)
 
-        result = event_loop.run_until_complete(extractor.extract_entities("元宇宙技术趋势"))
-        assert all(e.name != "元宇宙" for e in result.entities)
+        result = event_loop.run_until_complete(extractor.extract_entities(f"{deleted_term}技术趋势"))
+        assert all(e.name != deleted_term for e in result.entities)
 
     def test_hot_reload_latency_below_threshold(self, repo_session, event_loop):
         """热更新延迟 P95 < 100ms"""

@@ -312,8 +312,11 @@ jobs:
 
               echo "进程 $i -> 测试: $TEST_DIRS_SHUFFLED"
 
-              # 后台运行测试（每个进程运行全部目录）
-              poetry run pytest $TEST_DIRS_SHUFFLED -n "$THREADS" -v --tb=short > "$LOG_FILE" 2>&1 &
+              # 后台运行测试（每个进程运行全部目录）。
+              # SISYS_TEST_PARALLELISM：性能门禁缩放因子（traceability_tree P95 等
+              # 资源敏感断言按进程数摊薄带宽——双进程交叉回归实测 300ms 单进程
+              # 门禁超限系资源竞争非代码回归；单进程回归缺省 1.0 不受影响）
+              SISYS_TEST_PARALLELISM="$PROCESSES" poetry run pytest $TEST_DIRS_SHUFFLED -n "$THREADS" -v --tb=short > "$LOG_FILE" 2>&1 &
               PID=$!
               PIDS+=($PID)
               echo "  启动 PID: $PID"
