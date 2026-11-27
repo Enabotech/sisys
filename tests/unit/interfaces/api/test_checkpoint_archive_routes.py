@@ -222,8 +222,8 @@ class TestCheckpointRecoverEndpoint:
         )
         assert use_case.execute.call_args.kwargs["created_via"] == "api"
 
-    def test_recover_confirmed_by_defaults_to_auth_user(self) -> None:
-        """confirmed_by 缺省取认证用户标识（REST 面真实身份——优于 CLI session 缺省）。"""
+    def test_recover_confirmed_by_is_authenticated_user(self) -> None:
+        """confirmed_by 恒取认证用户标识（审计确认人——REST 面真实身份）。"""
         use_case = AsyncMock()
         use_case.execute.return_value = _make_outcome()
         client = TestClient(_make_checkpoint_app(execute_use_case=use_case))
@@ -232,6 +232,19 @@ class TestCheckpointRecoverEndpoint:
             json={"plan_id": str(_PLAN_ID), "checkpoint_no": "CP-1"},
         )
         assert use_case.execute.call_args.kwargs["confirmed_by"] == _make_token().username
+
+    def test_recover_confirmed_by_in_body_returns_400(self) -> None:
+        """请求体携带 confirmed_by → 400+EXCEPTION_201 且用例未执行（审计确认人不可伪造——
+        修复前请求体可把确认人写成任意名字并落入恢复记录）。"""
+        use_case = AsyncMock()
+        client = TestClient(_make_checkpoint_app(execute_use_case=use_case))
+        resp = client.post(
+            "/api/v1/checkpoints/recover",
+            json={"plan_id": str(_PLAN_ID), "checkpoint_no": "CP-1", "confirmed_by": "CEO"},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["error"]["code"] == "EXCEPTION_201"
+        use_case.execute.assert_not_awaited()
 
     def test_recover_mode_enum_passthrough(self) -> None:
         """mode 枚举透传（replay|override——RecoveryMode 转换）。"""
@@ -242,7 +255,7 @@ class TestCheckpointRecoverEndpoint:
         client = TestClient(_make_checkpoint_app(execute_use_case=use_case))
         client.post(
             "/api/v1/checkpoints/recover",
-            json={"plan_id": str(_PLAN_ID), "checkpoint_no": "CP-1", "mode": "override", "confirmed_by": "op"},
+            json={"plan_id": str(_PLAN_ID), "checkpoint_no": "CP-1", "mode": "override"},
         )
         assert use_case.execute.call_args.kwargs["mode"] == RecoveryMode.OVERRIDE
 

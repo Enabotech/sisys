@@ -1,9 +1,12 @@
 """接口层 plan 路由模块（Story 7-2 Task 4）
 
-提供 BLM 规划生成端点（本模块 Task 4 循环 A 部分；status/export/trace 由
-循环 B 扩展）：
+提供 BLM 规划生成、状态查询、报告导出与溯源树端点：
 - POST /api/v1/plans/generate —— blm_planning_use_case → BlmPlanningResult
   元数据子集（plan_id 为 str——端口签名现实）
+- GET /api/v1/plans/{plan_id} —— blm_planning_status_use_case → BlmPlanningStatus
+- POST /api/v1/plans/{plan_id}/export —— 报告生成用例（format 枚举分派
+  markdown|pdf，非法值 400）
+- GET /api/v1/plans/{plan_id}/trace —— traceability_tree_use_case → 溯源树视图
 
 REST 并发安全（AC-7 / 6.1-DF6① 清偿）：API 层 per-plan_id 互斥——
 模块级锁字典+守卫锁（asyncio.Lock 必须模块级/类变量——CLAUDE.md Gotcha：
@@ -15,7 +18,7 @@ _runs 同域同性质——淘汰策略归 BLM 长驻专项（7-2-DF4/OD-7 关�
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
@@ -241,11 +244,12 @@ def create_plans_router(
     )
     async def export_plan_report(
         plan_id: str,
-        format: str = "markdown",
+        format: Literal["markdown", "pdf"] = "markdown",
         brand_template_name: str | None = None,
         current_user: TokenPayload = Depends(get_current_user),
     ) -> StrategicReportResponse:
-        """生成 Markdown/PDF 战略报告（6.5a-DF1 清偿；元数据 JSON 非文件流——OD-18）."""
+        """生成 Markdown/PDF 战略报告（6.5a-DF1 清偿；元数据 JSON 非文件流——OD-18；
+        format 为枚举约束——非法值 400，与 openapi.yaml enum 契约一致）."""
         if format == "pdf":
             report = await _lazy("pdf_report_generation_use_case", pdf_report_use_case).execute(
                 plan_id=plan_id, brand_template_name=brand_template_name

@@ -146,6 +146,11 @@ def create_tool_execution_router(
     def _resolve_tool(slug: str) -> Any:
         """slug→Tool 解析链（get_tool_id → get_tool(tool_id=)——R1-F4 冻结链）.
 
+        目录装载以入口期为准：REST 进程的权威装载点在 create_app 装配段
+        （api_app——plan generate / agent run 同依赖该进程级目录）；此处的
+        register_all() 为幂等重注册，仅为不经 create_app 装配（裸 app 挂载本
+        router）时端点自足而保留。
+
         Raises:
             ToolNotFoundError: slug 未登记（380——与仓储 get_by_id miss 同码）
         """

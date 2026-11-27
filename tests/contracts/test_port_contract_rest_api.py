@@ -15,6 +15,8 @@ Run with:
 
 from __future__ import annotations
 
+import ast
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -165,6 +167,77 @@ class TestEndpointPortConsumptionMatrix:
         """消费面端口全部在 18 唯一端口清单内（禁超 SSOT 消费未登记端口）。"""
         consumed = {port for _, port in _ENDPOINT_PORT_PAIRS}
         assert consumed == set(_PORT_IMPORTS), "消费面与 18 唯一端口清单不一致"
+
+
+# REST 入口与路由模块源码（resolve/_lazy 端口名字面量的提取面——system.py 无解析调用不入列）
+_REST_SOURCE_FILES: tuple[str, ...] = (
+    "src/entrypoints/api_app.py",
+    "src/interfaces/api/agents.py",
+    "src/interfaces/api/archive_query.py",
+    "src/interfaces/api/checkpoints.py",
+    "src/interfaces/api/documents.py",
+    "src/interfaces/api/plans.py",
+    "src/interfaces/api/tool_execution.py",
+    "src/interfaces/api/audit.py",
+    "src/interfaces/api/crawler.py",
+)
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_PORT_NAME_CALLEES = frozenset({"resolve", "_lazy"})
+
+
+def _resolved_port_names(source: str) -> set[str]:
+    """提取源码中经 resolve("…") / _lazy("…") 消费的端口名字面量（AST 全走——含函数体内延迟解析）."""
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        first_arg = node.args[0]
+        if not (isinstance(first_arg, ast.Constant) and isinstance(first_arg.value, str)):
+            continue
+        callee = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+        if callee in _PORT_NAME_CALLEES:
+            names.add(first_arg.value)
+    return names
+
+
+class TestResolvedPortNamesRegistered:
+    """REST 模块消费的端口名全部在册（幽灵端口名根治——应用工厂曾解析未注册的
+    audit_repository[实名 audit_repo]，audit 三端点生产装配下恒 500 而三层测试全绿）。"""
+
+    def test_extractor_discriminates_drifted_sample(self) -> None:
+        """提取器内置自检：内存样本的调用点全部命中、变量实参与非解析调用不命中."""
+        sample = "\n".join(
+            [
+                'a = get_resolver().resolve("auth_service")',
+                'b = _lazy("audit_repository", None)',
+                "c = resolve(name)",
+                'd = registry.get_tool(tool_name="x")',
+            ]
+        )
+        assert _resolved_port_names(sample) == {"auth_service", "audit_repository"}
+
+    @pytest.mark.parametrize("relative_path", _REST_SOURCE_FILES)
+    def test_module_resolved_port_names_registered(self, relative_path: str) -> None:
+        """逐模块：源码解析的每个端口名都在组合根注册面（未注册即幽灵端口名——请求期 500）."""
+        names = _resolved_port_names((_REPO_ROOT / relative_path).read_text(encoding="utf-8"))
+        assert names, f"{relative_path} 未提取到任何端口名（提取器与源码形态漂移）"
+        ghosts = sorted(name for name in names if _global_registry.get(name) is None)
+        assert not ghosts, f"{relative_path} 解析了未注册端口（幽灵端口名）: {ghosts}"
+
+    def test_extraction_surface_anchors(self) -> None:
+        """提取面锚：应用工厂与各路由模块的已知端口名在位（防提取器静默漏扫致守护空转）."""
+        entry_names = _resolved_port_names((_REPO_ROOT / "src/entrypoints/api_app.py").read_text(encoding="utf-8"))
+        assert {"auth_service", "audit_repo", "audit_service", "tool_registry_service"} <= entry_names
+        for module in (
+            "agents.py",
+            "archive_query.py",
+            "checkpoints.py",
+            "documents.py",
+            "plans.py",
+            "tool_execution.py",
+        ):
+            names = _resolved_port_names((_REPO_ROOT / "src" / "interfaces" / "api" / module).read_text(encoding="utf-8"))
+            assert "auth_service" in names, f"{module} 应经三级 fallback 解析 auth_service"
 
 
 if __name__ == "__main__":

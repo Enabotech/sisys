@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import os
+import re
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -119,3 +121,15 @@ class TestRedisConfigExtension:
             with patch.dict(os.environ, {"REDIS_RETRY_ON_TIMEOUT": false_val}, clear=False):
                 config = RedisConfig.from_env()
                 assert config.retry_on_timeout is False, f"Failed for {false_val}"
+
+    def test_max_connections_default_in_sync_with_env_example(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """REDIS_MAX_CONNECTIONS 代码默认值与 .env.example 样例同源（防未登记的生产默认值漂移——
+        本地 .env 会注入该变量，须先移除才能触达代码默认值分支）"""
+        env_example = Path(__file__).resolve().parents[4] / ".env.example"
+        match = re.search(r"^REDIS_MAX_CONNECTIONS=(\d+)\s*$", env_example.read_text(encoding="utf-8"), re.MULTILINE)
+        assert match, ".env.example 缺 REDIS_MAX_CONNECTIONS 样例行"
+        monkeypatch.delenv("REDIS_MAX_CONNECTIONS", raising=False)
+        config = RedisConfig.from_env()
+        assert config.max_connections == int(match.group(1)), (
+            f"代码默认值 {config.max_connections} 与 .env.example {match.group(1)} 不一致——改默认值须同步样例并登记依据"
+        )

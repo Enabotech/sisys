@@ -73,20 +73,50 @@ def _clear_resolver_caches() -> None:
 def rest_env():
     """REST 集成环境（产物登记 + teardown 定向清理）."""
     _clear_resolver_caches()
-    state: dict[str, Any] = {"document_ids": [], "usernames": [], "snapshot_keys": [], "temp_files": []}
+    state: dict[str, Any] = {
+        "document_ids": [],
+        "usernames": [],
+        "snapshot_keys": [],
+        "temp_files": [],
+        "audit_log_ids": [],
+    }
     yield state
     _teardown(state)
     _clear_resolver_caches()
 
 
+# 定向清理面：(表, 列, SQL 参数数组形态)——表名与列名为本文件常量（非外部输入）
+_PG_CLEANUP_TARGETS: tuple[tuple[str, str, str], ...] = (
+    ("audit_log", "log_id", "uuid[]"),
+    ("documents", "id", "uuid[]"),
+    ("users", "username", "text[]"),
+)
+
+# audit 探针行时间戳——刻意置于「近 N 天」审计窗口之外：共享库上存在全局时间窗差值
+# 断言（如 6-8 executive-view 验收「窗内行差值==6」），以当前时间写入的行若落入其
+# 基线—视图生成窗口即被多计一行
+_AUDIT_PROBE_TIMESTAMP = "2000-01-01T00:00:00+00:00"
+
+
 def _teardown(state: dict[str, Any]) -> None:
-    """定向清理（自建资源逐行/逐键删除——断言失败也执行）."""
+    """定向清理（自建资源逐行/逐键删除——断言失败也执行）.
+
+    每条删除带行数断言：清理失效（SQL 参数形态错/外键阻塞/键名不符）即在
+    teardown 报错，禁静默吞错——修复前 ``ANY($1::uuid)`` 标量形态使 documents
+    删除恒抛错并被 ``except: pass`` 吞没，同块其后的 users 删除从未执行。
+    """
 
     async def _cleanup() -> None:
         from tests.environments import get_test_env
 
         env = get_test_env()
-        if state["document_ids"] or state["usernames"]:
+        failures: list[str] = []
+        registered = {
+            "audit_log": state["audit_log_ids"],
+            "documents": state["document_ids"],
+            "users": state["usernames"],
+        }
+        if any(registered.values()):
             import asyncpg
 
             conn = await asyncpg.connect(
@@ -97,20 +127,37 @@ def _teardown(state: dict[str, Any]) -> None:
                 database=env.postgres.database,
             )
             try:
-                if state["document_ids"]:
-                    await conn.execute("DELETE FROM documents WHERE id = ANY($1::uuid)", state["document_ids"])
-                for username in state["usernames"]:
-                    await conn.execute("DELETE FROM users WHERE username = $1", username)
+                for table, column, array_type in _PG_CLEANUP_TARGETS:
+                    values = registered[table]
+                    if not values:
+                        continue
+                    try:
+                        tag = await conn.execute(f"DELETE FROM {table} WHERE {column} = ANY($1::{array_type})", values)
+                        deleted = int(tag.split()[-1])
+                    except Exception as error:  # 单语句失败不阻断后续语句——汇总后统一报错
+                        failures.append(f"{table} 删除异常: {error!r}")
+                        continue
+                    if deleted != len(values):
+                        failures.append(f"{table} 删除行数 {deleted} != 登记 {len(values)}")
             finally:
                 await conn.close()
         if state["snapshot_keys"]:
             import redis.asyncio as aioredis
 
+            from src.infrastructure.storage.redis.key_builder import build_key
+
+            keys = [build_key("snapshot", session_id) for session_id in state["snapshot_keys"]]
             client = aioredis.Redis(host=env.redis.host, port=env.redis.port, decode_responses=True)
             try:
-                await client.delete(*state["snapshot_keys"])
+                deleted = await client.delete(*keys)
+                if deleted != len(keys):
+                    failures.append(f"snapshot 键删除数 {deleted} != 登记 {len(keys)}")
+            except Exception as error:
+                failures.append(f"snapshot 键删除异常: {error!r}")
             finally:
                 await client.close()
+        if failures:
+            raise AssertionError(f"teardown 定向清理失效（测试自包含被破坏）: {failures}")
 
     for path in state["temp_files"]:
         try:
@@ -120,8 +167,6 @@ def _teardown(state: dict[str, Any]) -> None:
     loop = asyncio.new_event_loop()
     try:
         loop.run_until_complete(_cleanup())
-    except Exception:  # teardown 容错（服务不可达时静默）
-        pass
     finally:
         loop.close()
 
@@ -248,6 +293,86 @@ class TestLoginTokenRealChain:
                     json={"username": username, "password": "Wrong#Password"},  # pragma: allowlist secret
                 )  # pragma: allowlist secret
                 assert resp.status_code == 401
+
+        asyncio.new_event_loop().run_until_complete(_scenario())
+
+
+class TestAuditReadRealChain:
+    """audit 读端点真实链（应用工厂经组合根解析 audit_repo）+ 分页参数加界."""
+
+    def test_audit_read_endpoints_roundtrip(self, rest_env: dict[str, Any]) -> None:
+        """经真实 audit_repo 写一行窗口外时间戳的审计行 → 按显式时间范围检索命中（响应映射
+        分支被真实行行使）→ 详情 200 → 不存在 404+202 → 坏 UUID 400+201 → 分页越界
+        400+201（修复前应用工厂解析未注册的 audit_repository，三个读端点生产装配下
+        恒 500 而单测/验收全绿）。"""
+        _require_services()
+
+        async def _scenario() -> None:
+            from dataclasses import replace
+            from datetime import datetime
+
+            from src.domain.entities.audit_log import AuditLog
+            from src.domain.ports.resolver import resolve
+
+            probe = replace(
+                AuditLog.create(
+                    actor="rest-integration-audit",
+                    action_type="integration:audit_probe",
+                    target_resource="/api/v1/audit/logs",
+                ),
+                timestamp=datetime.fromisoformat(_AUDIT_PROBE_TIMESTAMP),
+            )
+            await resolve("audit_repo").save(
+                {
+                    "log_id": str(probe.log_id),
+                    "timestamp": probe.timestamp.isoformat(),
+                    "actor": probe.actor,
+                    "action_type": probe.action_type,
+                    "target_resource": probe.target_resource,
+                    "old_value": probe.old_value,
+                    "new_value": probe.new_value,
+                    "correction_level": probe.correction_level,
+                    "checksum": probe.compute_checksum(),
+                    "correlation_id": None,
+                }
+            )
+            rest_env["audit_log_ids"].append(probe.log_id)
+            auth = await _login_headers(rest_env)
+            missing_id = uuid_module.uuid4()
+            probe_window = {
+                "actor": "rest-integration-audit",
+                "start_time": _AUDIT_PROBE_TIMESTAMP,
+                "end_time": "2000-01-02T00:00:00+00:00",
+            }
+            async with _client_for(create_app()) as client:
+                resp_search = await client.get("/api/v1/audit/logs", params=probe_window, headers=auth)
+                assert resp_search.status_code == 200, resp_search.text
+                items = resp_search.json()["items"]
+                assert any(item["log_id"] == str(probe.log_id) for item in items), "自写审计行应可检索"
+
+                resp_detail = await client.get(f"/api/v1/audit/logs/{probe.log_id}", headers=auth)
+                assert resp_detail.status_code == 200, resp_detail.text
+                assert resp_detail.json()["actor"] == "rest-integration-audit"
+                assert datetime.fromisoformat(resp_detail.json()["timestamp"]) == probe.timestamp
+
+                resp_missing = await client.get(f"/api/v1/audit/logs/{missing_id}", headers=auth)
+                assert resp_missing.status_code == 404
+                assert resp_missing.json()["error"]["code"] == "EXCEPTION_202"
+
+                resp_archive_status = await client.get(
+                    "/api/v1/audit/archive/status", params={"log_id": str(missing_id)}, headers=auth
+                )
+                assert resp_archive_status.status_code == 404
+                assert resp_archive_status.json()["error"]["code"] == "EXCEPTION_202"
+
+                resp_bad_uuid = await client.get("/api/v1/audit/logs/not-a-uuid", headers=auth)
+                assert resp_bad_uuid.status_code == 400
+                assert resp_bad_uuid.json()["error"]["code"] == "EXCEPTION_201"
+
+                for params in ({"limit": -1}, {"offset": -5}, {"limit": 201}):
+                    resp_bounds = await client.get("/api/v1/audit/logs", params=params, headers=auth)
+                    assert resp_bounds.status_code == 400, params
+                    assert resp_bounds.json()["error"]["code"] == "EXCEPTION_201", params
 
         asyncio.new_event_loop().run_until_complete(_scenario())
 

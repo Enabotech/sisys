@@ -106,3 +106,26 @@ class TestMountingContractDetails:
         """新增 system 路由族 health 端点挂载（Task 1 新增路由）。"""
         paths = _app_paths(create_app())
         assert "/api/v1/system/health" in paths, "system health 端点未挂载"
+
+
+class TestToolCatalogProvisioning:
+    """进程内工具目录装配期装载（代码审查 CR1-01——P0 回归锁）."""
+
+    def test_create_app_loads_tool_catalog(self) -> None:
+        """create_app 装配段调用 register_all 且共享仓储满额装载（调用级+状态级双锁——
+        未装载时 plan generate 工具步静默降级而 HTTP 仍 200、agent run 含工具步 404）."""
+        from unittest.mock import patch
+
+        from src.domain.entities.strategic_tool_catalog import TOOL_CATALOG
+        from src.domain.ports.registry import _global_registry
+        from src.domain.ports.resolver import get_resolver
+
+        if _global_registry.get("agent_workflow_use_case") is None:
+            from src.composition_root import bootstrap
+
+            bootstrap()
+        registry = get_resolver().resolve("tool_registry_service")
+        with patch.object(registry, "register_all", wraps=registry.register_all) as spy:
+            create_app()
+        assert spy.call_count >= 1, "create_app 装配段未装载工具目录（register_all 未被调用）"
+        assert registry.tool_count() == len(TOOL_CATALOG), "装配后共享工具目录未满额装载"

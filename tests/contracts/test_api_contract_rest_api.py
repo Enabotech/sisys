@@ -23,8 +23,10 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openapi_spec_validator import validate
@@ -157,10 +159,178 @@ class TestRestApiOpenAPISpec:
         assert "X-Tenant-ID" in header_names, "versions path 应声明 X-Tenant-ID header 参数"
 
 
+# ---------------------------------------------------------------------------
+# yaml ↔ 运行时 OpenAPI 结构对账（文档↔实现一致性）
+# 对账域（仅结构）：方法集合 / 参数 (name, in, required) / 查询参数枚举 /
+# 请求体 (required, properties 键)。响应码与 security 方案名不入对账域——
+# 运行时文档恒声明 [200, 422] 与 OAuth2PasswordBearer，属存量契约治理专项（OD-5）。
+# ---------------------------------------------------------------------------
+_API_PREFIX = "/api/v1"
+_HTTP_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "trace"})
+_RECONCILED_PATHS: tuple[str, ...] = tuple(dict.fromkeys((*_NEW_PATHS, "/documents/{document_id}/versions")))
+# 7-2 新增路由族前缀——运行时在这些前缀下出现的端点必须有 yaml 契约（防新增端点漏登记）
+_REST_FAMILY_PREFIXES: tuple[str, ...] = (
+    "/api/v1/plans",
+    "/api/v1/agents",
+    "/api/v1/checkpoints",
+    "/api/v1/system/health",
+    "/api/v1/archive/query",
+    "/api/v1/tools/{slug}/",
+    "/api/v1/documents/{document_id}/parse",
+    "/api/v1/documents/{document_id}/versions",
+)
+
+
+def _resolve_schema(spec: dict, node: Any) -> Any:
+    """解 $ref（含单元素 allOf 包装——FastAPI 对带标题模型的包装形态）到实体 schema."""
+    while isinstance(node, dict):
+        if "$ref" in node:
+            target: Any = spec
+            for part in str(node["$ref"])[2:].split("/"):
+                target = target[part.replace("~1", "/").replace("~0", "~")]
+            node = target
+        elif len(node.get("allOf", [])) == 1:
+            node = node["allOf"][0]
+        else:
+            break
+    return node
+
+
+def _operations(path_item: dict) -> dict[str, dict]:
+    """路径项下的 HTTP 操作（method → operation），排除 summary/parameters 等非方法键."""
+    return {method: op for method, op in path_item.items() if method in _HTTP_METHODS and isinstance(op, dict)}
+
+
+def _merged_parameters(path_item: dict, op: dict) -> dict[tuple[str, str], dict]:
+    """路径级+操作级参数合并（操作级同名覆盖）——键 (name, in)."""
+    merged: dict[tuple[str, str], dict] = {}
+    for param in [*path_item.get("parameters", []), *op.get("parameters", [])]:
+        merged[(param["name"], param["in"])] = param
+    return merged
+
+
+def _body_shape(spec: dict, op: dict) -> tuple[list[str], list[str]]:
+    """JSON 请求体结构形态：(required 键升序, properties 键升序)；无 JSON 请求体为 ([], [])."""
+    content = op.get("requestBody", {}).get("content", {})
+    if "application/json" not in content:
+        return ([], [])
+    schema = _resolve_schema(spec, content["application/json"].get("schema", {}))
+    return (sorted(schema.get("required", [])), sorted(schema.get("properties", {})))
+
+
+def _structure_diffs(yaml_spec: dict, runtime_spec: dict, yaml_path: str) -> list[str]:
+    """单路径的结构差集描述（空列表=结构一致；运行时路径带 /api/v1 前缀）."""
+    yaml_item = yaml_spec["paths"][yaml_path]
+    runtime_item = runtime_spec["paths"].get(_API_PREFIX + yaml_path, {})
+    diffs: list[str] = []
+    yaml_ops, runtime_ops = _operations(yaml_item), _operations(runtime_item)
+    if set(yaml_ops) != set(runtime_ops):
+        diffs.append(f"方法集: yaml={sorted(yaml_ops)} 运行时={sorted(runtime_ops)}")
+    for method in sorted(set(yaml_ops) & set(runtime_ops)):
+        yaml_params = _merged_parameters(yaml_item, yaml_ops[method])
+        runtime_params = _merged_parameters(runtime_item, runtime_ops[method])
+        yaml_shape = sorted((key, bool(p.get("required", False))) for key, p in yaml_params.items())
+        runtime_shape = sorted((key, bool(p.get("required", False))) for key, p in runtime_params.items())
+        if yaml_shape != runtime_shape:
+            diffs.append(f"参数: {method} (name,in,required) yaml={yaml_shape} 运行时={runtime_shape}")
+        yaml_enum = {k[0]: list(p.get("schema", {}).get("enum", [])) for k, p in yaml_params.items() if k[1] == "query"}
+        runtime_enum = {k[0]: list(p.get("schema", {}).get("enum", [])) for k, p in runtime_params.items() if k[1] == "query"}
+        if yaml_enum != runtime_enum:
+            diffs.append(f"枚举: {method} 查询参数枚举 yaml={yaml_enum} 运行时={runtime_enum}")
+        yaml_body, runtime_body = _body_shape(yaml_spec, yaml_ops[method]), _body_shape(runtime_spec, runtime_ops[method])
+        if yaml_body != runtime_body:
+            diffs.append(f"请求体: {method} (required, properties) yaml={yaml_body} 运行时={runtime_body}")
+    return diffs
+
+
+class TestRuntimeOpenApiReconciliation:
+    """yaml（手工 SSOT）↔ create_app().openapi()（运行时）结构对账——两份契约分叉的机器防线。"""
+
+    @pytest.fixture(scope="class")
+    def runtime_spec(self) -> dict[str, Any]:
+        """运行时 OpenAPI（应用工厂全量装配——test_api_contract_tools 先例形态）。"""
+        from src.entrypoints.api_app import create_app
+
+        return dict(create_app().openapi())
+
+    def test_reconciler_discriminates_drifted_sample(self) -> None:
+        """对账器内置自检：内存样本的方法缺失/参数必填性/枚举/请求体四类漂移逐项被抓出，
+        一致样本零差——判别力不以工作树突变自证."""
+        import copy
+
+        body_schema = {"type": "object", "required": ["a"], "properties": {"a": {"type": "string"}}}
+        yaml_spec: dict = {
+            "paths": {
+                "/x": {
+                    "get": {
+                        "responses": {},
+                        "parameters": [
+                            {"name": "q", "in": "query", "required": True, "schema": {"type": "string", "enum": ["a", "b"]}}
+                        ],
+                    },
+                    "post": {
+                        "responses": {},
+                        "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Body"}}}},
+                    },
+                }
+            },
+            "components": {"schemas": {"Body": body_schema}},
+        }
+        sample_a: dict = {
+            "paths": {
+                "/api/v1/x": {
+                    "get": {
+                        "responses": {},
+                        "parameters": [
+                            {"name": "q", "in": "query", "required": False, "schema": {"type": "string", "enum": ["a"]}}
+                        ],
+                    }
+                }
+            },
+            "components": {"schemas": {}},
+        }
+        diffs_a = _structure_diffs(yaml_spec, sample_a, "/x")
+        assert any(d.startswith("方法集") for d in diffs_a), diffs_a
+        assert any(d.startswith("参数") for d in diffs_a), diffs_a
+        assert any(d.startswith("枚举") for d in diffs_a), diffs_a
+
+        sample_b: dict = copy.deepcopy(yaml_spec)
+        sample_b["paths"] = {"/api/v1/x": sample_b["paths"].pop("/x")}
+        sample_b["components"]["schemas"]["Body"] = {
+            "type": "object",
+            "required": ["a", "ghost"],
+            "properties": {"a": {"type": "string"}, "ghost": {}},
+        }
+        diffs_b = _structure_diffs(yaml_spec, sample_b, "/x")
+        assert [d.startswith("请求体") for d in diffs_b] == [True], diffs_b
+
+        sample_c: dict = copy.deepcopy(yaml_spec)
+        sample_c["paths"] = {"/api/v1/x": sample_c["paths"].pop("/x")}
+        assert _structure_diffs(yaml_spec, sample_c, "/x") == []
+
+    @pytest.mark.parametrize("yaml_path", _RECONCILED_PATHS)
+    def test_path_structure_matches_runtime(self, runtime_spec: dict[str, Any], yaml_path: str) -> None:
+        """对账域内每个路径：方法集/参数形态/查询枚举/请求体结构与运行时一致."""
+        diffs = _structure_diffs(_spec(), runtime_spec, yaml_path)
+        assert not diffs, f"{yaml_path} 文档↔实现结构漂移: {diffs}"
+
+    def test_runtime_family_endpoints_all_documented(self, runtime_spec: dict[str, Any]) -> None:
+        """运行时在 7-2 路由族前缀下出现的操作必须有 yaml 契约（新增端点须同步 openapi.yaml）."""
+        documented = {_API_PREFIX + path for path in _RECONCILED_PATHS}
+        undocumented = sorted(
+            f"{method.upper()} {path}"
+            for path, item in runtime_spec["paths"].items()
+            if path.startswith(_REST_FAMILY_PREFIXES) and path not in documented
+            for method in _operations(item)
+        )
+        assert not undocumented, f"运行时端点缺 yaml 契约: {undocumented}"
+
+
 class TestExistingAuthLoginBehavior:
     """既有端点行为型（auth login——既有 router 模块 import 安全，R3-2 口径）。
 
-    新端点行为型断言随 Task 1-5 各族路由模块落地后逐族补入本文件。
+    新端点的存在性由 TestRuntimeOpenApiReconciliation（yaml↔运行时结构对账）
+    逐 (method, path) 承载；响应格式行为断言由各族路由单测承载。
     """
 
     def _make_client(self) -> tuple[TestClient, AsyncMock]:
@@ -196,6 +366,4 @@ class TestExistingAuthLoginBehavior:
 
 
 if __name__ == "__main__":
-    import pytest
-
     pytest.main([__file__, "-v"])

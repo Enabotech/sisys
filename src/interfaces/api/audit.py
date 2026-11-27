@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from src.domain.exceptions import NotFoundError, ValidationError
@@ -159,14 +159,15 @@ def create_audit_router(
         actor: str | None = None,
         action_type: str | None = None,
         target_resource: str | None = None,
-        offset: int = 0,
-        limit: int = 20,
+        offset: int = Query(0, ge=0),
+        limit: int = Query(20, ge=1, le=200),
         match_any: bool = False,
         current_user: TokenPayload = Depends(get_current_user),
     ):
         """查询审计日志.
 
-        支持多维检索（时间/actor/action_type/target_resource）
+        支持多维检索（时间/actor/action_type/target_resource）；分页参数
+        加界（负值直达仓储会触发数据库错误 500，上限防全量拉取）
         """
         from src.domain.ports.audit_repository import AuditSearchCriteria
 

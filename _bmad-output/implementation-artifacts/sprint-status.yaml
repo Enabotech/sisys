@@ -28,7 +28,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-03-11
-last_updated: 2026-11-21  # 7-2 dev-story 完成（review）
+last_updated: 2026-11-27  # 7-2 代码审查 Round 1（P0×3 清偿——review 保持，周期收敛后流转）
 project: sisys
 project_key: NOKEY
 tracking_system: file-system

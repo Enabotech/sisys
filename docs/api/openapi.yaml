@@ -197,7 +197,7 @@ paths:
       tags:
         - authentication
       summary: 刷新访问令牌
-      description: 使用 refresh token 获取新的 access token
+      description: 使用 refresh token 获取新的 access token（当前版本无令牌轮换与重用检测——令牌生命周期治理归 Story 7-3）
       requestBody:
         required: true
         content:
@@ -223,7 +223,7 @@ paths:
       tags:
         - authentication
       summary: 用户登出
-      description: 撤销 JWT token
+      description: 登出端点（当前版本不吊销令牌——token_blacklist 未接线，令牌至到期前仍有效；无令牌时静默 204；令牌生命周期治理归 Story 7-3）
       security:
         - OAuth2: []
       requestBody:
@@ -1846,7 +1846,7 @@ paths:
         - checkpoints
       operationId: recoverCheckpoint
       summary: 执行 Checkpoint 恢复
-      description: 执行恢复（created_via 固定 api；confirmed_by 缺省取认证用户标识；correction 裁剪注记——R6）
+      description: 执行恢复（created_via 固定 api；confirmed_by 恒取认证用户——请求面不可指定；correction 裁剪注记——R6）
       security:
         - OAuth2: []
       requestBody:
@@ -1863,7 +1863,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/CheckpointRecoveryOutcomeResponse'
         "400":
-          description: 请求校验失败（confirmed_by 空串守卫 242）
+          description: 请求校验失败（未知字段/非法 mode/入参守卫 242）
           content:
             application/json:
               schema:
@@ -2731,13 +2731,12 @@ components:
     ToolExecuteRequest:
       type: object
       description: 工具执行请求（cost_budget 无透传落点已删——R6；timeout→timeout_sec 映射）
-      required:
-        - input_data
       properties:
         input_data:
           type: object
           additionalProperties: true
-          description: 工具输入参数（ToolCall.arguments）
+          default: {}
+          description: 工具输入参数（ToolCall.arguments——缺省空对象）
         session_id:
           type: string
           description: 会话标识（可选透传 ExecutionContext.session_id）
@@ -2758,8 +2757,6 @@ components:
         status:
           type: string
         output:
-          nullable: true
-        evidence_package:
           nullable: true
         started_at:
           type: string
@@ -3007,7 +3004,8 @@ components:
 
     CheckpointRecoverRequest:
       type: object
-      description: Checkpoint 恢复执行请求（correction 静默裁剪——R6 注记；created_via 固定 api 由端点注入）
+      description: Checkpoint 恢复执行请求（correction 静默裁剪——R6 注记；created_via 固定 api 由端点注入；confirmed_by 恒取认证用户、不入请求面——携带即 400）
+      additionalProperties: false
       required:
         - plan_id
         - checkpoint_no
@@ -3023,9 +3021,6 @@ components:
             - replay
             - override
           description: 恢复模式（可选）
-        confirmed_by:
-          type: string
-          description: 确认人（可选——缺省取认证用户标识）
 
     CheckpointRecoveryOutcomeResponse:
       type: object

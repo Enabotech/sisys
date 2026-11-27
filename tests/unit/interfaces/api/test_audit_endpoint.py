@@ -335,6 +335,20 @@ class TestSearchAuditLogs:
         assert data["offset"] == 2
         assert data["limit"] == 2
 
+    def test_search_pagination_bounds_reject_out_of_range(self, client: TestClient) -> None:
+        """分页参数加界：负值/零 limit/超上限 → 400+EXCEPTION_201，仓储未被触达
+        （加界前负值直达仓储触发数据库错误 500）。"""
+        for params in ({"limit": -1}, {"offset": -5}, {"limit": 0}, {"limit": 201}):
+            response = client.get("/api/v1/audit/logs", params=params)
+            assert response.status_code == 400, params
+            assert response.json()["error"]["code"] == "EXCEPTION_201", params
+
+    def test_search_pagination_bounds_accept_edges(self, client: TestClient) -> None:
+        """分页边界值可接受：offset=0 与 limit 上限 200 均走正常检索 200。"""
+        response = client.get("/api/v1/audit/logs", params={"offset": 0, "limit": 200})
+        assert response.status_code == 200
+        assert response.json()["limit"] == 200
+
 
 class TestGetAuditLog:
     """Test GET /audit/logs/{log_id} endpoint."""

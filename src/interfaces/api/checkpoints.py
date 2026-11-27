@@ -6,8 +6,8 @@
 - GET /api/v1/checkpoints/{plan_id}/{checkpoint_no} —— 预览面（复合双参定位——
   OD-16：端口签名现实层优先，无 id 单参解析面）
 - POST /api/v1/checkpoints/recover —— 执行恢复（**created_via 固定 "api"**——
-  触发源审计标识 7-1 R4-2 同款；confirmed_by 缺省取认证用户标识——REST 面
-  真实身份优于 CLI session 缺省；correction 静默裁剪——R6 注记）
+  触发源审计标识 7-1 R4-2 同款；confirmed_by 恒取认证用户标识——审计确认人
+  不可由请求体声明；correction 静默裁剪——R6 注记）
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency, oauth2_scheme
@@ -74,19 +74,20 @@ class CheckpointRecoveryViewResponse(BaseModel):
 
 class CheckpointRecoverRequest(BaseModel):
     """Checkpoint 恢复执行请求（correction 静默裁剪——R6 注记；created_via 由
-    端点固定注入 "api" 不入请求面）.
+    端点固定注入 "api" 不入请求面；confirmed_by 同样不入请求面——审计确认人
+    恒取认证主体，请求体携带即 400）.
 
     Attributes:
         plan_id: 规划任务标识（UUID 字符串形态）
         checkpoint_no: 检查点编号
         mode: 恢复模式（可选 replay|override）
-        confirmed_by: 确认人（可选——缺省取认证用户标识）
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     plan_id: str
     checkpoint_no: str
     mode: Literal["replay", "override"] | None = None
-    confirmed_by: str | None = None
 
 
 class CheckpointRecoveryOutcomeResponse(BaseModel):
@@ -222,17 +223,16 @@ def create_checkpoints_router(
         request: CheckpointRecoverRequest,
         current_user: TokenPayload = Depends(get_current_user),
     ) -> CheckpointRecoveryOutcomeResponse:
-        """执行恢复（created_via="api" 固定注入+confirmed_by 缺省认证用户）."""
+        """执行恢复（created_via="api" 固定注入+confirmed_by 恒取认证用户——请求面不可指定）."""
         from src.domain.entities.checkpoint import RecoveryMode
 
         mode = RecoveryMode(request.mode) if request.mode is not None else None
-        confirmed_by = request.confirmed_by or current_user.username
         outcome = await _lazy("checkpoint_recovery_execute_use_case", execute_use_case).execute(
             plan_id=request.plan_id,
             checkpoint_no=request.checkpoint_no,
             correction=None,
             mode=mode,
-            confirmed_by=confirmed_by,
+            confirmed_by=current_user.username,
             created_via="api",
         )
         return CheckpointRecoveryOutcomeResponse(

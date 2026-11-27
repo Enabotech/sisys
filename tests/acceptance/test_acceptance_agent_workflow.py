@@ -1196,8 +1196,14 @@ def given_cli_env_with_fake_llm_overridden(context: dict[str, Any]) -> None:
 
     loop = context["_loop"]
 
-    # ⓪ 实例缓存全清（唯一公开驱逐 API——旧池不关的泄漏权衡，惰性重建）
+    # ⓪ 实例缓存全清（唯一公开驱逐 API——旧池不关的泄漏权衡，惰性重建）。
+    # 双清含 SCOPED 桶：clear_singleton 不覆盖 SCOPED 缓存，而跨循环死连接正是
+    # SCOPED 实例持有（agent_repository 等）——同 worker 前序测试（如 agent-triple-
+    # isolation 组真实链场景）在其已关闭循环上建立的 Redis 连接会残留其中，本场景
+    # main() 经 asyncio.run 新循环解析到该实例即「Event loop is closed」；
+    # 与 AC-6.4 第三次 main() 前的同款处置一致
     get_resolver().clear_singleton()
+    get_resolver().clear_scoped()
 
     # 真实 instantiate（Redis Agent 实体——run-task 守卫 get_by_id 数据源）
     # Story 5-4 第四依赖: 真实 IsolationManagementService 手动组装（验收禁 mock

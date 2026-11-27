@@ -503,6 +503,34 @@ class TestPlanExportEndpoint:
         assert resp.status_code == 200
         report_use_case.execute.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_export_invalid_format_returns_400(self) -> None:
+        """非法 format → 400+EXCEPTION_201 且双用例均未执行（枚举约束与 yaml enum 契约一致——
+        修复前任意串静默回落 markdown 返回 200）。"""
+        plan_id = str(uuid.uuid4())
+        report_use_case = AsyncMock()
+        pdf_use_case = AsyncMock()
+        from src.interfaces.api.exception_handlers import register_exception_handlers
+        from src.interfaces.api.plans import create_plans_router
+
+        app = FastAPI()
+        register_exception_handlers(app)
+        app.include_router(
+            create_plans_router(
+                report_use_case=report_use_case,
+                pdf_report_use_case=pdf_use_case,
+                get_current_user_override=lambda: _make_token(),
+            )
+        )
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            for bad_format in ("docx", "PDF", "html"):
+                resp = await client.post(f"/api/v1/plans/{plan_id}/export?format={bad_format}")
+                assert resp.status_code == 400, f"非法 format {bad_format!r} 应 400"
+                assert resp.json()["error"]["code"] == "EXCEPTION_201"
+        report_use_case.execute.assert_not_awaited()
+        pdf_use_case.execute.assert_not_awaited()
+
 
 class TestPlanTraceEndpoint:
     """GET /api/v1/plans/{plan_id}/trace 端点契约（OD-10 域迁）。"""

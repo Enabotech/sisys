@@ -294,12 +294,11 @@ def _create_checkpoint_fixture(ctx: dict[str, Any], plan_id: str, checkpoint_no:
 
     try:
         ctx["_loop"].run_until_complete(_create())
-    except Exception as error:  # LLM 压缩依赖门控（环境形态 skip——非缺陷）
-        # 两类不兼容形态：①无 Key/配置缺失（332）；②思考模型压缩不兼容
-        # （reasoning 计入 completion tokens 致 ratio 语义失真→压缩终态门禁拒——
-        # glm-5.3-flash 等思考模型形态；非思考模型部署环境本场景真跑）
-        if "API Key" in str(error) or "LLMConfig" in type(error).__name__ or "压缩终态门禁" in str(error):
-            pytest.skip(f"LLM 压缩链环境不兼容——checkpoint 创建链依赖上下文压缩 LLM: {error}")
+    except Exception as error:  # LLM 依赖门控（无 Key/配置缺失——环境形态 skip，非缺陷）
+        # 仅环境不可用形态可 skip：压缩终态门禁拒绝属业务失败，必须红——按业务
+        # 异常文本把门禁拒绝转 skip 会掩盖压缩链在当前模型下的真实缺陷
+        if "API Key" in str(error) or "LLMConfig" in type(error).__name__:
+            pytest.skip(f"LLM API Key 未配置——checkpoint 创建链依赖上下文压缩 LLM: {error}")
         raise
 
 

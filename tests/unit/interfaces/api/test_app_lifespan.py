@@ -168,8 +168,9 @@ class TestCreateAppWithTestClient:
                             "user_role_repo": MagicMock(),
                             "metrics": MagicMock(),
                             "audit_service": MagicMock(),
-                            "audit_repository": MagicMock(),
+                            "audit_repo": MagicMock(),
                             "exception_metrics": MagicMock(),
+                            "tool_registry_service": MagicMock(),
                         }[name]
                         mock_get_resolver.return_value = mock_resolver
 

@@ -418,7 +418,7 @@ def _cleanup_documents(ctx: dict[str, Any]) -> None:
                 database=env.postgres.database,
             )
             try:
-                await conn.execute("DELETE FROM documents WHERE id = ANY($1::uuid)", ctx["_doc_uuids"])
+                await conn.execute("DELETE FROM documents WHERE id = ANY($1::uuid[])", ctx["_doc_uuids"])
             finally:
                 await conn.close()
 
@@ -741,7 +741,9 @@ def real_plan_snapshot_ready(context: dict[str, Any]) -> None:
             env = get_test_env()
             client = aioredis.Redis(host=env.redis.host, port=env.redis.port, decode_responses=True)
             try:
-                await client.delete(*context.get("_snapshot_keys", []))
+                from src.infrastructure.storage.redis.key_builder import build_key
+
+                await client.delete(*(build_key("snapshot", key) for key in context.get("_snapshot_keys", [])))
             finally:
                 await client.close()
 
@@ -868,6 +870,20 @@ def real_agent_service_llm_ready(context: dict[str, Any]) -> None:
     context["_cleanup_actions"].append(_cleanup)
 
 
+@given("应用装配后工具目录已满额装载")
+def tool_catalog_loaded_after_assembly(context: dict[str, Any]) -> None:
+    """装配期装载前置断言：REST 进程 create_app 后、未访问任何工具端点时共享工具目录已满额
+    （场景 setup 已清空 resolver 缓存——每场景从空目录开始，本断言仅对装配期装载成立；
+    目录为空时 plan generate 工具步静默降级而 HTTP 仍 200、agent run 含工具步 404）."""
+    from src.domain.entities.strategic_tool_catalog import TOOL_CATALOG
+    from src.domain.ports.resolver import resolve
+
+    loaded = resolve("tool_registry_service").tool_count()
+    assert loaded == len(TOOL_CATALOG), (
+        f"REST 进程装配后工具目录未装载（{loaded}/{len(TOOL_CATALOG)}）——未访问工具端点即规划生成将静默降级"
+    )
+
+
 @when("请求 Agent 运行端点")
 def request_agent_run(context: dict[str, Any]) -> None:
     """POST /api/v1/agents/{agent_id}/run（agent_id UUID path 参数——OD-1；
@@ -891,9 +907,16 @@ def request_agent_run(context: dict[str, Any]) -> None:
 
 @then("响应包含工作流状态")
 def verify_agent_run(context: dict[str, Any]) -> None:
-    """AgentWorkflowResult 元数据子集（workflow_status）。"""
+    """AgentWorkflowResult 元数据子集（workflow_status）.
+
+    确定性 Fake 车道断言终态 completed（替身链验证必过——failed 即缺陷，仅断言真值
+    会让失败终态恒绿）；真实 LLM 车道失败可能源于模型，维持字段存在性断言。
+    """
     assert context["status_code"] == 200
-    assert context["response"]["workflow_status"]
+    status = context["response"]["workflow_status"]
+    assert status
+    if not os.getenv("SISYS_REAL_LLM_E2E"):
+        assert status == "completed", f"Fake 车道 agent 工作流终态应为 completed，实得 {status!r}"
 
 
 @when("请求规划生成端点")
@@ -920,6 +943,18 @@ def verify_plan_generate(context: dict[str, Any]) -> None:
     """BlmPlanningResult 元数据子集（plan_id）。"""
     assert context["status_code"] == 200
     assert context["response"]["plan_id"]
+
+
+@then("规划生成全程无工具未注册降级")
+def verify_plan_generate_no_unregistered_tool(context: dict[str, Any], caplog: pytest.LogCaptureFixture) -> None:
+    """工具面原因锁（环境无关）：规划生成全程不得出现「工具未注册（380）」告警——
+    该告警是进程内工具目录未装载的直接信号。不以 degraded_steps 判别：检索连接
+    失败同样记降级，会与测试环境的检索可用性耦合而误红。
+
+    消息经 %s 惰性格式化，须用 getMessage() 取终值。
+    """
+    unregistered = [record.getMessage() for record in caplog.records if "未注册（380" in record.getMessage()]
+    assert not unregistered, f"规划生成出现工具未注册降级（进程内工具目录未装载）: {unregistered}"
 
 
 @when("请求规划状态查询端点")
@@ -996,7 +1031,9 @@ def real_checkpoint_snapshot_ready(context: dict[str, Any]) -> None:
             env = get_test_env()
             client = aioredis.Redis(host=env.redis.host, port=env.redis.port, decode_responses=True)
             try:
-                await client.delete(*context.get("_snapshot_keys", []))
+                from src.infrastructure.storage.redis.key_builder import build_key
+
+                await client.delete(*(build_key("snapshot", key) for key in context.get("_snapshot_keys", [])))
             finally:
                 await client.close()
 
@@ -1050,9 +1087,46 @@ def verify_checkpoint_detail(context: dict[str, Any]) -> None:
     assert context["response"]["checkpoint_no"]
 
 
+def _load_recovery_record(context: dict[str, Any], session_id: str) -> Any:
+    """直读恢复记录（快照仓储——恢复的审计真相源）。"""
+    from src.domain.ports.resolver import resolve
+
+    return context["_loop"].run_until_complete(resolve("snapshot_repository").load(session_id))
+
+
+@when("请求 Checkpoint 恢复端点且请求体声明他人为确认人")
+def request_checkpoint_recover_with_forged_confirmer(context: dict[str, Any]) -> None:
+    """伪造确认人请求（请求体携带 confirmed_by）——审计确认人不可由请求体声明。"""
+    _http(
+        context,
+        "POST",
+        "/api/v1/checkpoints/recover",
+        json={
+            "plan_id": context["plan_id"],
+            "checkpoint_no": context["checkpoint_no"],
+            "confirmed_by": "伪造的审批人",
+        },
+        headers=context["auth"],
+    )
+
+
+@then("伪造请求被拒绝且未产生恢复记录")
+def verify_forged_recover_rejected(context: dict[str, Any]) -> None:
+    """400+EXCEPTION_201（未知字段拒绝）且恢复记录未落库（零副作用——修复前确认人可被
+    写成任意名字并落入恢复记录这一审计真相源）。"""
+    from src.application.ports.checkpoint import CHECKPOINT_RECOVERY_SESSION_PREFIX
+
+    assert context["status_code"] == 400, f"伪造确认人应被拒绝，实得 {context['status_code']}"
+    assert context["response"]["error"]["code"] == "EXCEPTION_201"
+    record = _load_recovery_record(context, f"{CHECKPOINT_RECOVERY_SESSION_PREFIX}{context['plan_id']}")
+    assert record is None, f"伪造请求不应产生恢复记录，实得 {record}"
+
+
 @when("请求 Checkpoint 恢复端点且确认人为认证用户")
 def request_checkpoint_recover(context: dict[str, Any]) -> None:
-    """POST /api/v1/checkpoints/recover（created_via=api+confirmed_by 缺省认证用户）。"""
+    """POST /api/v1/checkpoints/recover（created_via=api+confirmed_by 恒取认证用户）。"""
+    from src.application.ports.checkpoint import CHECKPOINT_RECOVERY_SESSION_PREFIX
+
     _http(
         context,
         "POST",
@@ -1060,7 +1134,7 @@ def request_checkpoint_recover(context: dict[str, Any]) -> None:
         json={"plan_id": context["plan_id"], "checkpoint_no": context["checkpoint_no"]},
         headers=context["auth"],
     )
-    context.setdefault("_snapshot_keys", []).append(f"blm-checkpoint-recovery-{context['plan_id']}")
+    context.setdefault("_snapshot_keys", []).append(f"{CHECKPOINT_RECOVERY_SESSION_PREFIX}{context['plan_id']}")
 
 
 @then("响应包含恢复结果与新模式版本")
@@ -1073,12 +1147,24 @@ def verify_checkpoint_recover(context: dict[str, Any]) -> None:
 
 @then("恢复记录创建来源为 api")
 def verify_created_via_api(context: dict[str, Any]) -> None:
-    """恢复记录已创建（recovery_record_session_id 非空）+ created_via=api 精确断言。
-
-    created_via="api" 的调用契约级断言由 Task 5 单测承载（mock call_args）；
-    验收面经恢复记录会话标识验证恢复记录存在性。
-    """
+    """恢复记录已创建且 created_via=api（直读恢复记录——审计真相源精确断言；
+    调用契约级断言由路由单测承载）。"""
     assert context["response"]["recovery_record_session_id"], "恢复记录未创建（recovery_record_session_id 空）"
+    record = _load_recovery_record(context, context["response"]["recovery_record_session_id"])
+    assert record is not None, "恢复记录未落库"
+    created_via = record.state_data.get("created_via")
+    assert created_via == "api", f"恢复记录 created_via 应为 api，实得 {created_via!r}"
+
+
+@then("恢复记录确认人为认证用户")
+def verify_recovery_record_confirmed_by(context: dict[str, Any]) -> None:
+    """恢复记录 confirmed_by == 登录用户名（认证主体——请求面不可指定）。"""
+    record = _load_recovery_record(context, context["response"]["recovery_record_session_id"])
+    assert record is not None, "恢复记录未落库"
+    confirmed_by = record.state_data.get("confirmed_by")
+    assert confirmed_by == context["test_username"], (
+        f"恢复记录确认人应为认证用户 {context['test_username']!r}，实得 {confirmed_by!r}"
+    )
 
 
 @when("再次请求该规划的 Checkpoint 列表端点")
