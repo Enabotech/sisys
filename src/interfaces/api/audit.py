@@ -74,10 +74,11 @@ class IntegrityVerifyRequest(BaseModel):
     """完整性验证请求
 
     Attributes:
-        log_ids: 待验证的日志 ID 列表（可选，为空则验证全部）
+        log_ids: 待验证的日志 ID 列表（可选，为空则验证全部；上限 200 与检索 limit 同口径——
+            逐条校验为 N 次数据库读，无界即资源放大面）
     """
 
-    log_ids: list[str] | None = None
+    log_ids: list[str] | None = Field(default=None, max_length=200)
 
 
 class IntegrityVerifyDetail(BaseModel):

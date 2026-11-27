@@ -78,14 +78,14 @@ class CheckpointRecoverRequest(BaseModel):
     恒取认证主体，请求体携带即 400）.
 
     Attributes:
-        plan_id: 规划任务标识（UUID 字符串形态）
+        plan_id: 规划任务标识（接口层 UUID 校验、规范化为 canonical 字符串下传）
         checkpoint_no: 检查点编号
         mode: 恢复模式（可选 replay|override）
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    plan_id: str
+    plan_id: UUID
     checkpoint_no: str
     mode: Literal["replay", "override"] | None = None
 
@@ -228,7 +228,7 @@ def create_checkpoints_router(
 
         mode = RecoveryMode(request.mode) if request.mode is not None else None
         outcome = await _lazy("checkpoint_recovery_execute_use_case", execute_use_case).execute(
-            plan_id=request.plan_id,
+            plan_id=str(request.plan_id),
             checkpoint_no=request.checkpoint_no,
             correction=None,
             mode=mode,

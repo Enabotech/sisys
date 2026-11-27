@@ -614,4 +614,5 @@ class TestAuthContract:
             f"crawler 任务提交端点须挂认证（CLAUDE.md 硬约束），无 token 期望 401 实得 {response.status_code}"
         )
         body = response.json()
-        assert str(body["error"]["code"]).endswith("205")
+        assert body["error"]["code"] == "EXCEPTION_205", "无 token 的 401 须为认证失败码（后缀匹配放过同尾码）"
+        assert "www-authenticate" in response.headers

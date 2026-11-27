@@ -19,7 +19,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.application.skills.skill_manifest import get_tool_id
 from src.domain.exceptions import ToolNotFoundError
@@ -31,17 +31,22 @@ REST_DEFAULT_TENANT_UUID = "00000000-0000-0000-0000-000000000101"
 
 
 class ToolExecuteRequest(BaseModel):
-    """工具执行请求（cost_budget 已删——R6-7 无透传落点；timeout→timeout_sec 合法映射）.
+    """工具执行请求（请求面仅 input_data；cost_budget 无透传落点已删——R6）.
+
+    不入请求面的字段（代码审查 Round 2 勘正）：
+    - session_id：沙箱会话身份由服务端铸造——客户端声明即成为容器会话键，
+      命中运行中的同名会话会复用他人在途容器并在请求结束时拆除；缺省空串时
+      引擎按 execution_id 自铸唯一会话，容器随每次执行销毁，客户端指定零功能收益
+    - timeout：映射 ExecutionContext.timeout_sec 后全仓零消费点（OpenAPI 宣传
+      无效旋钮即契约失真——接线属工具域决策）
 
     Attributes:
         input_data: 工具输入参数（ToolCall.arguments）
-        session_id: 会话标识（可选透传 ExecutionContext.session_id）
-        timeout: 超时秒数（可选映射 ExecutionContext.timeout_sec）
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     input_data: dict[str, Any] = Field(default_factory=dict)
-    session_id: str | None = None
-    timeout: float | None = None
 
 
 class ToolResultResponse(BaseModel):
@@ -189,8 +194,7 @@ def create_tool_execution_router(
         context = ExecutionContext(
             tenant_id=UUID(REST_DEFAULT_TENANT_UUID),
             user_id=current_user.user_id,
-            session_id=request.session_id or "",
-            timeout_sec=float(request.timeout) if request.timeout is not None else 60.0,
+            session_id="",  # 缺省空串——引擎按 execution_id 自铸唯一沙箱会话
         )
         result = await _get_execution_service().execute(tool.tool_id, tool_call, context)
         return ToolResultResponse(

@@ -73,22 +73,51 @@ def _endpoint_functions(tree: ast.AST) -> dict[str, ast.FunctionDef | ast.AsyncF
     return functions
 
 
+def _is_current_user_depends(node: ast.AST) -> bool:
+    """判定 AST 节点是否为 Depends(get_current_user) 形态."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "Depends"
+        and bool(node.args)
+        and isinstance(node.args[0], ast.Name)
+        and node.args[0].id == "get_current_user"
+    )
+
+
 def _has_auth_dependency(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """判定端点函数是否挂认证 dependency（Depends(get_current_user) 形态）."""
-    for node in ast.walk(func):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node is not func:
-            continue
-        for default in node.args.defaults:
-            if (
-                isinstance(default, ast.Call)
-                and isinstance(default.func, ast.Name)
-                and default.func.id == "Depends"
-                and default.args
-                and isinstance(default.args[0], ast.Name)
-                and default.args[0].id == "get_current_user"
-            ):
-                return True
+    """判定端点函数是否挂认证 dependency.
+
+    覆盖三种写法：位置默认值（current_user=Depends(...)）、仅关键字默认值
+    （*, current_user=Depends(...)）、Annotated 注解（Annotated[T, Depends(...)]）——
+    只看位置默认值时后两种写法可绕过守护。
+    """
+    args = func.args
+    for default in (*args.defaults, *args.kw_defaults):
+        if default is not None and _is_current_user_depends(default):
+            return True
+    for parameter in (*args.posonlyargs, *args.args, *args.kwonlyargs):
+        if parameter.annotation is not None and any(_is_current_user_depends(node) for node in ast.walk(parameter.annotation)):
+            return True
     return False
+
+
+_HTTP_ROUTE_VERBS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "trace"})
+
+
+def _decorated_route_functions(tree: ast.AST) -> set[str]:
+    """收集路由装饰器（@router.<verb>(...)）装饰的端点函数名——工厂内局部 router 与模块级 router 同名."""
+    return {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for decorator in node.decorator_list
+        if isinstance(decorator, ast.Call)
+        and isinstance(decorator.func, ast.Attribute)
+        and decorator.func.attr in _HTTP_ROUTE_VERBS
+        and isinstance(decorator.func.value, ast.Name)
+        and decorator.func.value.id == "router"
+    }
 
 
 class TestLayerConstraints:
@@ -167,17 +196,42 @@ class TestAuthCoverage:
             assert has_auth, f"{module_name}.{endpoint} 未挂认证 dependency（CLAUDE.md 硬约束）"
 
     def test_endpoint_matrix_counts(self) -> None:
-        """矩阵口径守卫：18 端点（新增 13+改造 9 中 audit 5+crawler 4 计入）——
-        新增 13[含 health 豁免]+改造 9=22 减去 system 模块 1 豁免位计入新增。
-
-        计数口径：新增 13 端点（parse/versions/execute/schema/run/generate/
-        status/export/trace/list/show/recover/query）+ health 1 + 改造 9
-        （audit 5+crawler 4）= 23 项断言。
-        """
+        """矩阵口径守卫：23 端点 = 新增 13（parse/versions/execute/schema/run/generate/
+        status/export/trace/list/show/recover/query，另 health 1 为作用域内唯一豁免）
+        + 改造 9（audit 5 + crawler 4）。"""
         total = sum(len(endpoints) for endpoints in _ENDPOINT_MATRIX.values())
         assert total == 23, f"冻结矩阵端点计数应为 23，实得 {total}"
         exempt_count = sum(1 for endpoints in _ENDPOINT_MATRIX.values() for _, exempt in endpoints if exempt)
         assert exempt_count == 1, "作用域内豁免仅 health 一项（R8-3 钦定）"
+
+    @pytest.mark.parametrize("module_name", sorted(_ENDPOINT_MATRIX))
+    def test_endpoint_matrix_equals_decorated_routes(self, module_name: str) -> None:
+        """反向对账：模块内全部路由装饰函数 == 矩阵该模块端点集合——新增端点不入矩阵即
+        免检的绕过路径封死（范围限定矩阵内模块；同目录其余既有 router 不在本矩阵作用域）。"""
+        decorated = _decorated_route_functions(ast.parse((API_DIR / module_name).read_text(encoding="utf-8")))
+        listed = {name for name, _ in _ENDPOINT_MATRIX[module_name]}
+        assert decorated, f"{module_name} 未收集到路由装饰函数（收集器与装饰形态漂移）"
+        assert decorated == listed, (
+            f"{module_name} 认证矩阵漂移——未入矩阵={sorted(decorated - listed)} 矩阵多余={sorted(listed - decorated)}"
+        )
+
+    @pytest.mark.parametrize(
+        "signature,expected",
+        [
+            ("current_user: TokenPayload = Depends(get_current_user)", True),
+            ("*, current_user: TokenPayload = Depends(get_current_user)", True),
+            ("current_user: Annotated[TokenPayload, Depends(get_current_user)]", True),
+            ("current_user: TokenPayload = Depends(get_other_user)", False),
+            ("user: TokenPayload", False),
+        ],
+    )
+    def test_dependency_detector_covers_three_writings(self, signature: str, expected: bool) -> None:
+        """认证依赖检测器内置自检（内存样本——不以工作树突变自证）：位置默认值、仅关键字
+        默认值、Annotated 注解三种写法判 True；非 get_current_user 依赖与无依赖判 False."""
+        tree = ast.parse(f"async def endpoint({signature}) -> None:\n    return None\n")
+        endpoint = tree.body[0]
+        assert isinstance(endpoint, ast.AsyncFunctionDef)
+        assert _has_auth_dependency(endpoint) is expected, signature
 
 
 if __name__ == "__main__":

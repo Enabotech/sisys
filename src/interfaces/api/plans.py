@@ -2,7 +2,7 @@
 
 提供 BLM 规划生成、状态查询、报告导出与溯源树端点：
 - POST /api/v1/plans/generate —— blm_planning_use_case → BlmPlanningResult
-  元数据子集（plan_id 为 str——端口签名现实）
+  元数据子集（plan_id 接口层 UUID 校验、规范化为 canonical 字符串后下传——端口签名为 str）
 - GET /api/v1/plans/{plan_id} —— blm_planning_status_use_case → BlmPlanningStatus
 - POST /api/v1/plans/{plan_id}/export —— 报告生成用例（format 枚举分派
   markdown|pdf，非法值 400）
@@ -18,11 +18,11 @@ _runs 同域同性质——淘汰策略归 BLM 长驻专项（7-2-DF4/OD-7 关�
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency, oauth2_scheme
@@ -48,13 +48,17 @@ class PlanGenerateRequest(BaseModel):
 
     Attributes:
         agent_id: 执行 Agent UUID
-        task: 任务描述
-        plan_id: 指定规划任务标识（可选——幂等续跑锚；str 非 UUID——端口签名现实）
+        task: 任务描述（去首尾空白后的非空文本；20000 字符为接口层资源滥用护栏——
+            超长载荷在 8 步 LLM 链全额付费前拦截，非领域契约）
+        plan_id: 指定规划任务标识（可选——幂等续跑锚；接口层以 UUID 校验并规范化为
+            canonical 字符串下传——端口签名为 str，与 CLI canonical 归一守卫同口径）
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     agent_id: UUID
-    task: str = Field(min_length=1)
-    plan_id: str | None = None
+    task: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
+    plan_id: UUID | None = None
 
 
 class PlanGenerateResponse(BaseModel):
@@ -200,11 +204,13 @@ def create_plans_router(
         current_user: TokenPayload = Depends(get_current_user),
     ) -> PlanGenerateResponse:
         """触发 BLM 前两阶段规划生成（per-plan 锁串行化——并发双跑守卫竞态关闭）."""
-        plan_key = request.plan_id or str(request.agent_id)
+        plan_key = str(request.plan_id or request.agent_id)
         lock = await _acquire_plan_lock(plan_key)
         async with lock:
             result = await _lazy("blm_planning_use_case", planning_use_case).execute(
-                request.agent_id, request.task, request.plan_id
+                request.agent_id,
+                request.task,
+                str(request.plan_id) if request.plan_id is not None else None,
             )
         return PlanGenerateResponse(
             plan_id=result.plan_id,
@@ -219,11 +225,11 @@ def create_plans_router(
         summary="查询规划状态",
     )
     async def get_plan_status(
-        plan_id: str,
+        plan_id: UUID,
         current_user: TokenPayload = Depends(get_current_user),
     ) -> BlmPlanningStatusResponse:
         """查询 BLM 规划执行状态（6.1-DF5 首激活——快照族消费面）."""
-        status = await _lazy("blm_planning_status_use_case", status_use_case).execute(plan_id)
+        status = await _lazy("blm_planning_status_use_case", status_use_case).execute(str(plan_id))
         return BlmPlanningStatusResponse(
             plan_id=status.plan_id,
             phase=str(getattr(status.phase, "value", status.phase)),
@@ -243,19 +249,20 @@ def create_plans_router(
         summary="导出战略报告",
     )
     async def export_plan_report(
-        plan_id: str,
+        plan_id: UUID,
         format: Literal["markdown", "pdf"] = "markdown",
         brand_template_name: str | None = None,
         current_user: TokenPayload = Depends(get_current_user),
     ) -> StrategicReportResponse:
         """生成 Markdown/PDF 战略报告（6.5a-DF1 清偿；元数据 JSON 非文件流——OD-18；
         format 为枚举约束——非法值 400，与 openapi.yaml enum 契约一致）."""
+        plan_key = str(plan_id)
         if format == "pdf":
             report = await _lazy("pdf_report_generation_use_case", pdf_report_use_case).execute(
-                plan_id=plan_id, brand_template_name=brand_template_name
+                plan_id=plan_key, brand_template_name=brand_template_name
             )
         else:
-            report = await _lazy("report_generation_use_case", report_use_case).execute(plan_id=plan_id)
+            report = await _lazy("report_generation_use_case", report_use_case).execute(plan_id=plan_key)
         return StrategicReportResponse(
             report_id=report.report_id,
             plan_id=report.plan_id,
@@ -273,12 +280,12 @@ def create_plans_router(
         summary="查询规划溯源树",
     )
     async def get_plan_trace(
-        plan_id: str,
+        plan_id: UUID,
         depth: int = 4,
         current_user: TokenPayload = Depends(get_current_user),
     ) -> TraceabilityTreeResponse:
         """返回 plan 域溯源树视图（OD-10；空树 build_degraded 降级为合法响应非 404）."""
-        tree = await _lazy("traceability_tree_use_case", trace_use_case).execute(plan_id=plan_id, depth=depth)
+        tree = await _lazy("traceability_tree_use_case", trace_use_case).execute(plan_id=str(plan_id), depth=depth)
         return TraceabilityTreeResponse(
             plan_id=tree.plan_id,
             root=None if tree.root is None else getattr(tree.root, "__dict__", None),

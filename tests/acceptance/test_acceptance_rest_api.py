@@ -98,22 +98,133 @@ def context() -> Iterator[dict[str, Any]]:
         "_loop": _shared_loop(),
         "_cleanup_actions": [],
         "_tmp_files": [],
-        "_doc_uuids": [],
         "tenant_a": f"tenant_{uuid_module.uuid4().hex[:8]}",
         "tenant_b": f"tenant_{uuid_module.uuid4().hex[:8]}",
     }
     yield ctx
-    for action in reversed(ctx["_cleanup_actions"]):
+    failures: list[str] = []
+    try:
+        for action in reversed(ctx["_cleanup_actions"]):
+            try:
+                action()
+            except Exception as error:  # 单项失败不阻断后续清理——汇总后统一报错（禁静默吞错）
+                failures.append(f"{getattr(action, '__name__', 'cleanup')}: {error!r}")
+        for path in ctx["_tmp_files"]:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    finally:
+        # 缓存清理必须执行——一次清理失败若跳过它会留下跨循环死实例，击穿同 worker 后续场景
+        _clear_resolver_caches(ctx["_loop"])
+    if failures:
+        raise AssertionError(f"teardown 定向清理失效（测试自包含被破坏）: {failures}")
+
+
+def _register_user_cleanup(ctx: dict[str, Any], username: str) -> None:
+    """登记测试用户行的定向清理（用户名闭包捕获；登记须先于后续断言——断言失败也执行）."""
+
+    def _cleanup_user() -> None:
+        async def _delete() -> None:
+            import asyncpg
+
+            from tests.environments import get_test_env
+
+            env = get_test_env()
+            conn = await asyncpg.connect(
+                host=env.postgres.host,
+                port=env.postgres.port,
+                user=env.postgres.username,
+                password=env.postgres.password,
+                database=env.postgres.database,
+            )
+            try:
+                tag = await conn.execute("DELETE FROM users WHERE username = $1", username)
+            finally:
+                await conn.close()
+            if tag != "DELETE 1":
+                raise AssertionError(f"测试用户行清理失效（{username}）: {tag}")
+
+        loop = asyncio.new_event_loop()
         try:
-            action()
-        except Exception:  # teardown 容错（服务不可达时静默——7-1 先例）
-            pass
-    for path in ctx["_tmp_files"]:
+            loop.run_until_complete(_delete())
+        finally:
+            loop.close()
+
+    ctx["_cleanup_actions"].append(_cleanup_user)
+
+
+def _register_snapshot_cleanup(ctx: dict[str, Any], session_ids: list[str]) -> None:
+    """登记快照键定向清理（键在登记时构造并快照——带 sisys:snapshot: 前缀；删除数断言防键形失效）."""
+    from src.infrastructure.storage.redis.key_builder import build_key
+
+    keys = [build_key("snapshot", session_id) for session_id in session_ids]
+
+    def _cleanup_snapshots() -> None:
+        async def _delete() -> int:
+            import redis.asyncio as aioredis
+
+            from tests.environments import get_test_env
+
+            env = get_test_env()
+            client = aioredis.Redis(host=env.redis.host, port=env.redis.port, decode_responses=True)
+            try:
+                return int(await client.delete(*keys))
+            finally:
+                await client.close()
+
+        loop = asyncio.new_event_loop()
         try:
-            os.unlink(path)
-        except OSError:
-            pass
-    _clear_resolver_caches(ctx["_loop"])
+            deleted = loop.run_until_complete(_delete())
+        finally:
+            loop.close()
+        if deleted != len(keys):
+            raise AssertionError(f"快照键清理失效（登记 {len(keys)} 实删 {deleted}）——键形或 TTL 异常")
+
+    ctx["_cleanup_actions"].append(_cleanup_snapshots)
+
+
+def _register_agent_cleanup(ctx: dict[str, Any], agent_id: str) -> None:
+    """登记 agent 状态键与隔离状态键的定向清理.
+
+    删除在创建它们的共享循环上执行——仓储实例的 Redis 连接绑定该循环，换新事件循环
+    清理会跨循环抛错（原实现即如此且被吞错——两键每轮泄漏）；删除后以独立客户端
+    复核两键不存在（零删除的静默失效即刻报错）。
+    """
+
+    def _cleanup_agent() -> None:
+        async def _delete() -> None:
+            from src.domain.ports.resolver import resolve
+
+            agent_uuid = uuid_module.UUID(agent_id)
+            await resolve("agent_repository").delete(agent_uuid)
+            await resolve("isolation_repository").delete(agent_uuid)
+
+        ctx["_loop"].run_until_complete(_delete())
+
+        async def _verify_absent() -> int:
+            import redis.asyncio as aioredis
+
+            from src.infrastructure.storage.redis.key_builder import build_key
+            from tests.environments import get_test_env
+
+            env = get_test_env()
+            client = aioredis.Redis(host=env.redis.host, port=env.redis.port, decode_responses=True)
+            try:
+                remaining = [await client.exists(build_key(namespace, agent_id)) for namespace in ("agent", "isolation")]
+                return int(sum(remaining))
+            finally:
+                await client.close()
+
+        loop = asyncio.new_event_loop()
+        try:
+            remaining = loop.run_until_complete(_verify_absent())
+        finally:
+            loop.close()
+        if remaining:
+            raise AssertionError(f"agent/isolation 状态键清理失效（残留 {remaining} 键）: {agent_id}")
+
+    ctx["_cleanup_actions"].append(_cleanup_agent)
 
 
 def _make_token(username: str = "rest-acceptance-user") -> TokenPayload:
@@ -295,6 +406,8 @@ def _http(ctx: dict[str, Any], method: str, path: str, timeout: float | None = N
     try:
         resp = ctx["_loop"].run_until_complete(coro)
     except asyncio.TimeoutError:
+        if not os.getenv("SISYS_REAL_LLM_E2E"):
+            raise  # Fake 车道超时＝挂起或缺陷（确定性替身链远低于超时保护），不得让路
         pytest.skip(f"LLM 真实链执行超时（>{timeout:.0f}s——慢思考模型环境形态；快模型部署环境真跑）: {method} {path}")
     ctx["status_code"] = resp.status_code
     content_type = resp.headers.get("content-type", "")
@@ -335,6 +448,7 @@ def _login_headers(ctx: dict[str, Any]) -> dict[str, str]:
         async with session_factory() as session:
             session.add(user)
             await session.commit()
+        _register_user_cleanup(ctx, username)
         transport = httpx.ASGITransport(app=ctx["_app"])
         async with httpx.AsyncClient(transport=transport, base_url="http://acc") as client:
             resp = await client.post(
@@ -345,36 +459,8 @@ def _login_headers(ctx: dict[str, Any]) -> dict[str, str]:
         access_token = str(resp.json()["access_token"])
         return {"Authorization": f"Bearer {access_token}"}
 
-    headers = ctx["_loop"].run_until_complete(_do())
-
-    def _cleanup_user() -> None:
-        async def _delete() -> None:
-            import asyncpg
-
-            from tests.environments import get_test_env
-
-            env = get_test_env()
-            conn = await asyncpg.connect(
-                host=env.postgres.host,
-                port=env.postgres.port,
-                user=env.postgres.username,
-                password=env.postgres.password,
-                database=env.postgres.database,
-            )
-            try:
-                await conn.execute("DELETE FROM users WHERE username = $1", ctx["test_username"])
-            finally:
-                await conn.close()
-
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(_delete())
-        finally:
-            loop.close()
-
-    ctx["_cleanup_actions"].append(_cleanup_user)
-    login_headers: dict[str, str] = headers
-    return login_headers
+    headers: dict[str, str] = ctx["_loop"].run_until_complete(_do())
+    return headers
 
 
 async def _upload_document_real(ctx: dict[str, Any], tenant: str) -> str:
@@ -396,12 +482,13 @@ async def _upload_document_real(ctx: dict[str, Any], tenant: str) -> str:
     detail = result["details"][0]
     assert detail.get("status") == "success", f"上传失败: {detail}"
     document_id = str(detail["document_id"])
-    ctx["_doc_uuids"].append(uuid_module.UUID(document_id))
+    _register_document_cleanup(ctx, uuid_module.UUID(document_id))
     return document_id
 
 
-def _cleanup_documents(ctx: dict[str, Any]) -> None:
-    """documents 行定向清理登记. teardown 执行体。"""
+def _register_document_cleanup(ctx: dict[str, Any], document_id: uuid_module.UUID) -> None:
+    """登记 documents 行定向清理（逐文档登记各清各的；行数断言防静默失效——修复前删除
+    参数形态有误致删除恒抛错并被吞，documents 行每轮泄漏）."""
 
     def _cleanup() -> None:
         async def _delete() -> None:
@@ -418,15 +505,15 @@ def _cleanup_documents(ctx: dict[str, Any]) -> None:
                 database=env.postgres.database,
             )
             try:
-                await conn.execute("DELETE FROM documents WHERE id = ANY($1::uuid[])", ctx["_doc_uuids"])
+                tag = await conn.execute("DELETE FROM documents WHERE id = $1::uuid", document_id)
             finally:
                 await conn.close()
+            if tag != "DELETE 1":
+                raise AssertionError(f"documents 行清理失效（{document_id}）: {tag}")
 
         loop = asyncio.new_event_loop()
         try:
             loop.run_until_complete(_delete())
-        except Exception:
-            pass
         finally:
             loop.close()
 
@@ -468,19 +555,37 @@ def create_api_app_instance(context: dict[str, Any]) -> None:
 
 @then("既有七个路由族全部可达")
 def verify_existing_seven_routers(context: dict[str, Any]) -> None:
-    """既有 7 router 零回归（summary/evaluate/trace 三 router 共挂 /api/v1/search 前缀——实测形态）。"""
-    paths = {getattr(route, "path", "") for route in context["app"].routes}
-    expected_fragments = (
-        "/api/v1/archive",
-        "/api/v1/search/summary",
-        "/api/v1/search/evaluate",
-        "/api/v1/search/trace",
-        "/api/v1/documents/dictionary",
-        "/api/v1/documents",
-        "/api/v1/tools",
+    """既有 7 router 零回归——期望集从 7 个 router 对象派生 (method, path)，全部须在应用路由表
+    （原子串匹配形态下 /archive、/documents、/tools 三个前缀已被新路由族覆盖：卸载对应
+    既有 router 仍绿）。"""
+    from fastapi.routing import APIRoute
+
+    from src.interfaces.api import (
+        document_upload,
+        domain_dictionary,
+        relevance_evaluation,
+        strategic_archive,
+        summary,
+        tools,
+        traceability,
     )
-    for fragment in expected_fragments:
-        assert any(fragment in p for p in paths), f"既有路由族 {fragment} 不可达——零回归被打破"
+
+    def _operations(routes: list) -> set[tuple[str, str]]:
+        return {(method, route.path) for route in routes if isinstance(route, APIRoute) for method in route.methods}
+
+    mounted = _operations(context["app"].routes)
+    for router in (
+        strategic_archive.archive_router,
+        summary.summary_router,
+        relevance_evaluation.evaluate_router,
+        traceability.trace_router,
+        domain_dictionary.document_dictionary_router,
+        document_upload.document_upload_router,
+        tools.tools_router,
+    ):
+        expected = _operations(router.routes)
+        assert expected, "既有 router 路由集为空（恒绿防线）"
+        assert not (expected - mounted), f"既有 router 未完整挂载: {sorted(expected - mounted)}"
 
 
 @then("认证路由族可达")
@@ -522,6 +627,7 @@ def verify_new_route_families_mounted(context: dict[str, Any]) -> None:
         "/api/v1/plans/{plan_id}/export",
         "/api/v1/plans/{plan_id}/trace",
         "/api/v1/checkpoints",
+        "/api/v1/checkpoints/{plan_id}/{checkpoint_no}",
         "/api/v1/checkpoints/recover",
         "/api/v1/archive/query",
         "/api/v1/system/health",
@@ -582,7 +688,6 @@ def real_document_service_tenant_a_uploaded(context: dict[str, Any]) -> None:
     _real_app(context)
     context["auth"] = _login_headers(context)
     context["document_id"] = context["_loop"].run_until_complete(_upload_document_real(context, context["tenant_a"]))
-    _cleanup_documents(context)
 
 
 @given("真实文档服务可用并且目标文档不存在")
@@ -677,8 +782,6 @@ def real_plan_snapshot_ready(context: dict[str, Any]) -> None:
                 },
             )
             await resolve("snapshot_repository").save(snapshot)
-            context["_snapshot_keys"] = context.get("_snapshot_keys", [])
-            context["_snapshot_keys"].append(session_id)
 
             # export 数据前置：思维链归档行直构（490 守卫——chain total==0 则
             # ReportGenerationError；json_chain_of_thought 验收先例同款链路）
@@ -731,31 +834,9 @@ def real_plan_snapshot_ready(context: dict[str, Any]) -> None:
         context["_loop"].run_until_complete(_do())
 
     _seed()
+    from src.application.ports.blm_planning import BLM_PLANNING_SESSION_PREFIX
 
-    def _cleanup_snapshots() -> None:
-        async def _delete() -> None:
-            import redis.asyncio as aioredis
-
-            from tests.environments import get_test_env
-
-            env = get_test_env()
-            client = aioredis.Redis(host=env.redis.host, port=env.redis.port, decode_responses=True)
-            try:
-                from src.infrastructure.storage.redis.key_builder import build_key
-
-                await client.delete(*(build_key("snapshot", key) for key in context.get("_snapshot_keys", [])))
-            finally:
-                await client.close()
-
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(_delete())
-        except Exception:
-            pass
-        finally:
-            loop.close()
-
-    context["_cleanup_actions"].append(_cleanup_snapshots)
+    _register_snapshot_cleanup(context, [f"{BLM_PLANNING_SESSION_PREFIX}{context['plan_id']}"])
 
 
 @when("请求规划溯源树端点")
@@ -854,20 +935,7 @@ def real_agent_service_llm_ready(context: dict[str, Any]) -> None:
         return str(agent.agent_id)
 
     context["agent_id"] = context["_loop"].run_until_complete(_create_agent())
-
-    def _cleanup() -> None:
-        async def _delete() -> None:
-            from src.domain.ports.resolver import resolve
-
-            agent_uuid = uuid_module.UUID(context["agent_id"])
-            await resolve("agent_repository").delete(agent_uuid)
-            await resolve("isolation_repository").delete(agent_uuid)
-
-        loop = asyncio.new_event_loop()
-        loop.run_until_complete(_delete())
-        loop.close()
-
-    context["_cleanup_actions"].append(_cleanup)
+    _register_agent_cleanup(context, context["agent_id"])
 
 
 @given("应用装配后工具目录已满额装载")
@@ -897,12 +965,11 @@ def request_agent_run(context: dict[str, Any]) -> None:
         headers=context["auth"],
         timeout=400.0,
     )
-    if context["status_code"] == 500:
+    if context["status_code"] == 500 and os.getenv("SISYS_REAL_LLM_E2E"):
+        # 让路仅限真实 LLM 车道（8s/阶段性能契约与思考模型不兼容）——Fake 车道 500 即缺陷
         code = str(context["response"].get("error", {}).get("code", ""))
-        if code.endswith("302") or code.endswith("444"):
-            pytest.skip(
-                "LLM 请求超时（444/302）——agent 工作流 8s/阶段性能契约（5-3 DC-7/DC-8）与思考模型不兼容；快模型部署环境真跑"
-            )
+        if code in ("EXCEPTION_302", "EXCEPTION_444"):
+            pytest.skip("LLM 请求超时（444/302）——agent 工作流 8s/阶段性能契约（5-3 DC-7/DC-8）与思考模型不兼容")
 
 
 @then("响应包含工作流状态")
@@ -1018,34 +1085,9 @@ def real_checkpoint_snapshot_ready(context: dict[str, Any]) -> None:
         )
         snapshot = replace(snapshot, checksum=snapshot.calculate_checksum())
         await resolve("snapshot_repository").save(snapshot)
-        context.setdefault("_snapshot_keys", []).append(session_id)
+        _register_snapshot_cleanup(context, [session_id])
 
     context["_loop"].run_until_complete(_seed())
-
-    def _cleanup_snapshots() -> None:
-        async def _delete() -> None:
-            import redis.asyncio as aioredis
-
-            from tests.environments import get_test_env
-
-            env = get_test_env()
-            client = aioredis.Redis(host=env.redis.host, port=env.redis.port, decode_responses=True)
-            try:
-                from src.infrastructure.storage.redis.key_builder import build_key
-
-                await client.delete(*(build_key("snapshot", key) for key in context.get("_snapshot_keys", [])))
-            finally:
-                await client.close()
-
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(_delete())
-        except Exception:
-            pass
-        finally:
-            loop.close()
-
-    context["_cleanup_actions"].append(_cleanup_snapshots)
     context["checkpoint_no"] = "CP-1"
 
 
@@ -1134,7 +1176,7 @@ def request_checkpoint_recover(context: dict[str, Any]) -> None:
         json={"plan_id": context["plan_id"], "checkpoint_no": context["checkpoint_no"]},
         headers=context["auth"],
     )
-    context.setdefault("_snapshot_keys", []).append(f"{CHECKPOINT_RECOVERY_SESSION_PREFIX}{context['plan_id']}")
+    _register_snapshot_cleanup(context, [f"{CHECKPOINT_RECOVERY_SESSION_PREFIX}{context['plan_id']}"])
 
 
 @then("响应包含恢复结果与新模式版本")
@@ -1247,7 +1289,7 @@ def request_protected_forged_token(context: dict[str, Any]) -> None:
 def verify_authentication_error_code(context: dict[str, Any]) -> None:
     """error.code == EXCEPTION_205 族（AuthenticationError）。"""
     code = context["response"]["error"]["code"]
-    assert str(code).endswith("205"), f"认证失败错误码应为 205 族，实得 {code}"
+    assert code == "EXCEPTION_205", f"认证失败错误码应为 EXCEPTION_205，实得 {code}"
 
 
 @given("真实认证服务可用并且测试用户已创建")
@@ -1277,33 +1319,7 @@ def real_auth_service_test_user(context: dict[str, Any]) -> None:
             await session.commit()
 
     context["_loop"].run_until_complete(_create_user())
-
-    def _cleanup() -> None:
-        async def _delete() -> None:
-            import asyncpg
-
-            from tests.environments import get_test_env
-
-            env = get_test_env()
-            conn = await asyncpg.connect(
-                host=env.postgres.host,
-                port=env.postgres.port,
-                user=env.postgres.username,
-                password=env.postgres.password,
-                database=env.postgres.database,
-            )
-            try:
-                await conn.execute("DELETE FROM users WHERE username = $1", context["test_username"])
-            finally:
-                await conn.close()
-
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(_delete())
-        finally:
-            loop.close()
-
-    context["_cleanup_actions"].append(_cleanup)
+    _register_user_cleanup(context, context["test_username"])
 
 
 @when("使用测试用户凭证请求登录端点")
@@ -1327,19 +1343,24 @@ def verify_access_token(context: dict[str, Any]) -> None:
 
 @when("携带该访问令牌请求受保护端点")
 def request_protected_with_login_token(context: dict[str, Any]) -> None:
-    """Bearer 真实 JWT 访问受保护端点（非 401）。"""
+    """Bearer 真实 JWT 访问受保护端点（随机 UUID 文档——认证通过后由端点前置查询落 404）。"""
+    context["login_probe_document_id"] = uuid_module.uuid4()
     _http(
         context,
         "GET",
-        f"/api/v1/documents/{uuid_module.uuid4()}/versions",
+        f"/api/v1/documents/{context['login_probe_document_id']}/versions",
         headers={"X-Tenant-ID": context["tenant_a"], "Authorization": f"Bearer {context['login_token']}"},
     )
 
 
-@then("响应状态码不为 401")
-def verify_not_401(context: dict[str, Any]) -> None:
-    """认证通过（可能 404 资源不存在——但非 401）。"""
-    assert context["status_code"] != 401, f"真实 JWT 应通过认证，实得 {context['status_code']}"
+@then("响应状态码为 404 且错误码为资源不存在")
+def verify_login_token_authenticated(context: dict[str, Any]) -> None:
+    """认证通过的证据：随机 UUID 文档的 404 只可能出自 handler 内的前置 find 查询
+    （认证先于资源解析；500 等其它状态码＝认证链或序列化缺陷——原「不为 401」
+    断言对 500 亦过）。"""
+    assert context["status_code"] == 404, f"真实 JWT 应通过认证并落资源 404，实得 {context['status_code']}"
+    assert context["response"]["error"]["code"] == "EXCEPTION_202"
+    assert context["response"]["error"]["context"]["document_id"] == str(context["login_probe_document_id"])
 
 
 # ===================================================================
@@ -1446,10 +1467,15 @@ def concurrent_guard_armed(context: dict[str, Any]) -> None:
     _skip_without_llm("LLM API Key 未配置——并发双跑场景依赖真实 LLM 生成链")
 
 
-def _concurrent_generate_requests(context: dict[str, Any], task: str) -> list[int]:
+def _concurrent_generate_requests(context: dict[str, Any], task: str) -> list[dict[str, Any]]:
     """同 plan_id 两并发 generate 请求（login+agent+isolation 直构）；
     LLM 边界形态分支：默认 Fake LLM（call_delay 撑开 A 持锁窗口——B 稳定
-    落入锁等待后 482 守卫拒，「恰一 200 一 409」确定性全断言）；真实 lane 门控。."""
+    落入锁等待后 482 守卫拒，「恰一 200 一 409」确定性全断言）；真实 lane 门控.
+
+    Returns:
+        两请求的观测列表 [{status_code, error_code}]——409 须携 EXCEPTION_482
+        （区分锁+守卫与其它 409 来源）。
+    """
     if not os.getenv("SISYS_REAL_LLM_E2E"):
         from tests.fakes.llm_stub import inject_deterministic_llm
 
@@ -1459,6 +1485,7 @@ def _concurrent_generate_requests(context: dict[str, Any], task: str) -> list[in
     _real_app(context)
     auth = _login_headers(context)
     plan_id = str(uuid_module.uuid4())
+    context["concurrent_plan_id"] = plan_id
 
     async def _prepare() -> str:
         from src.domain.entities.agent import Agent, AgentRole
@@ -1467,14 +1494,19 @@ def _concurrent_generate_requests(context: dict[str, Any], task: str) -> list[in
 
         agent = Agent(agent_id=uuid_module.uuid4(), role=AgentRole.CEO, name="acc-concurrent-agent")
         await resolve("agent_repository").save(agent, ttl=3600)
-        await resolve("isolation_management_service").initialize_agent_isolation(
-            agent.agent_id, IsolationLevel.L4_HARD, ttl_seconds=3600
-        )
+        try:
+            await resolve("isolation_management_service").initialize_agent_isolation(
+                agent.agent_id, IsolationLevel.L4_HARD, ttl_seconds=3600
+            )
+        except Exception:
+            await resolve("agent_repository").delete(agent.agent_id)  # 隔离初始化失败不留孤儿 agent 键
+            raise
         return str(agent.agent_id)
 
     agent_id = context["_loop"].run_until_complete(_prepare())
+    _register_agent_cleanup(context, agent_id)
 
-    async def _gather() -> list[int]:
+    async def _gather() -> list[dict[str, Any]]:
         import asyncio as aio
 
         import httpx
@@ -1483,23 +1515,38 @@ def _concurrent_generate_requests(context: dict[str, Any], task: str) -> list[in
         async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=300.0) as client:
             payload = {"agent_id": agent_id, "task": task, "plan_id": plan_id}
 
-            async def _one() -> int:
+            async def _one() -> dict[str, Any]:
                 resp = await client.post("/api/v1/plans/generate", json=payload, headers=auth)
-                return resp.status_code
+                body = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+                return {"status_code": resp.status_code, "error_code": body.get("error", {}).get("code")}
 
             return list(await aio.gather(_one(), _one()))
 
+    # 600s 超时保护（双跑=A 全程×B 阻塞串行——慢思考模型环境确定性让路）
     try:
-        # 600s 超时保护（双跑=A 全程×B 阻塞串行——慢思考模型环境确定性让路）
-        return list(context["_loop"].run_until_complete(asyncio.wait_for(_gather(), 600.0)))
+        results: list[dict[str, Any]] = context["_loop"].run_until_complete(asyncio.wait_for(_gather(), 600.0))
     except asyncio.TimeoutError:
+        if not os.getenv("SISYS_REAL_LLM_E2E"):
+            raise  # Fake 车道超时＝挂起或缺陷，不得让路
         pytest.skip("并发双跑真实链超时（>600s——慢思考模型环境形态；快模型部署环境真跑）")
-    finally:
-        context["_loop"].run_until_complete(
-            __import__("src.domain.ports.resolver", fromlist=["resolve"])
-            .resolve("agent_repository")
-            .delete(uuid_module.UUID(agent_id))
-        )
+    return results
+
+
+def _assert_exactly_one_success(context: dict[str, Any]) -> None:
+    """两并发恰一 200 一 409：409 恰一个且携 EXCEPTION_482，另一请求 200.
+
+    500 让路仅限真实 LLM 车道（思考模型 8s/步性能契约不兼容致全降级 481）——
+    Fake 车道 500 即真实缺陷（CR1-01 修复前「200/500 恒绿或被 skip」的形态）。
+    """
+    results = context["concurrent_results"]
+    statuses = [item["status_code"] for item in results]
+    assert statuses.count(409) == 1, f"应有且仅有一个 409（锁+守卫生效）: {results}"
+    conflict = next(item for item in results if item["status_code"] == 409)
+    assert conflict["error_code"] == "EXCEPTION_482", f"409 须来自 482 并发守卫: {conflict}"
+    other = next(item for item in results if item["status_code"] != 409)
+    if other["status_code"] == 500 and os.getenv("SISYS_REAL_LLM_E2E"):
+        pytest.skip("generate 全链 500（481 全降级——LLM 8s/步性能契约与思考模型不兼容）——真实 LLM 车道让路")
+    assert other["status_code"] == 200, f"恰一成功断言失败: {results}"
 
 
 @when("请求规划生成端点且使用同一规划标识并发两次")
@@ -1510,21 +1557,16 @@ def request_plan_generate_concurrent(context: dict[str, Any]) -> None:
 
 @then("恰有一个请求成功")
 def verify_exactly_one_success(context: dict[str, Any]) -> None:
-    """两并发恰一 2xx（500 形态 skip——思考模型 8s/步性能契约不兼容[全降级 481]，
-    快模型部署环境真跑；集成同款裁定）。"""
-    results = context["concurrent_results"]
-    assert 409 in results, f"应有 409（锁+守卫生效）: {results}"
-    other = next(code for code in results if code != 409)
-    if other == 500:
-        pytest.skip("generate 全链 500（481 全降级——LLM 8s/步性能契约与思考模型不兼容）；快模型部署环境真跑")
-    assert other == 200, f"恰一成功断言失败: {results}"
+    """两并发恰一 200（500 让路仅真实 LLM 车道）。"""
+    _assert_exactly_one_success(context)
 
 
 @then("另一个请求响应状态码为 409")
 def verify_other_is_409(context: dict[str, Any]) -> None:
-    """另一请求 409（482 经 API 锁前置化/守卫兜底）。"""
-    results = context["concurrent_results"]
-    assert 409 in results, f"应有 409 冲突响应: {results}"
+    """另一请求 409 且错误码为 EXCEPTION_482（per-plan 锁释放后 482 守卫见已完成态）。"""
+    conflicts = [item for item in context["concurrent_results"] if item["status_code"] == 409]
+    assert len(conflicts) == 1, f"应恰有一个 409 冲突响应: {context['concurrent_results']}"
+    assert conflicts[0]["error_code"] == "EXCEPTION_482", f"409 须来自 482 并发守卫: {conflicts[0]}"
 
 
 # ===================================================================
@@ -1565,14 +1607,8 @@ def concurrent_generate_same_plan(context: dict[str, Any]) -> None:
 
 @then("恰有一个请求响应状态码为 200")
 def verify_exactly_one_200(context: dict[str, Any]) -> None:
-    """恰一 200（AC-7 口径——500 形态 skip[481 全降级——思考模型 8s/步契约不兼容]，
-    恰一 409 主断言）。"""
-    results = context["concurrent_results"]
-    assert 409 in results, f"应有 409（锁+守卫生效）: {results}"
-    other = next(code for code in results if code != 409)
-    if other == 500:
-        pytest.skip("generate 全链 500（481 全降级——LLM 8s/步性能契约与思考模型不兼容）；快模型部署环境真跑")
-    assert other == 200, f"恰一 200 断言失败: {results}"
+    """恰一 200 一 409（AC-7 口径——409 携 EXCEPTION_482；500 让路仅真实 LLM 车道）。"""
+    _assert_exactly_one_success(context)
 
 
 # ===================================================================
@@ -1665,37 +1701,42 @@ def test_concurrent_generate_exactly_one(context: dict[str, Any]) -> None:
     """AC-7 场景：同 plan_id 并发恰一 200 一 409。"""
 
 
-if __name__ == "__main__":
-    import pytest as _pytest
-
-    _pytest.main([__file__, "-v"])
-
-
 # ===================================================================
 # AC-8 Steps（性能与并发口径——Task 9 追加）
 # ===================================================================
 
 
-@when("对存活探测端点执行二十轮采样且携带认证头")
-def sample_health_twenty_rounds(context: dict[str, Any]) -> None:
-    """20 轮 in-process 采样（httpx.AsyncClient+ASGITransport——排除 uvicorn/网络
-    开销；P95 取法：升序第 ceil(0.95×20)=19 个 1-based；monotonic 差值——7-1 R3-8 先例；
-    Authorization 头注入——AC-8 验证标准③口径）。"""
+@when("对受保护的轻量查询端点执行二十轮采样且携带认证头")
+def sample_protected_endpoint_twenty_rounds(context: dict[str, Any]) -> None:
+    """20 轮 in-process 采样——端点为受保护的 GET /api/v1/tools/{slug}/schema（真实 JWT 经
+    认证依赖与 SessionMiddleware——认证路径开销计入口径，AC-8 验证标准③）；采样前先以
+    无 token 对照得 401，锁定「采样端点确为受保护端点」（原采免认证 health：Authorization
+    头从未被校验，「采样含认证路径」恒不满足）。schema 端点零写副作用（进程内目录幂等
+    重注册+SKILL.md 读盘）。P95 取法：升序第 ceil(0.95×20)=19 个 1-based；monotonic 差值
+    ——7-1 R3-8 先例。"""
     import httpx
 
-    app = _base_app()
-    _mount_system_routes(app)
+    from src.application.skills.skill_manifest import SLUG_TO_TOOL_ID
+
+    _require_services(context)
+    _real_app(context)
+    auth = _login_headers(context)
+    slug = sorted(SLUG_TO_TOOL_ID)[0]
 
     async def _sample() -> float:
-        transport = httpx.ASGITransport(app=app)
-        durations: list[float] = []
+        transport = httpx.ASGITransport(app=context["_app"])
         async with httpx.AsyncClient(transport=transport, base_url="http://perf") as client:
-            headers = {"Authorization": "Bearer acceptance-stub-token"}
+            unauthenticated = await client.get(f"/api/v1/tools/{slug}/schema")
+            assert unauthenticated.status_code == 401, (
+                f"采样端点须为受保护端点（无 token 应 401，实得 {unauthenticated.status_code}）"
+            )
+            durations: list[float] = []
             for _ in range(20):
                 start = time.monotonic()
-                resp = await client.get("/api/v1/system/health", headers=headers)
+                resp = await client.get(f"/api/v1/tools/{slug}/schema", headers=auth)
                 durations.append((time.monotonic() - start) * 1000)
-                assert resp.status_code == 200
+                assert resp.status_code == 200, resp.text
+                assert resp.json()["slug"] == slug
         ordered = sorted(durations)
         p95_index = math.ceil(0.95 * len(ordered)) - 1  # 升序第 19 个（1-based）
         return ordered[p95_index]
@@ -1778,11 +1819,14 @@ def verify_factory_mounts_all(context: dict[str, Any]) -> None:
 
     app = create_app()
     paths = {getattr(route, "path", "") for route in app.routes}
-    for fragment in (
+    # 族前缀（该族任一路径在挂载面即视为族可达——crawler/audit 的逐操作完整性由单测
+    # test_app.py 的路由表派生断言与运行时 401 矩阵承载）
+    for family_prefix in ("/api/v1/crawler", "/api/v1/audit"):
+        assert any(p.startswith(family_prefix) for p in paths), f"挂载面缺失路由族 {family_prefix}"
+    # 精确路径（子串形态下 /api/v1/checkpoints 可被 /api/v1/checkpoints/recover 冒充）
+    for exact_path in (
         "/api/v1/auth/login",
         "/api/v1/system/metrics",
-        "/api/v1/crawler",
-        "/api/v1/audit",
         "/api/v1/system/health",
         "/api/v1/documents/{document_id}/parse",
         "/api/v1/tools/{slug}/execute",
@@ -1791,7 +1835,7 @@ def verify_factory_mounts_all(context: dict[str, Any]) -> None:
         "/api/v1/checkpoints",
         "/api/v1/archive/query",
     ):
-        assert any(fragment in p for p in paths), f"挂载面缺失 {fragment}"
+        assert exact_path in paths, f"挂载面缺失 {exact_path}"
 
 
 @when("检查测试交付清单")
@@ -1857,3 +1901,7 @@ def test_src_delivery_checklist(context: dict[str, Any]) -> None:
 @scenario("test_acceptance_rest_api.feature", "测试交付完成清单确认")
 def test_test_delivery_checklist(context: dict[str, Any]) -> None:
     """收尾场景 2：测试目录完成清单逐项确认。"""
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

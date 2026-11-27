@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
@@ -75,20 +77,37 @@ class TestExistingRoutersZeroRegression:
     """既有 7 router 零回归断言（AC-1——archive/summary/evaluate/trace/dictionary/upload/tools）。"""
 
     def test_existing_seven_route_families_reachable(self) -> None:
-        """既有 7 router 全部在挂载面（零回归——实测前缀：summary/evaluate/trace 三 router
-        共挂 /api/v1/search 前缀[summary.py:98 同款]、dictionary 在 /api/v1/documents/dictionary）。"""
-        paths = _app_paths(create_app())
-        expected_fragments = (
-            "/api/v1/archive",
-            "/api/v1/search/summary",
-            "/api/v1/search/evaluate",
-            "/api/v1/search/trace",
-            "/api/v1/documents/dictionary",
-            "/api/v1/documents",
-            "/api/v1/tools",
+        """既有 7 router 的全部 (method, path) 操作都在挂载面——期望集从 router 对象派生
+        （原子串匹配形态下 /archive、/documents、/tools 三个前缀已被新路由族覆盖：
+        卸载对应既有 router 仍绿）。"""
+        from fastapi.routing import APIRoute
+
+        from src.interfaces.api import (
+            document_upload,
+            domain_dictionary,
+            relevance_evaluation,
+            strategic_archive,
+            summary,
+            tools,
+            traceability,
         )
-        for fragment in expected_fragments:
-            assert any(fragment in p for p in paths), f"既有路由族 {fragment} 不可达——零回归被打破"
+
+        def _operations(routes: list) -> set[tuple[str, str]]:
+            return {(method, route.path) for route in routes if isinstance(route, APIRoute) for method in route.methods}
+
+        mounted = _operations(create_app().routes)
+        for router in (
+            strategic_archive.archive_router,
+            summary.summary_router,
+            relevance_evaluation.evaluate_router,
+            traceability.trace_router,
+            domain_dictionary.document_dictionary_router,
+            document_upload.document_upload_router,
+            tools.tools_router,
+        ):
+            expected = _operations(router.routes)
+            assert expected, "既有 router 路由集为空（恒绿防线）"
+            assert not (expected - mounted), f"既有 router 未完整挂载: {sorted(expected - mounted)}"
 
 
 class TestMountingContractDetails:
@@ -129,3 +148,103 @@ class TestToolCatalogProvisioning:
             create_app()
         assert spy.call_count >= 1, "create_app 装配段未装载工具目录（register_all 未被调用）"
         assert registry.tool_count() == len(TOOL_CATALOG), "装配后共享工具目录未满额装载"
+
+
+# 运行时认证矩阵的豁免面（AC-3 三态口径：设计豁免 login/health、既有形态豁免 metrics、
+# 既有弱形态 logout[无 token 静默 204]/refresh[凭 refresh_token 自凭证换发，空体 400]）
+_AUTH_EXEMPT_PATHS: frozenset[str] = frozenset(
+    {"/api/v1/system/health", "/api/v1/system/metrics", "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/refresh"}
+)
+_MATRIX_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+
+
+def _protected_operations(app: FastAPI) -> list[tuple[str, APIRoute]]:
+    """从应用路由表派生受保护操作 (method, route)——认证矩阵的唯一期望源（新增端点自动入矩阵）。"""
+    return [
+        (method, route)
+        for route in app.routes
+        if isinstance(route, APIRoute) and route.path.startswith("/api/v1/") and route.path not in _AUTH_EXEMPT_PATHS
+        for method in sorted(route.methods or ())
+        if method in _MATRIX_METHODS
+    ]
+
+
+class TestRuntimeAuthMatrix:
+    """运行时认证矩阵：路由表派生的全部受保护操作无 token → 401.
+
+    AST 结构断言（test_arch_rest_api.py）之外的运行时证据——认证依赖被改写为恒真闭包时
+    结构断言仍绿，本矩阵必红。
+    """
+
+    def test_protected_operations_reject_missing_token(self, subtests: Any) -> None:
+        """逐路由无 token → 401 + EXCEPTION_205 + WWW-Authenticate.
+
+        每条路由单独装入隔离应用后请求——同一应用内按 URL 请求时，新加的无认证端点会被
+        先注册的参数路由遮蔽（如 /plans/{plan_id} 接走 /plans/<新路径>）而逃过矩阵。
+        TestClient 非 with 形态不触发 lifespan；socket 连接全程阻断——认证先行于路径/
+        请求体校验，零真实服务依赖。
+        """
+        import re
+        import socket
+        from unittest.mock import patch
+
+        from fastapi.testclient import TestClient
+
+        from src.interfaces.api.exception_handlers import register_exception_handlers
+
+        operations = _protected_operations(create_app())
+        assert len(operations) >= 50, f"认证矩阵操作数异常: {len(operations)}（路由表派生失效）"
+
+        def _refuse_connect(self: object, *args: object, **kwargs: object) -> None:
+            raise AssertionError(f"认证矩阵不得触达真实服务: {args[:1]}")
+
+        with patch.object(socket.socket, "connect", _refuse_connect):
+            for method, route in operations:
+                with subtests.test(method=method, path=route.path):
+                    isolated = FastAPI()
+                    register_exception_handlers(isolated)
+                    isolated.router.routes.append(route)
+                    url = re.sub(r"\{[^}]+\}", "00000000-0000-0000-0000-000000000000", route.path)
+                    resp = TestClient(isolated).request(method, url)
+                    assert resp.status_code == 401, resp.text
+                    assert resp.json()["error"]["code"] == "EXCEPTION_205"
+                    assert "www-authenticate" in resp.headers
+
+    def test_exempt_paths_are_the_only_non_401_entries(self) -> None:
+        """豁免面恰为矩阵补集：/api/v1 下非豁免操作全部入矩阵、豁免操作全部不入。"""
+        app = create_app()
+        all_paths = {route.path for route in app.routes if isinstance(route, APIRoute) and route.path.startswith("/api/v1/")}
+        assert _AUTH_EXEMPT_PATHS <= all_paths, f"豁免面含不存在路径: {sorted(_AUTH_EXEMPT_PATHS - all_paths)}"
+        assert not ({route.path for _, route in _protected_operations(app)} & _AUTH_EXEMPT_PATHS)
+
+
+class TestDocumentedLauncher:
+    """文档化启动器与应用工厂一致（REST 入口可启动性）。"""
+
+    def test_makefile_and_readme_launchers_use_factory_form(self) -> None:
+        """Makefile run-server 配方与 README 启动命令须为工厂形态并带 --env-file——
+        本模块无模块级 app（import 副作用会污染测试收集期），入口亦不自行加载 .env
+        （修复前两处均写 `api_app:app`，文档化启动路径无法启动）。"""
+        import re
+        from pathlib import Path
+
+        import src.entrypoints.api_app as api_app_module
+
+        assert not hasattr(api_app_module, "app"), "工厂模块不应暴露模块级 app"
+        assert callable(getattr(api_app_module, "create_app", None)), "应用工厂 create_app 缺失"
+        repo_root = Path(__file__).resolve().parents[4]
+        makefile = (repo_root / "Makefile").read_text(encoding="utf-8")
+        recipe = re.search(r"^run-server:\n((?:\t.*\n)+)", makefile, re.MULTILINE)
+        assert recipe, "Makefile 缺 run-server 配方"
+        makefile_commands = [line for line in recipe.group(1).splitlines() if "uvicorn src.entrypoints.api_app" in line]
+        readme_commands = [
+            line
+            for line in (repo_root / "README.md").read_text(encoding="utf-8").splitlines()
+            if "uvicorn src.entrypoints.api_app" in line
+        ]
+        assert len(makefile_commands) == 1, f"Makefile run-server 配方应恰含一条 uvicorn 命令: {makefile_commands}"
+        assert readme_commands, "README 缺 REST 启动命令"
+        for command in (*makefile_commands, *readme_commands):
+            assert "src.entrypoints.api_app:create_app" in command, command
+            assert "--factory" in command, command
+            assert "--env-file" in command, command

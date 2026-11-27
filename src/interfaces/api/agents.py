@@ -8,11 +8,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency, oauth2_scheme
@@ -22,11 +22,15 @@ class AgentRunRequest(BaseModel):
     """Agent 工作流执行请求.
 
     Attributes:
-        task: 任务描述（引擎内部键 retry_count/executed_phases 等不入请求面——
-            7-2 白名单注记：窄请求面承载，无独立过滤机制）
+        task: 任务描述（去首尾空白后的非空文本；20000 字符为接口层资源滥用护栏——
+            超长载荷在多阶段 LLM 链全额付费前拦截，非领域契约；引擎内部键
+            retry_count/executed_phases 等不入请求面——7-2 白名单注记：窄请求面承载，
+            未知字段一律拒绝）
     """
 
-    task: str = Field(min_length=1)
+    model_config = ConfigDict(extra="forbid")
+
+    task: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
 
 
 class AgentRunResponse(BaseModel):

@@ -135,7 +135,7 @@ class TestParseEndpoint:
         )
         assert resp.status_code == 404
         body = resp.json()
-        assert str(body["error"]["code"]).endswith("202")
+        assert body["error"]["code"] == "EXCEPTION_202", "文档不存在须为 NotFoundError 202（后缀匹配放过同尾码）"
 
     def test_parse_preflight_find_filters_by_tenant(self) -> None:
         """find 前置查询按 tenant_id 过滤（DocumentQuery 构造断言——AC-5）。"""

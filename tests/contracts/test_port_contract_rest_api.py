@@ -5,6 +5,12 @@ Subtask 0.2 载体：Story 端口消费 SSOT 表是唯一事实源——15 行�
 [auth_service+permission_service]）构成 18 唯一注册名。本测试逐一断言注册面
 可达与元数据契约，防注册名漂移（7-1 Subtask 0.4 同款零 IO 直查形态）。
 
+口径注记（代码审查 Round 2 勘正）：`permission_service` 仅承载「注册面可达」断言——
+roles 端点族的生产装配未注入该端口（auth 工厂可选参数，零消费；roles 实际经
+RoleService(role_repo, user_role_repo) 构造）。同一应用挂载的激活面依赖端口
+（audit_service/audit_repo/role_repo/user_role_repo/exception_metrics 等）与
+「源码解析端口名 ⊆ 注册表」AST 守护见本文件 TestResolvedPortNamesRegistered。
+
 lifetime 断言口径：traceability_tree_use_case 的 SINGLETON→SCOPED 迁移断言
 （连同 traceability_tree_service）归 Task 2 🔴红阶段编写（防 Task 0→2 间
 CI 可见红窗——Story R1 定谳），故本文件 lifetime 维度暂不含该端口。
@@ -169,7 +175,8 @@ class TestEndpointPortConsumptionMatrix:
         assert consumed == set(_PORT_IMPORTS), "消费面与 18 唯一端口清单不一致"
 
 
-# REST 入口与路由模块源码（resolve/_lazy 端口名字面量的提取面——system.py 无解析调用不入列）
+# REST 入口与路由模块源码（resolve/_lazy 端口名字面量的提取面——system.py 无解析调用不入列；
+# 同一应用挂载的三个既有 router[document_upload/traceability/domain_dictionary]一并纳入）
 _REST_SOURCE_FILES: tuple[str, ...] = (
     "src/entrypoints/api_app.py",
     "src/interfaces/api/agents.py",
@@ -180,6 +187,9 @@ _REST_SOURCE_FILES: tuple[str, ...] = (
     "src/interfaces/api/tool_execution.py",
     "src/interfaces/api/audit.py",
     "src/interfaces/api/crawler.py",
+    "src/interfaces/api/document_upload.py",
+    "src/interfaces/api/traceability.py",
+    "src/interfaces/api/domain_dictionary.py",
 )
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PORT_NAME_CALLEES = frozenset({"resolve", "_lazy"})

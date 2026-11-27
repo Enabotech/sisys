@@ -604,6 +604,7 @@ paths:
           required: false
           schema:
             type: integer
+            minimum: 0
             default: 0
           description: 分页偏移
         - name: limit
@@ -611,6 +612,8 @@ paths:
           required: false
           schema:
             type: integer
+            minimum: 1
+            maximum: 200
             default: 20
           description: 每页数量
       responses:
@@ -620,6 +623,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuditLogListResponse'
+        "400":
+          description: 请求校验失败（分页参数越界）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         "401":
           description: 未认证
           content:
@@ -1622,7 +1631,8 @@ paths:
           required: true
           schema:
             type: string
-          description: 规划任务标识（UUID 字符串形态）
+            format: uuid
+          description: 规划任务标识（UUID——服务端规范化为 canonical 字符串）
       responses:
         "200":
           description: 规划状态视图
@@ -1664,7 +1674,8 @@ paths:
           required: true
           schema:
             type: string
-          description: 规划任务标识（UUID 字符串形态）
+            format: uuid
+          description: 规划任务标识（UUID——服务端规范化为 canonical 字符串）
         - name: format
           in: query
           required: false
@@ -1722,7 +1733,8 @@ paths:
           required: true
           schema:
             type: string
-          description: 规划任务标识（UUID 字符串形态）
+            format: uuid
+          description: 规划任务标识（UUID——服务端规范化为 canonical 字符串）
         - name: depth
           in: query
           required: false
@@ -2730,19 +2742,14 @@ components:
 
     ToolExecuteRequest:
       type: object
-      description: 工具执行请求（cost_budget 无透传落点已删——R6；timeout→timeout_sec 映射）
+      description: 工具执行请求（请求面仅 input_data，未知字段拒绝；cost_budget 无透传落点已删——R6；session_id 不入请求面——沙箱会话由服务端铸造；timeout 不入请求面——映射后全仓零消费点）
+      additionalProperties: false
       properties:
         input_data:
           type: object
           additionalProperties: true
           default: {}
           description: 工具输入参数（ToolCall.arguments——缺省空对象）
-        session_id:
-          type: string
-          description: 会话标识（可选透传 ExecutionContext.session_id）
-        timeout:
-          type: number
-          description: 超时秒数（可选映射 ExecutionContext.timeout_sec）
 
     ToolResultResponse:
       type: object
@@ -2804,14 +2811,16 @@ components:
 
     AgentRunRequest:
       type: object
-      description: Agent 工作流执行请求
+      description: Agent 工作流执行请求（未知字段拒绝——请求面仅 task）
+      additionalProperties: false
       required:
         - task
       properties:
         task:
           type: string
           minLength: 1
-          description: 任务描述
+          maxLength: 20000
+          description: 任务描述（去首尾空白后非空；上限为接口层资源滥用护栏）
 
     AgentRunResponse:
       type: object
@@ -2830,7 +2839,8 @@ components:
 
     PlanGenerateRequest:
       type: object
-      description: BLM 规划生成请求（plan_id 为 str——端口签名现实）
+      description: BLM 规划生成请求（未知字段拒绝——请求面仅 agent_id/task/plan_id）
+      additionalProperties: false
       required:
         - agent_id
         - task
@@ -2841,9 +2851,12 @@ components:
         task:
           type: string
           minLength: 1
+          maxLength: 20000
+          description: 任务描述（去首尾空白后非空；上限为接口层资源滥用护栏）
         plan_id:
           type: string
-          description: 指定规划任务标识（可选——幂等续跑锚）
+          format: uuid
+          description: 指定规划任务标识（可选——幂等续跑锚；规范化为 canonical UUID 字符串）
 
     PlanGenerateResponse:
       type: object
@@ -3012,7 +3025,8 @@ components:
       properties:
         plan_id:
           type: string
-          description: 规划任务标识（UUID 字符串形态）
+          format: uuid
+          description: 规划任务标识（UUID——服务端规范化为 canonical 字符串）
         checkpoint_no:
           type: string
         mode:

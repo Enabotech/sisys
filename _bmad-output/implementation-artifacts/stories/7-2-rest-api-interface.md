@@ -60,8 +60,8 @@
 - `GET /api/v1/documents/{document_id}/versions` → `document_repository`（:1180 `list_versions`）→ 版本列表
 - `POST /api/v1/tools/{slug}/execute` → slug 解析链（`skill_manifest.SLUG_TO_TOOL_ID` SSOT → `get_tool(tool_id=)`——7-1 冻结链复用）→ `tool_execution_service`（:2747）→ ToolResult
 - `GET /api/v1/tools/{slug}/schema` → `tool_registry_service`（:2604）+ `skill_loader`（:2881）→ 含 `input_examples` 的 schema
-- `POST /api/v1/agents/{agent_id}/run` → `agent_workflow_use_case`（:3184，`execute(agent_id: UUID, task: str)`）→ AgentWorkflowResult（真实 LLM 面动态 skip——无 Key 环境 `pytest.skip()`，7-1 同款；agent 不存在→AgentNotFoundError 443→404 用例首步自抛[R6 注记]；**深嵌套序列化注记[R6]**：含 ChainOfThought+TaskEvidencePackage——响应字段子集 dev 按可观测需要裁定）
-- `POST /api/v1/plans/generate` → `blm_planning_use_case`（:3524，`execute(agent_id, task, plan_id=None)`——**plan_id 为 str 非 UUID**）→ BlmPlanningResult（LLM 面动态 skip）
+- `POST /api/v1/agents/{agent_id}/run` → `agent_workflow_use_case`（:3184，`execute(agent_id: UUID, task: str)`）→ AgentWorkflowResult（LLM 面双车道：默认确定性 Fake 车道全真跑、`SISYS_REAL_LLM_E2E=1` 真实车道无 Key 时 `pytest.skip()`——代码审查 Round 2 勘正原「动态 skip」单车道表述；agent 不存在→AgentNotFoundError 443→404 用例首步自抛[R6 注记]；**深嵌套序列化注记[R6]**：含 ChainOfThought+TaskEvidencePackage——响应字段子集 dev 按可观测需要裁定）
+- `POST /api/v1/plans/generate` → `blm_planning_use_case`（:3524，`execute(agent_id, task, plan_id=None)`——**端口签名 plan_id 为 str：接口层以 UUID 校验并规范化为 canonical 字符串下传[代码审查 Round 2 勘正——与 CLI `_guards.py` canonical 归一守卫同口径，消除非 UUID 变体的假 404/孤儿 plan/巨键锁]**）→ BlmPlanningResult（LLM 面动态 skip）
 - `GET /api/v1/plans/{plan_id}` → `blm_planning_status_use_case`（:3548，`execute(plan_id: str) -> BlmPlanningStatus`——**6.1-DF5 首激活清偿**）
 - `POST /api/v1/plans/{plan_id}/export` → `report_generation_use_case`（:3610，markdown）/ `pdf_report_generation_use_case`（:3714，pdf；`format` query 参数分派）——**6.5a-DF1 清偿**；**响应语义定谳[R6]**：StrategicReport 元数据 JSON（report_id/file_path/section_count——StrategicReport 为纯元数据实体无内容字段；file_path 为 L0 逻辑路径集成方不可直读，非文件流下载；文件内容获取面 OD-18 登记）
 - `GET /api/v1/checkpoints?plan_id={uuid}` → `checkpoint_list_use_case`（:2530）→ CheckpointSummaryView 列表（**分页 YAGNI 注记[R6]**：plan 内 checkpoint 上限 8 条[CP-1..CP-8 编号体系]且端口签名无分页参数——不加 limit/offset）
@@ -163,7 +163,7 @@
 **When** 性能采样与并发测试
 **Then** epics:2672-2674 口径满足：
 - **API 响应延迟 P95 < 800ms**——口径锚定 epics Story 7.2 TDD 要求（prd 无 API 专用 P95；**可用性双源消歧注记**：epics「≥99%」vs prd NFR-IF-05「≥99.5% V1」——以 prd 为准口径注记，可用性属运维面指标，7-2 以错误响应契约+零回归承载）
-- **采样面冻结**：轻量查询端点（/system/health、/tools/{slug}/schema、/checkpoints 列表类）——**经 `httpx.AsyncClient(transport=ASGITransport(app))` in-process 形态**（排除 uvicorn/网络开销，测 API 层自身开销；httpx ^0.27 既有依赖；**20 轮采样为 Story 自定口径**——7-1 R1-F9 同款注记；P95 取法：升序第 `ceil(0.95×20)=19` 个 1-based、`time.monotonic()` 差值——7-1 R3-8 先例）
+- **采样面冻结**：轻量查询端点（/system/health、/tools/{slug}/schema、/checkpoints 列表类）[P95 实采受保护的 /tools/{slug}/schema+真实 JWT、50 并发采 /system/health——代码审查 Round 2 勘正：原 P95 采免认证 health，「采样含认证路径」恒不满足]——**经 `httpx.AsyncClient(transport=ASGITransport(app))` in-process 形态**（排除 uvicorn/网络开销，测 API 层自身开销；httpx ^0.27 既有依赖；**20 轮采样为 Story 自定口径**——7-1 R1-F9 同款注记；P95 取法：升序第 `ceil(0.95×20)=19` 个 1-based、`time.monotonic()` 差值——7-1 R3-8 先例）
 - **并发请求 ≥50**：50 并发轻量请求（asyncio.gather + AsyncClient）全部成功（2xx）
 - 重 LLM 端点（agents/run、plans/generate 真实面）响应时长由各自用例性能窗承载（BLM 60s 窗先例），不在此口径
 
@@ -187,7 +187,7 @@
 - [ ] 核验：`configs/event_channels.yaml` 与 `ChannelRouter.DEFAULT_MAPPINGS` 零 diff
 
 #### 数据模型 (Data Models)
-- [ ] **请求/响应 Pydantic Schema**：新增端点族各定义请求体（PlanGenerateRequest{agent_id, task, plan_id?}/CheckpointRecoverRequest{plan_id, checkpoint_no, mode?}[confirmed_by 不入请求面——恒取认证用户，代码审查 Round 1 CR1-03][用例另有 correction: CorrectionRecord|None 缺省 None——REST 请求体静默裁剪注记，R6]/ToolExecuteRequest{input_data, session_id?, timeout?}——**cost_budget 删除[R6 勘正]**：ToolCall 四键/ExecutionContext 六键均无该字段无透传落点（CLI 侧 CommandContext 预算台账是另一体系，禁塞 extensions——发明语义），timeout→ExecutionContext.timeout_sec 为合法可选映射[dev 裁定] 等）与响应 Schema（对齐用例返回类型字段——BlmPlanningStatus/CheckpointSummaryView/ToolResult 序列化形态）——文件位 `src/interfaces/api/` 各域路由文件内或 `schemas` 集中（**裁定：随域路由文件内聚定义**，对齐存量 auth.py/tools.py 内聚先例；architecture.md:2143-2153 钦定的 v1/schemas/ 目录结构 defer——存量平铺形态现实层优先，OD-4 登记）
+- [ ] **请求/响应 Pydantic Schema**：新增端点族各定义请求体（PlanGenerateRequest{agent_id, task, plan_id?}/CheckpointRecoverRequest{plan_id, checkpoint_no, mode?}[confirmed_by 不入请求面——恒取认证用户，代码审查 Round 1 CR1-03][用例另有 correction: CorrectionRecord|None 缺省 None——REST 请求体静默裁剪注记，R6]/ToolExecuteRequest{input_data}——**cost_budget 删除[R6 勘正]**：ToolCall 四键/ExecutionContext 六键均无该字段无透传落点（CLI 侧 CommandContext 预算台账是另一体系，禁塞 extensions——发明语义）；**session_id/timeout 不入请求面[代码审查 Round 2 CR2 勘正]**：session_id 为客户端可控的沙箱会话身份（改由服务端铸造——缺省空串时引擎按 execution_id 自铸唯一会话），timeout 映射 ExecutionContext.timeout_sec 后全仓零消费点（OpenAPI 宣传无效旋钮即契约失真——接线归工具域决策，CLI `--session/--timeout` 同为死参数归 7-1）；plans/agents/tools 三个写模型 `extra="forbid"`；task 去首尾空白后非空且 ≤20000 字符（接口层资源滥用护栏经验值，非领域契约） 等）与响应 Schema（对齐用例返回类型字段——BlmPlanningStatus/CheckpointSummaryView/ToolResult 序列化形态）——文件位 `src/interfaces/api/` 各域路由文件内或 `schemas` 集中（**裁定：随域路由文件内聚定义**，对齐存量 auth.py/tools.py 内聚先例；architecture.md:2143-2153 钦定的 v1/schemas/ 目录结构 defer——存量平铺形态现实层优先，OD-4 登记）
 - [ ] **统一错误响应模型**：新增端点错误响应统一 import 共享 ErrorResponse（`src/interfaces/api/shared_models.py:12` 唯一定义——R1 勘正：sisys-uni-exception-design「5 文件重复应合并」债务**已清偿**[设计文档 :30 标注 ✅]，auth/equilibrium_security 等均 import 共享；零新建零收敛动作）
 - [ ] UUID/Decimal/datetime 序列化：Pydantic jsonable_encoder 既有机制（FastAPI 内建）——无需 CLI 侧 default=str 等价特判（框架红利注记）
 
@@ -206,7 +206,7 @@
 | tool | execute | `tool_execution_service`（:2747） | execute(tool_id: UUID, tool_call, context) -> ToolResult |
 | tool | schema | `tool_registry_service`（:2604）+ `skill_loader`（:2881） | slug→SLUG_TO_TOOL_ID→get_tool(tool_id=)；load_sop→input_examples |
 | agent | run | `agent_workflow_use_case`（:3184） | execute(agent_id: UUID, task: str) —— **agent_id 非 role**（OD-1） |
-| plan | generate | `blm_planning_use_case`（:3524） | execute(agent_id: UUID, task: str, plan_id: str \| None = None) —— **plan_id 为 str** |
+| plan | generate | `blm_planning_use_case`（:3524） | execute(agent_id: UUID, task: str, plan_id: str \| None = None) —— **端口签名 plan_id 为 str；接口层 UUID 校验并规范化为 canonical 字符串后下传[代码审查 Round 2 勘正]** |
 | plan | status | `blm_planning_status_use_case`（:3548） | execute(plan_id: str) -> BlmPlanningStatus —— **6.1-DF5 首激活** |
 | plan | export | `report_generation_use_case`（:3610）+ `pdf_report_generation_use_case`（:3714） | execute(*, plan_id: str) / (+brand_template_name) —— **6.5a-DF1 清偿**；响应=StrategicReport 元数据 JSON（R6 定谳） |
 | checkpoint | list | `checkpoint_list_use_case`（:2530） | execute(*, plan_id) -> list[CheckpointSummaryView] |
@@ -540,13 +540,13 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/interfaces/api/test_tool_execution_routes.py`（slug→SLUG_TO_TOOL_ID SSOT→get_tool(tool_id=) 解析链断言[**禁 get_tool(tool_name=slug) 直查——7-1 CR1-F7b 勘正同款**]/**未知 slug→get_tool_id miss 返 None→端点 raise ToolNotFoundError→404+error.code=380 断言[R6]**/execute 构造 ToolCall+ExecutionContext 透传 session+**timeout→ExecutionContext.timeout_sec==请求值断言锚定[R8]**[cost_budget 已删，R6]/schema 输出含 input_examples[skill_loader.load_sop 通路]/认证断言/ToolExecuted 结果序列化） |
+| 🔴 红 | 编写 `tests/unit/interfaces/api/test_tool_execution_routes.py`（slug→SLUG_TO_TOOL_ID SSOT→get_tool(tool_id=) 解析链断言[**禁 get_tool(tool_name=slug) 直查——7-1 CR1-F7b 勘正同款**]/**未知 slug→get_tool_id miss 返 None→端点 raise ToolNotFoundError→404+error.code=380 断言[R6]**/execute 构造 ToolCall+ExecutionContext[服务端铸造会话与缺省超时——context.session_id=="" 且 timeout_sec==60.0；**代码审查 Round 2 勘正**：原「timeout→timeout_sec==请求值」断言锚随 session_id/timeout 移出请求面而失效，改为「请求体携带 session_id/timeout/未知字段 → 400+201 且用例未执行」锁][cost_budget 已删， R6]/schema 输出含 input_examples[skill_loader.load_sop 通路]/认证断言/ToolExecuted 结果序列化） |
 | 🟢 绿 | 新建 `src/interfaces/api/tool_execution.py`（create_tool_execution_router：两端点——与既有 tools.py 版本管理面共 prefix /api/v1/tools 但独立文件独立 router） |
 | 🟡 变异 | slug 解析链改直查→断言红；schema 去 input_examples 键→断言红；还原绿 |
 | 🔄 重构 | slug 解析链按 SSOT 映射重写（`skill_manifest.SLUG_TO_TOOL_ID`[skill_manifest.py:41]→`get_tool(tool_id=)`[tool_registry_service.py:52 二选一签名]——**唯一映射源；禁止从 `src/interfaces/cli/` 包 import 复用**[interfaces 内跨接口子包耦合]，REST 侧独立实现同链；{slug} vs 钦定 {id} 偏离 OD-11 登记） |
 
 - [x] Subtask 3.1: 🔴 红 — tool 执行端点失败测试（9 红——tool_execution 模块 ImportError；ToolResultStatus 枚举值勘正[success 非 completed]+registry mock 形态勘正[get_tool 同步方法须 MagicMock 非 AsyncMock——coroutine AttributeError 实测])
-- [x] Subtask 3.2: 🟢 绿 — tool_execution.py 实现（slug 解析链 get_tool_id→get_tool(tool_id=)/REST_DEFAULT_TENANT_UUID 文档化缺省/ToolExecuteRequest{input_data, session_id?, timeout?}/ToolCall+ExecutionContext 构造）+ api_app 挂载
+- [x] Subtask 3.2: 🟢 绿 — tool_execution.py 实现（slug 解析链 get_tool_id→get_tool(tool_id=)/REST_DEFAULT_TENANT_UUID 文档化缺省/ToolExecuteRequest{input_data}——session_id/timeout 不入请求面[代码审查 Round 2 CR2 勘正]/ToolCall+ExecutionContext 构造）+ api_app 挂载
 - [x] Subtask 3.3: 🟡 变异 + 🔄 重构 — 两项变异-红-还原（slug 链改 tool_name= 直查→链断言红/schema 摘除 input_examples→断言红）
 
 **完成标准/Definition of Done:**
@@ -889,18 +889,18 @@ tests/
 
 - `_bmad-output/implementation-artifacts/stories/7-2-rest-api-interface.md`
 
-**待创建的文件/To Be Created (Dev Story 实施):**
+**开发交付创建的文件/Created (Dev Story 实施——原「待创建」标注已随交付与代码审查 Round 2 就地改标):**
 
-- `src/interfaces/api/documents.py` - parse/versions 端点+find() 前置查询（Task 2 待创建）
-- `src/interfaces/api/tool_execution.py` - execute/schema 端点（Task 3 待创建）
-- `src/interfaces/api/agents.py` - run 端点（Task 4 待创建）
-- `src/interfaces/api/plans.py` - generate/status/export/trace 端点+per-plan 锁（Task 4 待创建）
-- `src/interfaces/api/checkpoints.py` - list/show/recover 端点（Task 5 待创建）
-- `src/interfaces/api/archive_query.py` - archive query 端点（Task 5 待创建）
-- `src/interfaces/api/system.py` - health 端点（Task 1 待创建）
-- `tests/unit/interfaces/api/test_document_routes.py` 等 5 个新建单测文件（R1 勘正计数——Task 1-5 待创建）
-- `tests/unit/architecture/test_arch_rest_api.py`（Task 8 待创建）
-- `tests/integration/test_integration_rest_api.py`（Task 7 待创建）
+- `src/interfaces/api/documents.py` - parse/versions 端点+find() 前置查询（Task 2 已创建）
+- `src/interfaces/api/tool_execution.py` - execute/schema 端点（Task 3 已创建）
+- `src/interfaces/api/agents.py` - run 端点（Task 4 已创建）
+- `src/interfaces/api/plans.py` - generate/status/export/trace 端点+per-plan 锁（Task 4 已创建）
+- `src/interfaces/api/checkpoints.py` - list/show/recover 端点（Task 5 已创建）
+- `src/interfaces/api/archive_query.py` - archive query 端点（Task 5 已创建）
+- `src/interfaces/api/system.py` - health 端点（Task 1 已创建）
+- `tests/unit/interfaces/api/test_document_routes.py` 等 5 个新建单测文件（R1 勘正计数——Task 1-5 已创建）
+- `tests/unit/architecture/test_arch_rest_api.py`（Task 8 已创建）
+- `tests/integration/test_integration_rest_api.py`（Task 7 已创建）
 
 **开发阶段已创建/Created (Dev Story):**
 
@@ -909,12 +909,13 @@ tests/
 - `tests/acceptance/test_acceptance_rest_api.feature`（Task 0——17 业务场景）
 - `tests/acceptance/test_acceptance_rest_api.py`（Task 0——BDD 步骤全骨架，红形态验证完成）
 
-**待修改的文件/To Be Modified:**
+**开发交付修改的文件/Modified (Dev Story 实施——原「待修改」标注已随交付与代码审查 Round 2 就地改标):**
 
-- `src/entrypoints/api_app.py`（4 router 挂载+新路由族挂载——monitoring prefix 形态冻结——Task 1 待改）
-- `src/interfaces/api/audit.py`（5 端点 Depends 认证实质改造+前缀统一——Task 1 待改）
-- `src/interfaces/api/crawler.py`（4 端点 Depends 认证实质改造+工厂加认证参数——R6 勘正——Task 1 待改）
-- `src/composition_root.py`（traceability service+use_case lifetime SCOPED 双迁移——Task 2 待改）
+- `src/entrypoints/api_app.py`（4 router 挂载+新路由族挂载——monitoring prefix 形态冻结——Task 1 已改）
+- `src/interfaces/api/audit.py`（5 端点 Depends 认证实质改造+前缀统一——Task 1 已改）
+- `src/interfaces/api/crawler.py`（4 端点 Depends 认证实质改造+工厂加认证参数——R6 勘正——Task 1 已改）
+- `src/composition_root.py`（traceability service+use_case lifetime SCOPED 双迁移——Task 2 已改）
+- `Makefile`、`README.md`（代码审查 Round 2——REST 启动器改工厂形态 `uvicorn src.entrypoints.api_app:create_app --factory --env-file .env`：原 `api_app:app` 指向不存在的模块级 app，文档化启动路径无法启动）
 
 **开发阶段已修改/Modified (Dev Story):**
 
@@ -924,7 +925,7 @@ tests/
 
 **代码审查 Round 1 File List 勘正（CR1-05/CR1-16）：**
 
-- 上方「待创建/待修改」清单中 7 个路由模块、5 个单测文件、架构测试、集成测试均已于交付提交创建（原标注过时）；`audit.py`/`crawler.py`/`composition_root.py`/`api_app.py`/`openapi.yaml` 均已修改。
+- 上方清单的「待创建/待修改」标注已于代码审查 Round 2 就地改标（Round 1 曾以追加注记勘正）：7 个路由模块、5 个单测文件、架构测试、集成测试均已于交付提交创建；`audit.py`/`crawler.py`/`composition_root.py`/`api_app.py`/`openapi.yaml` 均已修改。
 - 交付提交触及但原未登记的生产文件：`src/domain/services/context_compressor.py`、`src/infrastructure/config/redis.py`、`src/infrastructure/external_services/llm/litellm_llm_client.py`（见上节「伴随生产改动登记」）。
 - 交付提交触及但原未登记的测试文件：`tests/fakes/llm_stub.py`、`tests/fakes/__init__.py`、7-1 既有测试 4 文件（`test_integration_unified_cli.py`、`test_acceptance_unified_cli.py`、`test_integration_six_layer_complete_flow.py`、`test_acceptance_externalized_memory_six_layer_storage.py`）、`test_context_compressor.py`、`test_litellm_llm_client.py`、`test_app_lifespan.py`、`test_audit_endpoint.py`、`test_crawler.py`、`test_port_contract_traceability_tree.py`、`test_blm_planning_arch.py`。
 - 实测计数：集成 11 passed（原记 7 passed+1 skip）；新增 components schemas 17（原记 16）；四目录全量以提交说明口径 15873 passed+8 skipped 为准（原记 15869/9）。
@@ -1068,6 +1069,31 @@ tests/
 
 **Round 1 验证面：** ruff check/format 干净；`mypy src/` 802 文件零错误 + 改动测试文件零错误；单测（API+架构+Redis 配置）1623 passed；契约 146 passed；7-2 集成 11 passed；7-2 验收 21 passed（94.8s）；突变实证 9 组（M1/M1′/M2/M2′/M3/M3′/M4/M5/M6）全部在预期锁点变红并已还原，另有目录清空探针 1 组验证日志级原因锁。四目录全量回归（`REDIS_MAX_CONNECTIONS=100` 显式反设、-n 6）终态 **15911 passed / 4 skipped / 0 failed**（471s）；全量过程共 9 次——前 6 次单失败（CR1-18 顺序依赖，其中 4 次为带探针的取证运行），第 7~8 次分别为 CR1-19 审计行竞态与混合搜索时延门禁边缘失败，第 9 次全绿。`test_integration_hybrid_search.py::test_full_hybrid_search_pipeline`（CPU 环境 <1500ms 的外部 embedding 服务时延门禁）在并行负载下 3 次边缘失败（1512~1809ms；隔离实测 355~544ms）——负载敏感型预存门禁，与本轮改动无因果（Fake 车道工具执行不经 embedding 服务），登记 7-2-DF17。R2 清理台账基线（修复后单跑 7-2 验收 21 passed / 92.3s）：strategic_archives +27、event_outbox +68、tool_executions +22、strategic_reports +1，documents/users +0（清理链修复生效）。
 
+#### Round 2 台账（2026-11-27）
+
+> **审查组织：** C1 三视角并行调研（上一轮修复回归核查[Round 1 台账 13 项「已修」逐项 diff 取证全部完备]／测试判别力与副产物清查／入参边界与安全复核）+ 主会话补证（REST 启动器失效的真实启动器形态探针）→ C2 方案 v1 → C3 双评审员「合格」（甲：8 处落码即红点+2 处事实偏差；乙：`.env` 加载缺口遗漏、两项应砍）→ v2 → 复评「优秀」放行 → 落码。复评的适配面口径勘误（`plan_id` 非 UUID 字面量实为 3 处而非 9 处）与五点补充（teardown 汇总报错后缓存清理须 finally 保障、无 token 对照前置等）均已吸收。
+
+| # | 问题 | 严重度 | 处置 | 承载位 |
+|---|------|--------|------|--------|
+| CR2-01 | **REST 启动器失效**：Makefile `run-server` 与 README 启动命令写 `uvicorn src.entrypoints.api_app:app`，而 `api_app.py` 仅有工厂、无模块级 `app`（自 D1 方案 A 上移起）——文档化启动路径无法启动；且 REST 入口不加载 `.env`（`load_dotenv` 仅在 CLI `main()`），只改工厂形态仍连不上数据库（探针实证 PG 口令错误） | P1 | **已修**：两处改 `uvicorn src.entrypoints.api_app:create_app --factory --env-file .env`（真实启动器形态探针：Application startup complete／health 200／受保护端点 401）；Makefile CRLF 行尾保留（diff 1 行）；不加模块级 `app`（import 副作用会污染测试收集期）；守护＝可解析性断言（配方含工厂形态与 `--env-file`、模块无模块级 app）。突变（改回 `:app`）红实证 | Makefile、README.md、test_app.py |
+| CR2-02 | **plan_id 三口径**：plans 三路径参数、generate 请求体、recover 请求体为无约束 `str`（checkpoints list/show 与 archive query 为 `UUID`）——大写/无连字符变体过用例守卫后键不命中＝假 404；generate 非 UUID plan 落「孤儿 plan」且 HTTP 200；20 万字符 plan_id 原样常驻锁字典 | P2 | **已修**：五处 UUID 化+规范化为 canonical 字符串后 `str()` 下传（与 CLI `_guards.py` canonical 归一守卫同口径——口径收敛非分叉）；yaml `format: uuid`。锁＝非 UUID 三路径 400+201、canonical 化断言、recover 400。突变红实证 | plans.py、checkpoints.py、openapi.yaml |
+| CR2-03 | `task` 纯空白/超长可过（实测 200 万字符通过→8 步 LLM 链全额付费后降级） | P2 | **已修**：`StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)`（接口层资源滥用护栏经验值，非领域契约）。锁＝空白/超长 400、剥离与上限接受 | plans.py、agents.py |
+| CR2-04 | **`ToolExecuteRequest.session_id` 为客户端可控的沙箱会话键**（命中 RUNNING 同名会话即复用他人在途容器并在请求结束时拆除；非法形态→500）与 **`timeout` 死参数**（映射后全仓零消费点——OpenAPI 宣传无效旋钮）；plans/agents/tools 写模型对未知字段静默忽略 | P2 | **已修**：请求面收敛为 `{input_data}`（会话由引擎按 execution_id 自铸——与原缺省路径等价）；三模型 `extra="forbid"`+yaml `additionalProperties: false`。锁＝携带 session_id/timeout/未知字段 → 400+201 且用例未执行。规格勘正：数据模型与 Task 3 就地改（原 R6-7/R8-7「合法映射」属未核消费点的冻结决策）；CLI `--session/--timeout` 同为死参数归 7-1 | tool_execution.py、plans.py、agents.py、openapi.yaml |
+| CR2-05 | audit `verify` 的 `log_ids` 无长度界（逐条校验＝N 次数据库读）；yaml `/audit/logs` 未同步 Round 1 的分页加界 | P3 | **已修**：`max_length=200`（与 limit≤200 同口径）；yaml 补 minimum/maximum 与 400 响应 | audit.py、openapi.yaml |
+| CR2-06 | **Fake 车道 skip 掩盖**：并发场景「另一请求 500→skip」、`_http` 超时 skip、agent run 302/444 skip、集成文本门控 skip 在确定性 Fake 车道同样生效——Fake 车道的 500/超时必为真实缺陷却被降级；`[409,409]` 时 `next()` 抛 StopIteration | P2 | **已修**：四类让路全部加 `SISYS_REAL_LLM_E2E` 门控；`count(409)==1`+409 体码==EXCEPTION_482（区分并发守卫与其它 409 源）。判定矩阵探针 6 格实证（Fake 500→断言失败／真实 500→skip／错误码不符→断言失败） | 验收 py、集成 py |
+| CR2-07 | **路由族零回归断言恒真**：验收与单测的「既有七路由族可达」用子串匹配——`/api/v1/archive`、`/api/v1/documents`、`/api/v1/tools` 三个前缀已被新路由族覆盖，卸载对应既有 router 仍绿；新增族清单漏 checkpoint 详情路径；收尾复核子串可被冒充 | P2 | **已修**：期望集从 7 个 router 对象派生 (method, path)（验收+单测）；新增族清单补齐 14 路径；收尾复核精确路径。突变（卸载 tools_router）红实证 | 验收 py、test_app.py |
+| CR2-08 | **架构认证矩阵可绕过**：仅遍历手写矩阵——新增端点不入矩阵即免检；`_has_auth_dependency` 只看位置默认值（仅关键字默认值/Annotated 写法可绕过）；矩阵计数 docstring 自相矛盾 | P2 | **已修**：反向对账（模块内全部路由装饰函数 == 矩阵集合，限定矩阵内 9 模块）；检测器覆盖三种写法+内置样本自检 5 格；docstring 勘正。突变（plans 模块加不入矩阵端点）红实证 | test_arch_rest_api.py |
+| CR2-09 | **认证缺运行时证据**：AST 结构断言之外无行为级 401 矩阵（认证依赖被改写为恒真闭包时结构断言仍绿）；audit 5 端点单测恒带 override、零 401 测试 | P2 | **已修**：运行时 401 矩阵（路由表派生 60 个受保护操作、豁免 5 项[含 refresh]、socket 连接阻断零真实服务）。**落码期自查修复**：按 URL 逐条请求会被先注册的参数路由遮蔽（突变实测 `/plans/{plan_id}` 接走新端点致矩阵漏报）——改为逐路由隔离装入后请求，同一突变矩阵转红 | test_app.py |
+| CR2-10 | **AC-8「采样含认证路径」未满足**：P95 采免认证 health，Authorization 头从未被校验 | P2 | **已修**：改采受保护的 `GET /api/v1/tools/{slug}/schema`+真实 JWT，采样前以无 token 对照 401 锁定受保护性；50 并发场景维持 health。突变（schema 端点摈权）前置锁红实证；feature 步骤文本联动 | 验收 py/feature |
+| CR2-11 | **清理链静默失效（验收侧）**：fixture teardown 总吞错；agent/isolation 清理在新事件循环上调用绑定共享循环的仓储（跨循环抛错被吞——两键每轮泄漏）；并发 finally 只删 agent 不删 isolation 且 `_prepare` 中途失败漏键；用户清理读 `ctx["test_username"]`（多次调用时重复删最后一个用户名、漏删前面的）且登记晚于登录断言；恢复记录键登记晚于请求；快照/documents 清理吞错且无计数 | P2 | **已修**：teardown 失败汇总报错（缓存清理以 finally 保障）；`_register_agent_cleanup`/`_register_snapshot_cleanup`/`_register_user_cleanup`/`_register_document_cleanup` 四个逐项登记 helper（闭包捕获键、登记先于断言、删除数/残留断言）；并发 `_prepare` 失败不留孤儿。修后集成+验收 32 passed 零 teardown 报错 | 验收 py |
+| CR2-12 | 杂项：登录链 `!= 401`（500 亦过）；`.endswith` 后缀匹配放过同尾码；`__main__` 块位于文件中部（三文件）；`if "post" == "get":` 类常量条件死代码；AST 端口守护未含同一应用挂载的三个既有 router；端口契约文件头注仍写「roles 族→permission_service」；规范面残留（confirmed_by「缺省」口径、LLM「动态 skip」单车道口径、File List「待创建/待改」标注） | P3 | **已修**：登录链 `==404`+EXCEPTION_202+`context.document_id`；全等化；`__main__` 移尾；常量条件消除（中间级认证用例改注入替身断言 200）；AST 守护扩 document_upload/traceability/domain_dictionary（12 模块）；头注与规范面同步 | 多文件 |
+| CR2-13 | **登记不落码**：audit 检索计数物化与 `match_any` 口径错位（6-8 存量经 CR1-02 新激活）；`is_system_reserved` 特权位客户端可声明；audit_log RLS deny DELETE 对测试清理的环境依赖；REST 进程内 bootstrap 异步事件处理器注册恒失败（uvicorn 工厂在运行中的事件循环内调用——消费通道本就休眠，影响有限）；agent_workflow 验收第二次 main() 前仅清单例桶（疑似良性）；原始文件对象未清理；`_plan_locks` 条目增长（WeakValueDictionary 候选）与 CLI `--session/--timeout` 死参数；brand_template_name+markdown 显式拒绝与 depth Query 界（应砍——yaml 已写明忽略语义/用例层已守）；DF8 显式前置依赖、DF9 根治候选 | P2/P3 | 登记 7-2-DF18~DF23 并更新 DF8/DF9/DF15 | deferred-work.md |
+| CR2-14 | **留 R3**：REST 测试副产物清理全量（归档行+Qdrant 点+MinIO WORM 对象、outbox 行、tool_executions[记录型包装]、报告行+L0 文件——基线每轮验收 +27/+68/+22/+1）；checkpoint 恢复场景补种 CP-2 与恢复后 list 内容断言；「有键即绿」值断言批（list/detail/parse/generate/status/export/tool/archive/versions）；对账域扩 additionalProperties 与请求体枚举；FakeAuditRepository 忽略 target_resource/match_any | P2 | 留 R3（断言覆盖矩阵+清理轮） | — |
+
+**Round 2 证伪留痕：** `brand_template_name` 在 markdown 下被忽略属 yaml 文档化语义（非静默回落，不改）；`depth` 用例层已守 1..4（接口层再加界仅把 242 换成 201，无收益）；`include_blob` 有界（链记录查询上限 50）；「已存在 app 在缓存被清后降级」仅测试形态可达（生产零调用 clear_scoped——DF8 已登记显式依赖）；7 个既有 router 的操作集合全部 ⊆ `create_app()`（include 均无 prefix）；uvicorn 0.24.0.post1 支持 `--reload --factory`；U+200B 零宽字符不被 strip（可接受盲区）；AC-8 采样端点 P95 实测毫秒级（800ms 余量充足）。
+
+**Round 2 验证面：** ruff check（src+tests 全仓）与改动文件 format 干净；`mypy src/` 802 文件零错误+改动测试文件零错误；单测（API）+架构+契约 2271 passed + 60 subtests；7-2 集成 11 + 验收 21（32 passed，147s）；突变实证 11 组（plan_id 路径/请求体、task 约束、forbid、recover UUID、卸载既有 router、新增不入矩阵端点、摘认证、启动器、schema 端点摈权[AC-8 前置锁]）全部在预期锁点变红并已还原，另并发判定矩阵探针 1 组；四目录全量回归（`REDIS_MAX_CONNECTIONS=100` 显式反设、-n 6）**一次全绿 15937 passed / 4 skipped / 60 subtests passed / 0 failed**（545s）。
+
 ---
 
 ### 下一步 Next Steps
@@ -1079,10 +1105,11 @@ tests/
 
 ---
 
-**故事版本/Story Version:** v1.7.0
+**故事版本/Story Version:** v1.8.0
 **创建日期/Created:** 2026-11-21
 **最后更新/Last Updated:** 2026-11-27
 **更新说明/Description:**
+- v1.8.0: 代码审查 Round 2（C1~C4，五轮循环第二轮；Status 维持 review）——三视角并行调研（Round 1 修复回归核查 13 项全完备／测试判别力与副产物清查／入参边界与安全复核）合并 14 项台账：**P1 清偿**（CR2-01 REST 启动器失效——Makefile 与 README 的 `api_app:app` 指向不存在的模块级 app、入口不加载 .env，改工厂形态 `create_app --factory --env-file .env`[真实启动器探针实证]+可解析性守护）；**P2 清偿**（CR2-02 plan_id 五处 UUID 化[与 CLI canonical 归一同口径]／CR2-03 task 非空与 20000 字符护栏／CR2-04 ToolExecuteRequest 收敛为 {input_data}[session_id 客户端可控沙箱会话键、timeout 死参数移出请求面]+三写模型 extra=forbid／CR2-06 Fake 车道 skip 收窄+409 体码 482 断言／CR2-07 路由族零回归改 router 对象派生[原三个前缀子串恒真]／CR2-08 架构认证矩阵反向对账+检测器三种写法覆盖／CR2-09 运行时 401 矩阵[路由表派生、逐路由隔离——修复按 URL 请求被参数路由遮蔽的漏报]／CR2-10 AC-8 P95 改采受保护端点+真实 JWT／CR2-11 验收清理链可见化[teardown 汇总报错、agent 清理改共享循环、逐项登记 helper]）；**P3 清偿**（CR2-05 audit log_ids 上限与 yaml 同步／CR2-12 杂项与规范面残留）；**登记**（CR2-13：audit 检索计数物化、is_system_reserved 特权位、RLS 环境依赖、bootstrap 异步处理器注册在运行中循环内失败等——deferred-work 7-2-DF18~DF23 并更新 DF8/DF9/DF15）；**留 R3**（CR2-14：副产物清理全量、恢复场景内容断言、值断言批、对账域扩展）；C3 门禁：双评审员「合格」→ v2 → 复评「优秀」放行；验证：ruff/mypy 干净、单测+架构+契约 2271 passed+60 subtests、集成 11+验收 21、突变 11 组+判定矩阵探针、四目录全量一次全绿 15937 passed/4 skipped/0 failed；需用户知情：REST API 尚无部署编排（部署侧仅启动 embedding 服务——启动器修复仅覆盖本地开发路径）
 - v1.7.0: 代码审查 Round 1（C1~C4，五轮循环首轮；Status 维持 review 至周期收敛）——七视角并行调研合并 19 项台账：**P0×3 清偿**（CR1-01 REST 进程工具目录未在入口装载——全新进程 plan generate 实测 8 步降 7 步而 HTTP 仍 200、agent run 含工具步 404，create_app 装配期 `register_all` + 单测双锁 + 验收前置与日志级原因锁／CR1-02 幽灵端口名 `audit_repository`→`audit_repo`——audit 三读端点生产恒 500 而三层测试全绿，补「REST 模块解析端口名 ⊆ 注册表」AST 守护 + 集成真实链／CR1-03 恢复确认人可由请求体伪造——移出请求面 + `extra="forbid"` + 恒取认证用户，单测与验收伪造拒绝及恢复记录直读）；**P1/P2 清偿**（CR1-04 format 枚举约束／CR1-05 四项越界生产改动补登 + Redis 连接池默认值无记载变更回滚 100 并加同源守护／CR1-08 撤销 7-1 CLI 两测试按业务异常文本转 skip 的削弱／CR1-09 清理链修复：`ANY($1::uuid)` 标量形态致删除恒抛错并被吞——documents 删不掉、同块 users 删除从未执行／CR1-12 yaml↔运行时 OpenAPI 结构对账 + 反向守护，顺带修两处 yaml 漂移／CR1-18 5-3 验收 AC-6.3 Given 补 `clear_scoped`（5-5 triple-isolation 组留下 SCOPED 缓存持有的跨循环死连接，全量连续 6 次复现，污染者→受害者序列确定性复现后转绿）／CR1-19 修复自身引入的审计行窗差值竞态消除）；**登记不落码**（CR1-06 logout 不吊销令牌——:126 触发条件命中、显式顺延 7-3／CR1-07 audit 管理面零授权，分页加界已落／CR1-10 入参边界族留 R2／CR1-13~17）；C3 门禁：方案 v1 经双评审员「合格」（甲 9 条/乙 7 条必改项）→ v2 → 复评「优秀」放行；验证：ruff/mypy 干净、单测 1623 + 契约 146 + 集成 11 + 验收 21、突变 9 组 + 探针 1 组、四目录全量终态 15911 passed/4 skipped/0 failed（9 次运行史见审查节）；deferred-work 新增 7-2-DF9~DF17；需用户知情：CLI 入口工具目录同缺口属 7-1 资产的生产 P0 级问题（7-2-DF9，本周期不动他 Story 文件）、CR1-08 的 skip 子句移除在思考模型环境可能由 skip 转红、存量测试残留行（67 个 `rest_intg_%` 用户等）未清理
 - v1.6.0: dev-story 实施完成（Task 0-9 全勾选——状态 ready-for-dev→review）：Task 0 契约+Gherkin 红阶段+留项落档；Task 1-6 每任务完整 TDD 红→绿→变异→重构循环；Task 7 集成真实服务面（单 loop 纪律+create_app 全量装配实测勘定）；Task 8 架构验证（43 断言+两处既有断言到期演进）；Task 9 收尾 21 场景终态+覆盖率伞形达标（新增 7 文件 97-100%）；四目录全量 15869 过 9 skip+1 并行抖动甄别归位
 - v1.5.1: 第二审查周期收敛（R9 纯验证七维度 6+1 全过零实质发现[修复存续 20/20+台账抽验 12 组零假声明+口径互证+结构+状态+Task 链+红线]——不造独立提交；R10 独立终审六节全过[周期闭合 3 提交零游离/关键修复双向抽验 8⁄8——crawler 零 Depends 现值=待改造正确态/三映射行+raise 行/StrategicReport 8 字段/ToolCall+ExecutionContext 键/yaml 三处 201/architecture 四行/台账 24 行全承载零假声明/门禁如实/锚点 15⁄15 精确——含第一周期 R5 盲区族 architecture.md 端点清单行号]）——收敛声明入 Story（R10 版）+R8-1 区间起点 :221 注记级勘误内联；周期总账：五轮[R6 13 修复+R7 3 修复+R8 8 修复+R9 纯验证+R10 终审]共 24 修复行[P0×1+P1×4+P2×7+P3×12]全部清偿零残留+OD 表扩至 18 行[OD-17/OD-18]；Story 维持 ready-for-dev 可进入 dev-story

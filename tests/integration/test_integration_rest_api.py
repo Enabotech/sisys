@@ -275,7 +275,9 @@ class TestLoginTokenRealChain:
                         "Authorization": f"Bearer {access_token}",
                     },
                 )
-                assert resp.status_code != 401, f"真实 JWT 应通过认证（404 文档不存在合法），实得 {resp.status_code}"
+                # 随机 UUID 文档的 404 只可能出自认证通过后的端点前置查询（原「!= 401」对 500 亦过）
+                assert resp.status_code == 404, f"真实 JWT 应通过认证并落资源 404，实得 {resp.status_code}"
+                assert resp.json()["error"]["code"] == "EXCEPTION_202"
 
         asyncio.new_event_loop().run_until_complete(_scenario())
 
@@ -617,7 +619,7 @@ class TestConcurrentDoubleRunRealChain:
             if not has_llm_key:
                 pytest.skip("LLM API Key 未配置——并发双跑依赖真实 LLM 生成链（检索链在 LLM 前已需语料环境）")
 
-        async def _scenario() -> list[int]:
+        async def _scenario() -> list[dict[str, Any]]:
             plan_id = str(uuid_module.uuid4())
             auth = await _login_headers(rest_env)
 
@@ -638,9 +640,10 @@ class TestConcurrentDoubleRunRealChain:
             try:
                 async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t", timeout=300.0) as client:
 
-                    async def _one() -> int:
+                    async def _one() -> dict[str, Any]:
                         resp = await client.post("/api/v1/plans/generate", json=payload, headers=auth)
-                        return resp.status_code
+                        body = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+                        return {"status_code": resp.status_code, "error_code": body.get("error", {}).get("code")}
 
                     return list(await asyncio.gather(_one(), _one()))
             finally:
@@ -648,20 +651,27 @@ class TestConcurrentDoubleRunRealChain:
                 await resolve("isolation_repository").delete(agent.agent_id)
 
         try:
-            codes = asyncio.new_event_loop().run_until_complete(asyncio.wait_for(_scenario(), timeout=300.0))
-        except Exception as error:  # LLM 依赖门控（无 Key 环境 skip——7-1 同款）
-            if "API Key" in str(error) or "LLMConfig" in type(error).__name__:
+            results: list[dict[str, Any]] = asyncio.new_event_loop().run_until_complete(
+                asyncio.wait_for(_scenario(), timeout=300.0)
+            )
+        except Exception as error:
+            # 无 Key/配置缺失的让路仅限真实 LLM 车道（Fake 车道注入确定性替身不存在 Key 缺失——
+            # 含该子串的真实异常不得被文本门控降级为 skip）
+            real_lane = bool(os.getenv("SISYS_REAL_LLM_E2E"))
+            if real_lane and ("API Key" in str(error) or "LLMConfig" in type(error).__name__):
                 pytest.skip(f"LLM API Key 未配置——并发双跑依赖真实 LLM 生成链: {error}")
             raise
-        # 恰一 409（锁+守卫双机制核心断言——本地可验证面）
-        assert codes.count(409) == 1, f"恰一 409 断言失败（锁/守卫未生效）: {codes}"
-        other = next(code for code in codes if code != 409)
-        if other == 500:
-            # 481 全降级形态（BLM 8s/步 LLM 性能契约[5-3 DC-7/8+6-1 预算]与
-            # 思考模型 reasoning 时长不兼容——环境模型形态非代码缺陷）；
-            # A 请求已真实进入执行（锁已串行化）；快模型部署环境全断言真跑
-            pytest.skip("generate 全链 500（481 全降级——LLM 8s/步性能契约与思考模型不兼容）；快模型部署环境真跑")
-        assert other == 200, f"另一请求应 200（成功生成）: {codes}"
+        # 恰一 409 且携 482（锁+守卫双机制核心断言——本地可验证面）
+        statuses = [item["status_code"] for item in results]
+        assert statuses.count(409) == 1, f"恰一 409 断言失败（锁/守卫未生效）: {results}"
+        conflict = next(item for item in results if item["status_code"] == 409)
+        assert conflict["error_code"] == "EXCEPTION_482", f"409 须来自 482 并发守卫: {conflict}"
+        other = next(item for item in results if item["status_code"] != 409)
+        if other["status_code"] == 500 and os.getenv("SISYS_REAL_LLM_E2E"):
+            # 481 全降级形态（BLM 8s/步 LLM 性能契约[5-3 DC-7/8+6-1 预算]与思考模型 reasoning
+            # 时长不兼容——环境模型形态非代码缺陷）——仅真实 LLM 车道让路；Fake 车道 500 即缺陷
+            pytest.skip("generate 全链 500（481 全降级——LLM 8s/步性能契约与思考模型不兼容）")
+        assert other["status_code"] == 200, f"另一请求应 200（成功生成）: {results}"
 
 
 # Subtask 7.5 — 6.4-DF2 残余裁定（注记归档）：

@@ -2,7 +2,7 @@
 
 覆盖面：agent run（agent_id UUID path 参数[非 UUID→400 Pydantic 实测映射]/
 调用契约/AgentNotFoundError 443→404+error.code 精确断言）/plan generate
-（三参数透传——plan_id 为 str/per-plan 锁并发串行化[模块级锁——进入/退出
+（三参数透传——plan_id 接口层 UUID 校验并规范化为 canonical 字符串/per-plan 锁并发串行化[模块级锁——进入/退出
 区间不重叠判别]/PlanningStateError 482→409）/认证断言。
 """
 
@@ -273,15 +273,16 @@ class TestPlanGenerateEndpoint:
         A 持 plan-a 锁期间等待 B 进入 execute 的事件；若 B 被 A 阻塞（锁粒度
         错误——全局单锁），B 永远无法进入 → gather 死锁 → wait_for 超时失败。
         """
+        plan_a, plan_b = str(uuid.uuid4()), str(uuid.uuid4())
         b_entered = asyncio.Event()
         use_case = AsyncMock()
 
         async def _execute_dispatch(agent_id: Any, task: str, plan_id_param: str | None = None) -> Any:
-            if plan_id_param == "plan-a":
+            if plan_id_param == plan_a:
                 await b_entered.wait()  # A 持锁期间等 B 进入
-                return _make_planning_result("plan-a")
+                return _make_planning_result(plan_a)
             b_entered.set()  # B 进入 execute（未被 A 阻塞的直接证据）
-            return _make_planning_result("plan-b")
+            return _make_planning_result(plan_b)
 
         use_case.execute.side_effect = _execute_dispatch
         app = _make_app(planning_use_case=use_case)
@@ -290,8 +291,8 @@ class TestPlanGenerateEndpoint:
         async def _two_requests() -> list[int]:
             async with AsyncClient(transport=transport, base_url="http://test") as client:
                 responses = await asyncio.gather(
-                    client.post("/api/v1/plans/generate", json={"agent_id": str(_AGENT_ID), "task": "t", "plan_id": "plan-a"}),
-                    client.post("/api/v1/plans/generate", json={"agent_id": str(_AGENT_ID), "task": "t", "plan_id": "plan-b"}),
+                    client.post("/api/v1/plans/generate", json={"agent_id": str(_AGENT_ID), "task": "t", "plan_id": plan_a}),
+                    client.post("/api/v1/plans/generate", json={"agent_id": str(_AGENT_ID), "task": "t", "plan_id": plan_b}),
                 )
                 return [r.status_code for r in responses]
 
@@ -414,7 +415,7 @@ class TestPlanStatusEndpoint:
         app.include_router(create_plans_router(status_use_case=use_case, get_current_user_override=lambda: _make_token()))
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            resp = await client.get("/api/v1/plans/p404")
+            resp = await client.get(f"/api/v1/plans/{uuid.uuid4()}")
         assert resp.status_code == 404
         assert resp.json()["error"]["code"] == "EXCEPTION_480"
 
@@ -592,10 +593,6 @@ class TestPlanTraceEndpoint:
         trace_use_case.execute.assert_awaited_once()
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
-
-
 class TestAuthMiddleTierBranch:
     """三级 fallback 中间级分支覆盖（auth_service 参数注入形态——伞形覆盖补齐）。"""
 
@@ -611,19 +608,121 @@ class TestAuthMiddleTierBranch:
 
         auth_service = MagicMock()
         auth_service.verify_token = AsyncMock(return_value=_make_token())
+        agent_use_case = AsyncMock()
+        agent_use_case.execute.return_value = _make_agent_result()
         app = FastAPI()
         register_exception_handlers(app)
-        app.include_router(create_agents_router(auth_service=auth_service))
+        app.include_router(create_agents_router(agent_use_case=agent_use_case, auth_service=auth_service))
         client = TestClient(app)
-        if "post" == "get":
-            resp = client.get(
-                "/api/v1/agents/88888888-8888-8888-8888-888888888888/run", headers={"Authorization": "Bearer any-token"}
-            )
-        else:
-            resp = client.post(
-                "/api/v1/agents/88888888-8888-8888-8888-888888888888/run",
-                json={"task": "t"},
-                headers={"Authorization": "Bearer any-token"},
-            )
-        assert resp.status_code != 401, f"中间级认证应通过（实得 {resp.status_code}）"
+        resp = client.post(
+            "/api/v1/agents/88888888-8888-8888-8888-888888888888/run",
+            json={"task": "t"},
+            headers={"Authorization": "Bearer any-token"},
+        )
+        assert resp.status_code == 200, f"中间级认证应通过（实得 {resp.status_code}）"
         auth_service.verify_token.assert_awaited_once_with("any-token")
+
+
+class TestInputBoundary:
+    """入参边界：plan_id 三口径归一为 UUID、task 非空与长度护栏、写模型未知字段拒绝."""
+
+    @pytest.mark.asyncio
+    async def test_non_uuid_plan_id_rejected_on_all_plan_paths(self) -> None:
+        """非 UUID plan_id → 400+EXCEPTION_201 且用例未被调用（status/export/trace 三路径——
+        修复前任意串过接口层：大写/无连字符变体过用例守卫后键不命中=假 404）。"""
+        from src.interfaces.api.exception_handlers import register_exception_handlers
+        from src.interfaces.api.plans import create_plans_router
+
+        status_use_case, report_use_case, trace_use_case = AsyncMock(), AsyncMock(), AsyncMock()
+        app = FastAPI()
+        register_exception_handlers(app)
+        app.include_router(
+            create_plans_router(
+                status_use_case=status_use_case,
+                report_use_case=report_use_case,
+                trace_use_case=trace_use_case,
+                get_current_user_override=lambda: _make_token(),
+            )
+        )
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            responses = [
+                await client.get("/api/v1/plans/not-a-uuid"),
+                await client.post("/api/v1/plans/not-a-uuid/export"),
+                await client.get("/api/v1/plans/not-a-uuid/trace"),
+            ]
+        for resp in responses:
+            assert resp.status_code == 400, resp.text
+            assert resp.json()["error"]["code"] == "EXCEPTION_201"
+        for use_case in (status_use_case, report_use_case, trace_use_case):
+            use_case.execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_plan_id_is_canonicalized_before_reaching_use_case(self) -> None:
+        """无连字符大写 UUID 经接口层规范化为 canonical 字符串下传（与 CLI 归一守卫同口径）."""
+        from src.interfaces.api.exception_handlers import register_exception_handlers
+        from src.interfaces.api.plans import create_plans_router
+
+        raw = uuid.uuid4()
+        status_use_case = AsyncMock()
+        status_use_case.execute.return_value = _make_status_result(str(raw))
+        app = FastAPI()
+        register_exception_handlers(app)
+        app.include_router(
+            create_plans_router(status_use_case=status_use_case, get_current_user_override=lambda: _make_token())
+        )
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get(f"/api/v1/plans/{raw.hex.upper()}")
+        assert resp.status_code == 200, resp.text
+        status_use_case.execute.assert_awaited_once_with(str(raw))
+
+    @pytest.mark.asyncio
+    async def test_generate_rejects_non_uuid_plan_id_and_unknown_fields(self) -> None:
+        """generate 请求体：非 UUID plan_id / 未知字段 → 400+EXCEPTION_201 且用例未执行."""
+        planning_use_case = AsyncMock()
+        transport = ASGITransport(app=_make_app(planning_use_case=planning_use_case))
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            for payload in (
+                {"agent_id": str(_AGENT_ID), "task": "t", "plan_id": "not-a-uuid"},
+                {"agent_id": str(_AGENT_ID), "task": "t", "confirmed_by": "x"},
+            ):
+                resp = await client.post("/api/v1/plans/generate", json=payload)
+                assert resp.status_code == 400, payload
+                assert resp.json()["error"]["code"] == "EXCEPTION_201"
+        planning_use_case.execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_task_whitespace_or_overlong_rejected(self) -> None:
+        """task 纯空白（含全角空白）/ 超长（>20000）→ 400+EXCEPTION_201 且用例未执行——
+        超长载荷在多阶段 LLM 链全额付费前被拦截。"""
+        agent_use_case, planning_use_case = AsyncMock(), AsyncMock()
+        transport = ASGITransport(app=_make_app(agent_use_case=agent_use_case, planning_use_case=planning_use_case))
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            for task in ("   　", "x" * 20001):
+                resp_run = await client.post(f"/api/v1/agents/{_AGENT_ID}/run", json={"task": task})
+                resp_generate = await client.post("/api/v1/plans/generate", json={"agent_id": str(_AGENT_ID), "task": task})
+                assert resp_run.status_code == 400, task[:12]
+                assert resp_run.json()["error"]["code"] == "EXCEPTION_201"
+                assert resp_generate.status_code == 400, task[:12]
+        agent_use_case.execute.assert_not_awaited()
+        planning_use_case.execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_task_is_stripped_and_upper_bound_accepted(self) -> None:
+        """task 首尾空白被剥离后下传；恰 20000 字符（上限）被接受."""
+        agent_use_case = AsyncMock()
+        agent_use_case.execute.return_value = _make_agent_result()
+        transport = ASGITransport(app=_make_app(agent_use_case=agent_use_case))
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp_stripped = await client.post(f"/api/v1/agents/{_AGENT_ID}/run", json={"task": "  分析任务  "})
+            resp_bound = await client.post(f"/api/v1/agents/{_AGENT_ID}/run", json={"task": "x" * 20000})
+        assert resp_stripped.status_code == 200
+        assert resp_bound.status_code == 200
+        assert agent_use_case.execute.await_count == 2
+        assert agent_use_case.execute.await_args_list[0].args == (_AGENT_ID, "分析任务")
+        assert agent_use_case.execute.await_args_list[1].args == (_AGENT_ID, "x" * 20000)
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

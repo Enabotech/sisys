@@ -149,8 +149,10 @@ poetry run sisys-agent instantiate --role ceo
 ### API
 
 ```bash
-poetry run uvicorn src.entrypoints.api_app:app --reload --port 8000
+poetry run uvicorn src.entrypoints.api_app:create_app --factory --env-file .env --reload --port 8000
 ```
+
+API 以应用工厂 `create_app` 装配（须用 `--factory`）；入口不自行加载 `.env`，本地开发经 `--env-file .env` 注入，部署环境由平台注入环境变量。
 
 ---
 

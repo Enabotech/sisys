@@ -2,7 +2,7 @@
 
 覆盖面：checkpoint list（plan_id query→use_case/空态 200+[]）/show（plan_id+
 checkpoint_no 双 path 参数复合定位——OD-16/预览面调用契约）/recover（body
-复合定位+mode 枚举 replay|override+confirmed_by 缺省取认证用户标识+
+复合定位+mode 枚举 replay|override+confirmed_by 恒取认证用户（请求面不可指定）+
 **created_via 固定 "api" 断言**——7-1 R4-2 同款审计标识+242→400）；archive
 query（plan_id→blm_chain_trace_use_case 调用契约——与 /archive/plans/{plan_id}
 档案条目查询语义分立）。
@@ -268,6 +268,19 @@ class TestCheckpointRecoverEndpoint:
         )
         assert resp.status_code == 400
 
+    def test_recover_non_uuid_plan_id_returns_400(self) -> None:
+        """非 UUID plan_id → 400+EXCEPTION_201 且用例未执行（接口层 UUID 校验——与 list/show 口径归一；
+        canonical 化后以 str 下传）."""
+        use_case = AsyncMock()
+        client = TestClient(_make_checkpoint_app(execute_use_case=use_case))
+        resp = client.post(
+            "/api/v1/checkpoints/recover",
+            json={"plan_id": "not-a-uuid", "checkpoint_no": "CP-1"},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["error"]["code"] == "EXCEPTION_201"
+        use_case.execute.assert_not_awaited()
+
 
 class TestArchiveQueryEndpoint:
     """GET /api/v1/archive/query?plan_id={uuid} 端点契约。"""
@@ -329,10 +342,6 @@ class TestAuthContract:
         assert resp.status_code == 401
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
-
-
 class TestAuthMiddleTierBranch:
     """三级 fallback 中间级分支覆盖（auth_service 参数注入形态——伞形覆盖补齐）。"""
 
@@ -348,22 +357,17 @@ class TestAuthMiddleTierBranch:
 
         auth_service = MagicMock()
         auth_service.verify_token = AsyncMock(return_value=_make_token())
+        list_use_case = AsyncMock()
+        list_use_case.execute.return_value = []
         app = FastAPI()
         register_exception_handlers(app)
-        app.include_router(create_checkpoints_router(auth_service=auth_service))
+        app.include_router(create_checkpoints_router(list_use_case=list_use_case, auth_service=auth_service))
         client = TestClient(app)
-        if "get" == "get":
-            resp = client.get(
-                "/api/v1/checkpoints?plan_id=11111111-1111-1111-1111-111111111111",
-                headers={"Authorization": "Bearer any-token"},
-            )
-        else:
-            resp = client.post(
-                "/api/v1/checkpoints?plan_id=11111111-1111-1111-1111-111111111111",
-                json={"task": "t"},
-                headers={"Authorization": "Bearer any-token"},
-            )
-        assert resp.status_code != 401, f"中间级认证应通过（实得 {resp.status_code}）"
+        resp = client.get(
+            "/api/v1/checkpoints?plan_id=11111111-1111-1111-1111-111111111111",
+            headers={"Authorization": "Bearer any-token"},
+        )
+        assert resp.status_code == 200, f"中间级认证应通过（实得 {resp.status_code}）"
         auth_service.verify_token.assert_awaited_once_with("any-token")
 
 
@@ -382,15 +386,17 @@ class TestAuthMiddleTierArchiveQuery:
 
         auth_service = MagicMock()
         auth_service.verify_token = AsyncMock(return_value=_make_token())
+        trace_use_case = AsyncMock()
+        trace_use_case.execute.return_value = _make_trace_view(str(_PLAN_ID))
         app = FastAPI()
         register_exception_handlers(app)
-        app.include_router(create_archive_query_router(auth_service=auth_service))
+        app.include_router(create_archive_query_router(trace_use_case=trace_use_case, auth_service=auth_service))
         resp = TestClient(app).get(
             "/api/v1/archive/query",
             params={"plan_id": str(_PLAN_ID)},
             headers={"Authorization": "Bearer any-token"},
         )
-        assert resp.status_code != 401, f"中间级认证应通过（实得 {resp.status_code}）"
+        assert resp.status_code == 200, f"中间级认证应通过（实得 {resp.status_code}）"
         auth_service.verify_token.assert_awaited_once_with("any-token")
 
 

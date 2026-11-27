@@ -3,7 +3,7 @@
 覆盖面：slug 解析链断言（skill_manifest.get_tool_id → get_tool(tool_id=)——
 7-1 CR1-F7b 冻结链复用，禁 get_tool(tool_name=slug) 直查）/未知 slug→
 ToolNotFoundError 380→404+error.code 精确断言/execute 构造 ToolCall+
-ExecutionContext 透传（session_id+timeout→timeout_sec 映射锚——R8-7）/
+ExecutionContext（服务端铸造会话与缺省超时——session_id/timeout 不入请求面）/
 schema 输出含 input_examples（skill_loader 通路）/认证断言。
 """
 
@@ -148,23 +148,39 @@ class TestExecuteEndpoint:
         assert body["status"] == "success"
 
     def test_execute_builds_tool_call_and_context(self) -> None:
-        """execute 构造 ToolCall+ExecutionContext 透传（session_id+timeout 映射锚——R8-7）。"""
+        """execute 构造 ToolCall+ExecutionContext：参数透传+服务端铸造的会话与缺省超时
+        （session_id 缺省空串→引擎按 execution_id 自铸；timeout_sec 取值对象缺省——
+        请求面不再暴露 session_id/timeout）."""
         from src.domain.value_objects.tool_execution import ToolResult, ToolResultStatus
 
         client, _, _, execution_service = _make_app()
         execution_service.execute.return_value = ToolResult(tool_id=_KNOWN_TOOL_ID, status=ToolResultStatus.SUCCESS)
         client.post(
             f"/api/v1/tools/{_KNOWN_SLUG}/execute",
-            json={"input_data": {"market": "test"}, "session_id": "sess-123", "timeout": 120.0},
+            json={"input_data": {"market": "test"}},
         )
         call_args = execution_service.execute.call_args[0]
         tool_call, context = call_args[1], call_args[2]
         assert call_args[0] == _KNOWN_TOOL_ID
         assert tool_call.tool_id == _KNOWN_TOOL_ID
         assert tool_call.arguments == {"market": "test"}
-        assert context.session_id == "sess-123"
-        assert context.timeout_sec == 120.0, "timeout→ExecutionContext.timeout_sec 映射锚"
+        assert context.session_id == "", "沙箱会话身份由服务端铸造——请求面不可指定"
+        assert context.timeout_sec == 60.0
         assert context.user_id == _make_token().user_id
+
+    def test_execute_rejects_fields_outside_request_surface(self) -> None:
+        """请求体携带 session_id/timeout/未知字段 → 400+EXCEPTION_201 且用例未执行
+        （session_id 客户端声明即成为沙箱会话键——跨会话干扰面；timeout 全仓零消费点）。"""
+        client, _, _, execution_service = _make_app()
+        for payload in (
+            {"input_data": {}, "session_id": "sess-123"},
+            {"input_data": {}, "timeout": 120.0},
+            {"input_data": {}, "confirmed_by": "x"},
+        ):
+            resp = client.post(f"/api/v1/tools/{_KNOWN_SLUG}/execute", json=payload)
+            assert resp.status_code == 400, payload
+            assert resp.json()["error"]["code"] == "EXCEPTION_201", payload
+        execution_service.execute.assert_not_awaited()
 
     def test_execute_unknown_slug_returns_404_with_code_380(self) -> None:
         """未知 slug execute → 404+380（与 schema 端点同链）。"""
@@ -175,16 +191,6 @@ class TestExecuteEndpoint:
         )
         assert resp.status_code == 404
         assert resp.json()["error"]["code"] == "EXCEPTION_380"
-
-    def test_execute_default_timeout_60(self) -> None:
-        """缺省 timeout=60.0（ExecutionContext 默认值透传）。"""
-        from src.domain.value_objects.tool_execution import ToolResult, ToolResultStatus
-
-        client, _, _, execution_service = _make_app()
-        execution_service.execute.return_value = ToolResult(tool_id=_KNOWN_TOOL_ID, status=ToolResultStatus.SUCCESS)
-        client.post(f"/api/v1/tools/{_KNOWN_SLUG}/execute", json={"input_data": {}})
-        context = execution_service.execute.call_args[0][2]
-        assert context.timeout_sec == 60.0
 
 
 class TestAuthContract:
@@ -202,10 +208,6 @@ class TestAuthContract:
         assert resp.status_code == 401
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
-
-
 class TestAuthMiddleTierBranch:
     """三级 fallback 中间级分支覆盖（auth_service 参数注入形态——伞形覆盖补齐）。"""
 
@@ -221,17 +223,19 @@ class TestAuthMiddleTierBranch:
 
         auth_service = MagicMock()
         auth_service.verify_token = AsyncMock(return_value=_make_token())
+        registry = MagicMock()
+        registry.register_all.return_value = None
+        registry.get_tool.return_value = _FakeTool()
+        loader = AsyncMock()
+        loader.load_sop.return_value = _FakeSopDocument()
         app = FastAPI()
         register_exception_handlers(app)
-        app.include_router(create_tool_execution_router(auth_service=auth_service))
+        app.include_router(
+            create_tool_execution_router(tool_registry_service=registry, skill_loader=loader, auth_service=auth_service)
+        )
         client = TestClient(app)
-        if "get" == "get":
-            resp = client.get("/api/v1/tools/ansoff-matrix/schema", headers={"Authorization": "Bearer any-token"})
-        else:
-            resp = client.post(
-                "/api/v1/tools/ansoff-matrix/schema", json={"task": "t"}, headers={"Authorization": "Bearer any-token"}
-            )
-        assert resp.status_code != 401, f"中间级认证应通过（实得 {resp.status_code}）"
+        resp = client.get("/api/v1/tools/ansoff-matrix/schema", headers={"Authorization": "Bearer any-token"})
+        assert resp.status_code == 200, f"中间级认证应通过（实得 {resp.status_code}）"
         auth_service.verify_token.assert_awaited_once_with("any-token")
 
 
