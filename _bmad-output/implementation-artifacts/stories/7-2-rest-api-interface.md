@@ -763,6 +763,7 @@
 | OD-16（R2） | checkpoint 端点参数 `{plan_id}/{checkpoint_no}` 复合双参 vs §8.2.6 钦定 `/checkpoints/{id}` 单参——7-1 OD-8 端口签名现实层优先原则继承（checkpoint_recovery_use_case execute(*, plan_id, checkpoint_no) 两参必填，无 id 单参解析面） | 7-1-DF1 迁移专项统一时复核（同 OD-1/OD-11 归宿） |
 | OD-17（R6） | exception_handlers fallback 分支消息泄露面：to_dict() 失败罕见路径 str(exc)[:500]+cause 的 str(cause) 直透响应体（exception_handlers.py:433/:438-443——R6 实证），**代码审查 Round 1 勘正（CR1-15）**：主路径同样透传——`DomainError.to_dict()` 对非领域 cause 原文入体（base_exceptions.py:96-103，脱敏仅作用于 context），domain message 可含底层异常原文（crawler 503 体含内部地址为实例），兜底分支亦无脱敏；全仓零消息安全断言（7-2 Task 6 仅补主路径断言，生产行为不动——surgical） | exception_handlers 安全加固专项（脱敏白名单/cause 截断策略） |
 | OD-18（R6） | export 文件内容获取面零承载：export 响应=StrategicReport 元数据 JSON（report_id/file_path[L0 逻辑路径——集成方不可直读]/section_count——实体无内容字段），文件流下载端点无契约（6.5a-DF1 清偿面为元数据契约非内容传输） | 文件下载端点专项（7-6 协同） |
+| OD-19（代码审查 R3） | 测试副产物定向清理以直连 SQL `DELETE … WHERE <测试自产键>` 实现——CLAUDE.md §4 字面为「禁止手动 delete/truncate」，豁免口径见于 §5「自包含（创建→执行→清理）」与 Task 7 DoD「零**批量** delete/truncate」（CR1-16 勘正），字面未成文；清理面全部锚定测试自产 UUID4、无批量与模式化删除；记录型仓储包装（委托真实仓储、仅登记主键）不属 §5 禁止的 mock（评审裁决：清理 Spy） | 是否把「定向清理除外」口径回写 CLAUDE.md 留用户裁决 |
 
 ### 项目结构说明 Project Structure（本 Story 相关面）
 
@@ -882,6 +883,8 @@ tests/
 | 2 | 同文件：空语料早退分支（`retrieved_docs` 为空时 ratio=1.0/quality=1.0，跳过 LLM 与质量评估） | 修复「ratio 分母为 0 门禁恒拒」的既有缺陷 | 未经评估即以满分落快照元数据并通过终态门禁；「文档非空但全无内容」形态未覆盖——登记 7-2-DF12 |
 | 3 | `src/infrastructure/external_services/llm/litellm_llm_client.py`：`_merge_config`（调用方仅传调优参数的 LLMConfig 时回落默认连接字段） | 修复「`config or self._config` 整体替换丢连接字段→332」的既有缺陷 | 调用方指定 model/endpoint 而无 api_key 时被静默换回基底；docstring「5 服务 9 处」实为 6 处构造点——登记 7-2-DF13 |
 | 4 | `src/infrastructure/config/redis.py`：`REDIS_MAX_CONNECTIONS` 代码默认值 100→300 | 无任何记载（提交说明亦未提） | **本轮已回滚为 100**（本地 .env 钉 20、CI workflow 未设该变量——即 CI 自交付提交起一直在跑这个无记载的默认值）；新增「代码默认值 ↔ .env.example 同源」守护测试 |
+| 5 | `src/infrastructure/security/audit_repository_impl.py`：`_do_search` 计数查询与分页查询共用同一布尔子句（代码审查 Round 3——CR3-06） | `match_any=True` 时 total 按 AND、items 按 OR（实测 2 对 3 行）；该端点经 CR1-02 修复后生产可达 | 6-8 资产；全仓无生产调用方传 `match_any=True`（仅 REST 查询参数）；真实服务锁+仓储单测双锁；计数物化/LIKE 通配未转义/offset 无上界仍留 7-2-DF18 |
+| 6 | `docs/api/openapi.yaml`：`/audit/logs` 补 `match_any` 查询参数（代码审查 Round 3——CR3-07） | 运行时既有参数、契约文档缺失 | 文档补登既有参数，无行为变化；audit 族 5 path 纳入对账域 |
 
 ### 文件清单 File List
 
@@ -929,6 +932,14 @@ tests/
 - 交付提交触及但原未登记的生产文件：`src/domain/services/context_compressor.py`、`src/infrastructure/config/redis.py`、`src/infrastructure/external_services/llm/litellm_llm_client.py`（见上节「伴随生产改动登记」）。
 - 交付提交触及但原未登记的测试文件：`tests/fakes/llm_stub.py`、`tests/fakes/__init__.py`、7-1 既有测试 4 文件（`test_integration_unified_cli.py`、`test_acceptance_unified_cli.py`、`test_integration_six_layer_complete_flow.py`、`test_acceptance_externalized_memory_six_layer_storage.py`）、`test_context_compressor.py`、`test_litellm_llm_client.py`、`test_app_lifespan.py`、`test_audit_endpoint.py`、`test_crawler.py`、`test_port_contract_traceability_tree.py`、`test_blm_planning_arch.py`。
 - 实测计数：集成 11 passed（原记 7 passed+1 skip）；新增 components schemas 17（原记 16）；四目录全量以提交说明口径 15873 passed+8 skipped 为准（原记 15869/9）。
+
+**代码审查 Round 3 新增/修改（CR3-01~CR3-11）:**
+
+- 新增 `tests/utils/side_effect_cleanup.py`（测试副产物定向清理工具——验收与集成共用）
+- 新增 `tests/integration/test_integration_side_effect_cleanup.py`（清理原语契约测试——真实 PostgreSQL/Redis）
+- 修改 `src/infrastructure/security/audit_repository_impl.py`（CR3-06 生产修复，见上节第 5 行）
+- 修改 `docs/api/openapi.yaml`（`/audit/logs` 补 `match_any`，见上节第 6 行）
+- 修改 `tests/integration/test_integration_rest_api.py`（fixture teardown 链、记录器安装点、`match_any` 真实服务锁）、`tests/acceptance/test_acceptance_rest_api.py` 与 `.feature`（清理链接入与活性锁、值断言批、恢复场景）、`tests/contracts/test_api_contract_rest_api.py`（对账域扩展与 audit 族纳入）、`tests/unit/interfaces/api/test_audit_endpoint.py`／`test_agent_plan_routes.py`／`test_checkpoint_archive_routes.py` 与 `tests/unit/infrastructure/security/test_audit_repository.py`（补锁与 Fake 判别力）
 
 ---
 
@@ -1094,6 +1105,29 @@ tests/
 
 **Round 2 验证面：** ruff check（src+tests 全仓）与改动文件 format 干净；`mypy src/` 802 文件零错误+改动测试文件零错误；单测（API）+架构+契约 2271 passed + 60 subtests；7-2 集成 11 + 验收 21（32 passed，147s）；突变实证 11 组（plan_id 路径/请求体、task 约束、forbid、recover UUID、卸载既有 router、新增不入矩阵端点、摘认证、启动器、schema 端点摈权[AC-8 前置锁]）全部在预期锁点变红并已还原，另并发判定矩阵探针 1 组；四目录全量回归（`REDIS_MAX_CONNECTIONS=100` 显式反设、-n 6）**一次全绿 15937 passed / 4 skipped / 60 subtests passed / 0 failed**（545s）。
 
+#### Round 3 台账（2026-11-28）
+
+> **Round 3 审查组织：** C1 双视角调研（副产物清理面清查／测试判别力与值断言）——其一被系统终止，主会话以只读探针承接（共享服务残留计数、Redis 全键空间差集、OpenAPI 漂移全景）；C3 门禁：三评审员首评（盲审[仅凭差异]「不合格」／边界猎手「合格」／验收审计员「合格」，其中两人 Bash 中途被权限系统拒绝——只读核对完成、未实跑）→ 修订方案 v2 → 复评「合格」（4 条必改）→ v3 → 终评「优秀」放行；复评员三项未能核实的事实由主会话实地核实。独立性说明：C1 的多视角并行在本轮未完全达成。
+
+| CR | 发现 | 级别 | 处置 | 文件 |
+|----|------|------|------|------|
+| CR3-01 | **副产物清理全量**（CR2-14 留项；清偿 7-2-DF14/DF23）：REST 验收/集成每轮在共享服务遗留 strategic_archives 行、MinIO 归档对象、Qdrant 点、Neo4j 实体、event_outbox 行、BLM 快照键、strategic_reports 行+L0 文件、tool_executions 行、原始文档对象——新增清理工具按测试自产键定向清理并接入两份测试的 teardown；每面带清理保证（行数断言／在场数闭合／删后不在／键数断言／零错误条目／文件先于行）；行按类门控（资源面失败保留定位行供重试）；各面独立尝试汇总报错 | P2 | 落码；残留实测十面增量 0、Redis 全键空间差集 0 | tests/utils/side_effect_cleanup.py；验收/集成 rest_api 两文件 |
+| CR3-02 | **清理链首版四处缺陷被 C3 门禁拦下**：①集成 fixture teardown 三步裸调——首步报错即跳过缓存清理与副产物清理（残留的记录器包装使后续用例的执行行永久漏删）②多 plan 清理逐项各开事件循环——后项复用绑定已关闭循环的端口实例 ③`assert removed is True` 恒真（Qdrant/Neo4j 适配器零命中亦返回 True）④单面失败中断其余面、报告行先于文件删除成无行孤儿。修：try/finally+汇总、单清理循环、删后复核不在、逐面独立+按类门控 | P1 | 落码；突变 M6′（对象删除抛错）实证归档行保留且报错，代码还原后重跑清理删尽 | 同上 |
+| CR3-03 | **清理活性锁**：清理链「存在但从未活过」（名称手抄、JSON 路径漂移即静默空操作）——①名称改引单一事实来源（BLM 会话前缀、归档集合与桶类型）②`expect_min` 活性下限只在副作用确认点武装（种子直构 archives/objects≥1、导出 reports≥1、生成 snapshots≥1、工具执行 tool_executions≥1；中途跳过的场景不武装）③清理原语契约测试（真实事件信封落种、两条 JSONB 通道、真实快照仓储键形）④记录器安装前移到 fixture setup 并带两道断言 | P2 | 落码；契约测试当场拦下助手 `->>` 误写为 `->` | tests/integration/test_integration_side_effect_cleanup.py；两 fixture |
+| CR3-04 | **值断言批**（CR2-14 留项）：解析/版本/溯源/工具 schema/执行/生成/状态/导出/checkpoint 列表与详情/归档查询 12 处只断状态码或键存在——改为响应字段值断言 | P2 | 落码 | 验收 py |
+| CR3-05 | **恢复场景内容断言**（CR2-14 留项）：恢复场景仅断 200——补种 CP-2/CP-3（命中 REPLAY 阈值 2），断言后续清单、恢复结果（REPLAY／affected／marked／corrected／new_state_version）与恢复后列表 invalidated | P2 | 落码；OVERRIDE→pending_sync 分支不再有验收覆盖（登记 7-2-DF27） | 验收 feature/py |
+| CR3-06 | **audit 检索 `match_any` 计数口径错位**（CR2-13 登记项改判清偿）：`_do_search` 计数恒按 AND、分页按 OR——实测 total=2 而 items=3，按 total 翻页的客户端提前停止；该端点经 CR1-02 修复后生产可达，REST 面暴露 `match_any`。修：计数与分页共用同一布尔子句；真实服务锁先红后绿 + 仓储单测两条语句同口径断言 | P2 | **生产修复**（伴随生产改动登记第 5 行）；7-2-DF18 半项清偿 | src/infrastructure/security/audit_repository_impl.py；集成/单测 |
+| CR3-07 | **`match_any` 未入 OpenAPI 契约**：运行时有该查询参数、yaml 无——补登；对账域纳入 audit 族 5 个 path（漂移全景探针：补登后该族零漂移，其余 20 项存量漂移属其它路由族） | P2 | 落码 | docs/api/openapi.yaml；契约测试 |
+| CR3-08 | **对账域扩展**（CR2-14 留项）：请求体新增 additionalProperties 与顶层字段枚举（anyOf 对称解包、集合比较），查询枚举同走解包；内置自检补格（丢失 additionalProperties／枚举缺值／anyOf 逆序零差） | P2 | 落码；探针确认 4 个请求体两侧均为 false、mode 枚举可比 | tests/contracts/test_api_contract_rest_api.py |
+| CR3-09 | **审计端点单测 Fake 零判别力**：`search` 忽略 target_resource/match_any；`verify_integrity` 对存在的日志恒判通过（篡改不可见）。修：Fake 按端口文档语义过滤；完整性校验委托生产 `AuditServiceImpl`（零公式复制）；仓储单测「uses OR logic」原仅断返回类型 → 两条语句编译文本断言 | P2 | 落码；突变 M7a/M7b（去掉透传）实证必红 | test_audit_endpoint.py；test_audit_repository.py |
+| CR3-10 | **补锁三处**：agents run 未知字段 400／recover 请求体 plan_id canonical 化下传／audit log_ids 201 拒绝且服务未调用 + 200 恰过 | P3 | 落码 | test_agent_plan_routes.py；test_checkpoint_archive_routes.py；test_audit_endpoint.py |
+| CR3-11 | **验收侧清理链对齐**：agent 清理补评估快照键 `agent-evaluation-{agent_id}`（全键空间差集定位——每轮泄漏 1 键）且三步独立尝试；文档清理副产物与行删除独立尝试；步骤文案「响应包含版本记录列表」与 `== []` 断言不符 → 改名并同步绑定；手写连接参数收口到助手 | P3 | 落码 | 验收 py/feature |
+| CR3-12 | **空转测试自曝**：新写的真实服务锁首跑即绿——用例只定义协程、漏写执行行（在协程内强制抛错仍 PASSED 定位）。「真实服务锁必须先红后绿」的复评条件当场拦下 | 记录 | 补执行行后先红（total=2），随 CR3-06 修复转绿 | 集成 |
+| CR3-13 | **证伪留痕（不改）**：①检查点列表与后续检查点顺序断言有契约依据——`list_checkpoints`/`subsequent` 按序号 probe 升序组装（checkpoint_service.py，端口文档写明升序）②评审员称「归档桶为治理模式、可绕过」——突变「关闭治理绕过」在本环境不触发（桶未启用对象锁定，登记 7-2-DF29），改以对象删除抛错注入验证行保留门控 | 记录 | — | — |
+| CR3-14 | **登记不做**：突变取证为一次性（不做永久元测试）／向量点 ID 形态漂移无永久锁（已知限度）／trace depth 数值界／versions 非空分支与 OVERRIDE 恢复分支的验收覆盖／yaml 死契约与其它 19 项存量漂移／per-plan 锁键长度锁（UUID 化后定长）／测试 Redis 存量快照键（非本 Story 测试产生）／定向清理口径与 CLAUDE.md 字面的差异（OD-19） | P3 | 登记 7-2-DF24~DF30 | deferred-work.md |
+
+**Round 3 验证：** ruff/mypy 干净；单测+架构+契约 4245 passed+60 subtests；集成 15（REST 12 + 清理原语契约 3）；验收 21；共享服务残留十面跑前跑后计数相同、Redis 全键空间差集为空；突变 8 格——M1 用户清理／M2 记录器未装／M3 快照键前缀／M4 outbox 路径／M6′ 对象删除抛错／M7a、M7b 条件透传 均应红实红并还原（`cmp` 核验），M5 以 CR3-06 修复前的先红运行为证据；四目录全量一次全绿 15954 passed/4 skipped/0 failed（60 subtests，8 分 49 秒；较 Round 2 的 15937 净增 17——集成 +4、契约 +5、单测 +8）。
+
 ---
 
 ### 下一步 Next Steps
@@ -1105,10 +1139,11 @@ tests/
 
 ---
 
-**故事版本/Story Version:** v1.8.0
+**故事版本/Story Version:** v1.9.0
 **创建日期/Created:** 2026-11-21
-**最后更新/Last Updated:** 2026-11-27
+**最后更新/Last Updated:** 2026-11-28
 **更新说明/Description:**
+- v1.9.0: 代码审查 Round 3（C1~C4，五轮循环第三轮；Status 维持 review）——主题：测试副产物清理全量与断言判别力。C3 门禁：三评审员首评（盲审「不合格」／边界猎手「合格」／验收审计员「合格」）→ 方案 v2 → 复评「合格」（4 条必改）→ v3 → 终评「优秀」放行，合并 14 项台账：**P1**（CR3-02 清理链首版四处缺陷被门禁拦下——集成 teardown 链裸调／多循环复用死实例／恒真断言／单面失败中断）；**P2 清偿**（CR3-01 副产物清理全量[清偿 7-2-DF14/DF23]／CR3-03 清理活性锁+清理原语契约测试／CR3-04 值断言批／CR3-05 恢复场景内容断言／CR3-06 audit `match_any` 计数口径生产修复[Round 2 登记项改判，DF18 半项清偿]／CR3-07 `match_any` 补登 OpenAPI+audit 族入对账域／CR3-08 对账域扩展／CR3-09 审计端点 Fake 判别力）；**P3 清偿**（CR3-10 补锁三处／CR3-11 验收清理链对齐——含评估快照键泄漏）；**记录**（CR3-12 空转测试自曝／CR3-13 证伪留痕）；**登记**（CR3-14：7-2-DF24~DF30 与 OD-19）；验证：ruff/mypy 干净、单测+架构+契约 4245 passed+60 subtests、集成 15、验收 21、共享服务残留十面跑前跑后计数相同+Redis 全键空间差集为空、突变 8 格应红实红并还原、四目录全量一次全绿 15954 passed/4 skipped/0 failed；独立性说明：C1 调研 Agent 之一被系统终止、首评两名评审员 Bash 中途被拒，均由主会话承接；需用户知情：测试 Redis 存量快照键（非本 Story 测试产生）、测试环境归档桶未启用对象锁定（WORM 泄漏面在本环境未被行使）、「定向清理除外」口径未成文于 CLAUDE.md（OD-19）
 - v1.8.0: 代码审查 Round 2（C1~C4，五轮循环第二轮；Status 维持 review）——三视角并行调研（Round 1 修复回归核查 13 项全完备／测试判别力与副产物清查／入参边界与安全复核）合并 14 项台账：**P1 清偿**（CR2-01 REST 启动器失效——Makefile 与 README 的 `api_app:app` 指向不存在的模块级 app、入口不加载 .env，改工厂形态 `create_app --factory --env-file .env`[真实启动器探针实证]+可解析性守护）；**P2 清偿**（CR2-02 plan_id 五处 UUID 化[与 CLI canonical 归一同口径]／CR2-03 task 非空与 20000 字符护栏／CR2-04 ToolExecuteRequest 收敛为 {input_data}[session_id 客户端可控沙箱会话键、timeout 死参数移出请求面]+三写模型 extra=forbid／CR2-06 Fake 车道 skip 收窄+409 体码 482 断言／CR2-07 路由族零回归改 router 对象派生[原三个前缀子串恒真]／CR2-08 架构认证矩阵反向对账+检测器三种写法覆盖／CR2-09 运行时 401 矩阵[路由表派生、逐路由隔离——修复按 URL 请求被参数路由遮蔽的漏报]／CR2-10 AC-8 P95 改采受保护端点+真实 JWT／CR2-11 验收清理链可见化[teardown 汇总报错、agent 清理改共享循环、逐项登记 helper]）；**P3 清偿**（CR2-05 audit log_ids 上限与 yaml 同步／CR2-12 杂项与规范面残留）；**登记**（CR2-13：audit 检索计数物化、is_system_reserved 特权位、RLS 环境依赖、bootstrap 异步处理器注册在运行中循环内失败等——deferred-work 7-2-DF18~DF23 并更新 DF8/DF9/DF15）；**留 R3**（CR2-14：副产物清理全量、恢复场景内容断言、值断言批、对账域扩展）；C3 门禁：双评审员「合格」→ v2 → 复评「优秀」放行；验证：ruff/mypy 干净、单测+架构+契约 2271 passed+60 subtests、集成 11+验收 21、突变 11 组+判定矩阵探针、四目录全量一次全绿 15937 passed/4 skipped/0 failed；需用户知情：REST API 尚无部署编排（部署侧仅启动 embedding 服务——启动器修复仅覆盖本地开发路径）
 - v1.7.0: 代码审查 Round 1（C1~C4，五轮循环首轮；Status 维持 review 至周期收敛）——七视角并行调研合并 19 项台账：**P0×3 清偿**（CR1-01 REST 进程工具目录未在入口装载——全新进程 plan generate 实测 8 步降 7 步而 HTTP 仍 200、agent run 含工具步 404，create_app 装配期 `register_all` + 单测双锁 + 验收前置与日志级原因锁／CR1-02 幽灵端口名 `audit_repository`→`audit_repo`——audit 三读端点生产恒 500 而三层测试全绿，补「REST 模块解析端口名 ⊆ 注册表」AST 守护 + 集成真实链／CR1-03 恢复确认人可由请求体伪造——移出请求面 + `extra="forbid"` + 恒取认证用户，单测与验收伪造拒绝及恢复记录直读）；**P1/P2 清偿**（CR1-04 format 枚举约束／CR1-05 四项越界生产改动补登 + Redis 连接池默认值无记载变更回滚 100 并加同源守护／CR1-08 撤销 7-1 CLI 两测试按业务异常文本转 skip 的削弱／CR1-09 清理链修复：`ANY($1::uuid)` 标量形态致删除恒抛错并被吞——documents 删不掉、同块 users 删除从未执行／CR1-12 yaml↔运行时 OpenAPI 结构对账 + 反向守护，顺带修两处 yaml 漂移／CR1-18 5-3 验收 AC-6.3 Given 补 `clear_scoped`（5-5 triple-isolation 组留下 SCOPED 缓存持有的跨循环死连接，全量连续 6 次复现，污染者→受害者序列确定性复现后转绿）／CR1-19 修复自身引入的审计行窗差值竞态消除）；**登记不落码**（CR1-06 logout 不吊销令牌——:126 触发条件命中、显式顺延 7-3／CR1-07 audit 管理面零授权，分页加界已落／CR1-10 入参边界族留 R2／CR1-13~17）；C3 门禁：方案 v1 经双评审员「合格」（甲 9 条/乙 7 条必改项）→ v2 → 复评「优秀」放行；验证：ruff/mypy 干净、单测 1623 + 契约 146 + 集成 11 + 验收 21、突变 9 组 + 探针 1 组、四目录全量终态 15911 passed/4 skipped/0 failed（9 次运行史见审查节）；deferred-work 新增 7-2-DF9~DF17；需用户知情：CLI 入口工具目录同缺口属 7-1 资产的生产 P0 级问题（7-2-DF9，本周期不动他 Story 文件）、CR1-08 的 skip 子句移除在思考模型环境可能由 skip 转红、存量测试残留行（67 个 `rest_intg_%` 用户等）未清理
 - v1.6.0: dev-story 实施完成（Task 0-9 全勾选——状态 ready-for-dev→review）：Task 0 契约+Gherkin 红阶段+留项落档；Task 1-6 每任务完整 TDD 红→绿→变异→重构循环；Task 7 集成真实服务面（单 loop 纪律+create_app 全量装配实测勘定）；Task 8 架构验证（43 断言+两处既有断言到期演进）；Task 9 收尾 21 场景终态+覆盖率伞形达标（新增 7 文件 97-100%）；四目录全量 15869 过 9 skip+1 并行抖动甄别归位

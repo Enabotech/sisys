@@ -693,6 +693,17 @@ class TestInputBoundary:
         planning_use_case.execute.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_agent_run_rejects_unknown_fields(self) -> None:
+        """run 请求体：未知字段 → 400+EXCEPTION_201 且用例未执行（执行身份类字段不可由请求体声明）."""
+        agent_use_case = AsyncMock()
+        transport = ASGITransport(app=_make_app(agent_use_case=agent_use_case))
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post(f"/api/v1/agents/{_AGENT_ID}/run", json={"task": "t", "session_id": "forged"})
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["error"]["code"] == "EXCEPTION_201"
+        agent_use_case.execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_task_whitespace_or_overlong_rejected(self) -> None:
         """task 纯空白（含全角空白）/ 超长（>20000）→ 400+EXCEPTION_201 且用例未执行——
         超长载荷在多阶段 LLM 链全额付费前被拦截。"""

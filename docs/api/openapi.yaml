@@ -616,6 +616,13 @@ paths:
             maximum: 200
             default: 20
           description: 每页数量
+        - name: match_any
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: 多条件组合方式——true 为任一条件命中（OR），false 为全部条件命中（AND，缺省）；total 与 items 始终同口径
       responses:
         "200":
           description: 成功

@@ -161,13 +161,22 @@ class TestRestApiOpenAPISpec:
 
 # ---------------------------------------------------------------------------
 # yaml ↔ 运行时 OpenAPI 结构对账（文档↔实现一致性）
-# 对账域（仅结构）：方法集合 / 参数 (name, in, required) / 查询参数枚举 /
-# 请求体 (required, properties 键)。响应码与 security 方案名不入对账域——
-# 运行时文档恒声明 [200, 422] 与 OAuth2PasswordBearer，属存量契约治理专项（OD-5）。
+# 对账域（仅结构）：方法集合 / 参数 (name, in, required) / 查询参数枚举 / 请求体
+# (required, properties 键, additionalProperties, 顶层字段枚举)。枚举按集合比较，anyOf/oneOf
+# 包装的枚举分支顺序无关；嵌套对象的内部结构不入对账域。响应码与 security 方案名不入
+# 对账域——运行时文档恒声明 [200, 422] 与 OAuth2PasswordBearer，属存量契约治理专项（OD-5）。
 # ---------------------------------------------------------------------------
 _API_PREFIX = "/api/v1"
 _HTTP_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "trace"})
-_RECONCILED_PATHS: tuple[str, ...] = tuple(dict.fromkeys((*_NEW_PATHS, "/documents/{document_id}/versions")))
+# 既有 audit 族：Round 1 修复幽灵端口后在生产装配下可达，补登 match_any 后整族零漂移——纳入对账域
+_AUDIT_PATHS: tuple[str, ...] = (
+    "/audit/logs",
+    "/audit/logs/{log_id}",
+    "/audit/verify",
+    "/audit/archive/status",
+    "/audit/archive",
+)
+_RECONCILED_PATHS: tuple[str, ...] = tuple(dict.fromkeys((*_NEW_PATHS, "/documents/{document_id}/versions", *_AUDIT_PATHS)))
 # 7-2 新增路由族前缀——运行时在这些前缀下出现的端点必须有 yaml 契约（防新增端点漏登记）
 _REST_FAMILY_PREFIXES: tuple[str, ...] = (
     "/api/v1/plans",
@@ -178,6 +187,7 @@ _REST_FAMILY_PREFIXES: tuple[str, ...] = (
     "/api/v1/tools/{slug}/",
     "/api/v1/documents/{document_id}/parse",
     "/api/v1/documents/{document_id}/versions",
+    "/api/v1/audit",
 )
 
 
@@ -209,13 +219,40 @@ def _merged_parameters(path_item: dict, op: dict) -> dict[tuple[str, str], dict]
     return merged
 
 
-def _body_shape(spec: dict, op: dict) -> tuple[list[str], list[str]]:
-    """JSON 请求体结构形态：(required 键升序, properties 键升序)；无 JSON 请求体为 ([], [])."""
+def _enum_values(node: Any) -> frozenset[Any] | None:
+    """取 schema 节点的枚举值集合；anyOf/oneOf 包装时取其中带 enum 的分支（分支顺序无关）；无枚举返回 None."""
+    if not isinstance(node, dict):
+        return None
+    if "enum" in node:
+        return frozenset(node["enum"])
+    enum_variants = [
+        variant
+        for variant in [*node.get("anyOf", []), *node.get("oneOf", [])]
+        if isinstance(variant, dict) and "enum" in variant
+    ]
+    if len(enum_variants) == 1:
+        return frozenset(enum_variants[0]["enum"])
+    return None
+
+
+def _body_shape(spec: dict, op: dict) -> dict[str, Any]:
+    """JSON 请求体结构形态；无 JSON 请求体为 {}.
+
+    形态键：required 与 properties（升序键列表）、additionalProperties（未声明视为允许扩展）、
+    enums（顶层字段的枚举集合，仅含有枚举的字段）。嵌套对象的内部结构不入对账域。
+    """
     content = op.get("requestBody", {}).get("content", {})
     if "application/json" not in content:
-        return ([], [])
+        return {}
     schema = _resolve_schema(spec, content["application/json"].get("schema", {}))
-    return (sorted(schema.get("required", [])), sorted(schema.get("properties", {})))
+    properties: dict[str, Any] = schema.get("properties", {})
+    enums = {name: values for name, prop in properties.items() if (values := _enum_values(prop)) is not None}
+    return {
+        "required": sorted(schema.get("required", [])),
+        "properties": sorted(properties),
+        "additionalProperties": schema.get("additionalProperties", True),
+        "enums": enums,
+    }
 
 
 def _structure_diffs(yaml_spec: dict, runtime_spec: dict, yaml_path: str) -> list[str]:
@@ -233,13 +270,23 @@ def _structure_diffs(yaml_spec: dict, runtime_spec: dict, yaml_path: str) -> lis
         runtime_shape = sorted((key, bool(p.get("required", False))) for key, p in runtime_params.items())
         if yaml_shape != runtime_shape:
             diffs.append(f"参数: {method} (name,in,required) yaml={yaml_shape} 运行时={runtime_shape}")
-        yaml_enum = {k[0]: list(p.get("schema", {}).get("enum", [])) for k, p in yaml_params.items() if k[1] == "query"}
-        runtime_enum = {k[0]: list(p.get("schema", {}).get("enum", [])) for k, p in runtime_params.items() if k[1] == "query"}
+        yaml_enum = {
+            k[0]: values
+            for k, p in yaml_params.items()
+            if k[1] == "query" and (values := _enum_values(p.get("schema"))) is not None
+        }
+        runtime_enum = {
+            k[0]: values
+            for k, p in runtime_params.items()
+            if k[1] == "query" and (values := _enum_values(p.get("schema"))) is not None
+        }
         if yaml_enum != runtime_enum:
             diffs.append(f"枚举: {method} 查询参数枚举 yaml={yaml_enum} 运行时={runtime_enum}")
         yaml_body, runtime_body = _body_shape(yaml_spec, yaml_ops[method]), _body_shape(runtime_spec, runtime_ops[method])
         if yaml_body != runtime_body:
-            diffs.append(f"请求体: {method} (required, properties) yaml={yaml_body} 运行时={runtime_body}")
+            diffs.append(
+                f"请求体: {method} (required, properties, additionalProperties, enums) yaml={yaml_body} 运行时={runtime_body}"
+            )
     return diffs
 
 
@@ -255,10 +302,19 @@ class TestRuntimeOpenApiReconciliation:
 
     def test_reconciler_discriminates_drifted_sample(self) -> None:
         """对账器内置自检：内存样本的方法缺失/参数必填性/枚举/请求体四类漂移逐项被抓出，
-        一致样本零差——判别力不以工作树突变自证."""
+        一致样本零差——判别力不以工作树突变自证.
+
+        请求体漂移含三格：多出字段、运行时丢失 additionalProperties=false（放开扩展字段）、
+        anyOf 包装的枚举缺值；anyOf 分支逆序且枚举同集合时零差（解包顺序无关、集合比较）。
+        """
         import copy
 
-        body_schema = {"type": "object", "required": ["a"], "properties": {"a": {"type": "string"}}}
+        body_schema = {
+            "type": "object",
+            "required": ["a"],
+            "properties": {"a": {"type": "string"}, "mode": {"type": "string", "enum": ["replay", "override"]}},
+            "additionalProperties": False,
+        }
         yaml_spec: dict = {
             "paths": {
                 "/x": {
@@ -304,9 +360,29 @@ class TestRuntimeOpenApiReconciliation:
         diffs_b = _structure_diffs(yaml_spec, sample_b, "/x")
         assert [d.startswith("请求体") for d in diffs_b] == [True], diffs_b
 
-        sample_c: dict = copy.deepcopy(yaml_spec)
-        sample_c["paths"] = {"/api/v1/x": sample_c["paths"].pop("/x")}
+        def _consistent_sample() -> dict:
+            sample: dict = copy.deepcopy(yaml_spec)
+            sample["paths"] = {"/api/v1/x": sample["paths"].pop("/x")}
+            return sample
+
+        sample_c: dict = _consistent_sample()
         assert _structure_diffs(yaml_spec, sample_c, "/x") == []
+
+        sample_d: dict = _consistent_sample()
+        sample_d["components"]["schemas"]["Body"].pop("additionalProperties")
+        diffs_d = _structure_diffs(yaml_spec, sample_d, "/x")
+        assert [d.startswith("请求体") for d in diffs_d] == [True], diffs_d
+
+        sample_e: dict = _consistent_sample()
+        sample_e["components"]["schemas"]["Body"]["properties"]["mode"] = {"anyOf": [{"type": "null"}, {"enum": ["replay"]}]}
+        diffs_e = _structure_diffs(yaml_spec, sample_e, "/x")
+        assert [d.startswith("请求体") for d in diffs_e] == [True], diffs_e
+
+        sample_f: dict = _consistent_sample()
+        body_f = sample_f["components"]["schemas"]["Body"]
+        body_f["properties"]["mode"] = {"anyOf": [{"type": "null"}, {"enum": ["override", "replay"]}]}
+        sample_f["paths"]["/api/v1/x"]["get"]["parameters"][0]["schema"] = {"anyOf": [{"type": "null"}, {"enum": ["b", "a"]}]}
+        assert _structure_diffs(yaml_spec, sample_f, "/x") == []
 
     @pytest.mark.parametrize("yaml_path", _RECONCILED_PATHS)
     def test_path_structure_matches_runtime(self, runtime_spec: dict[str, Any], yaml_path: str) -> None:

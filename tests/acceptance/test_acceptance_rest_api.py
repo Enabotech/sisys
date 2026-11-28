@@ -100,7 +100,24 @@ def context() -> Iterator[dict[str, Any]]:
         "_tmp_files": [],
         "tenant_a": f"tenant_{uuid_module.uuid4().hex[:8]}",
         "tenant_b": f"tenant_{uuid_module.uuid4().hex[:8]}",
+        "_tool_execution_ids": [],
     }
+    # 工具执行记录器紧随缓存清空安装（先于本场景任何端口解析——引擎构造期捕获仓储实例）
+    from tests.utils.side_effect_cleanup import cleanup_tool_executions, install_tool_execution_recorder
+
+    install_tool_execution_recorder(ctx["_tool_execution_ids"])
+
+    def _cleanup_tool_executions() -> None:
+        execution_ids = ctx["_tool_execution_ids"]
+        expected = int(ctx.get("_tool_execution_expect_min", 0))
+        if len(execution_ids) < expected:
+            raise AssertionError(
+                f"工具执行记录器未捕获写入（登记 {len(execution_ids)} < 活性下限 {expected}）——包装未生效或写入面变更"
+            )
+        if execution_ids:
+            ctx["_loop"].run_until_complete(cleanup_tool_executions(execution_ids))
+
+    ctx["_cleanup_actions"].append(_cleanup_tool_executions)
     yield ctx
     failures: list[str] = []
     try:
@@ -125,19 +142,10 @@ def _register_user_cleanup(ctx: dict[str, Any], username: str) -> None:
     """登记测试用户行的定向清理（用户名闭包捕获；登记须先于后续断言——断言失败也执行）."""
 
     def _cleanup_user() -> None:
+        from tests.utils.side_effect_cleanup import pg_connect, run_coroutine
+
         async def _delete() -> None:
-            import asyncpg
-
-            from tests.environments import get_test_env
-
-            env = get_test_env()
-            conn = await asyncpg.connect(
-                host=env.postgres.host,
-                port=env.postgres.port,
-                user=env.postgres.username,
-                password=env.postgres.password,
-                database=env.postgres.database,
-            )
+            conn = await pg_connect()
             try:
                 tag = await conn.execute("DELETE FROM users WHERE username = $1", username)
             finally:
@@ -145,11 +153,7 @@ def _register_user_cleanup(ctx: dict[str, Any], username: str) -> None:
             if tag != "DELETE 1":
                 raise AssertionError(f"测试用户行清理失效（{username}）: {tag}")
 
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(_delete())
-        finally:
-            loop.close()
+        run_coroutine(_delete())
 
     ctx["_cleanup_actions"].append(_cleanup_user)
 
@@ -157,27 +161,19 @@ def _register_user_cleanup(ctx: dict[str, Any], username: str) -> None:
 def _register_snapshot_cleanup(ctx: dict[str, Any], session_ids: list[str]) -> None:
     """登记快照键定向清理（键在登记时构造并快照——带 sisys:snapshot: 前缀；删除数断言防键形失效）."""
     from src.infrastructure.storage.redis.key_builder import build_key
+    from tests.utils.side_effect_cleanup import _redis_client, run_coroutine
 
     keys = [build_key("snapshot", session_id) for session_id in session_ids]
 
     def _cleanup_snapshots() -> None:
         async def _delete() -> int:
-            import redis.asyncio as aioredis
-
-            from tests.environments import get_test_env
-
-            env = get_test_env()
-            client = aioredis.Redis(host=env.redis.host, port=env.redis.port, decode_responses=True)
+            client = _redis_client()
             try:
                 return int(await client.delete(*keys))
             finally:
-                await client.close()
+                await client.aclose()
 
-        loop = asyncio.new_event_loop()
-        try:
-            deleted = loop.run_until_complete(_delete())
-        finally:
-            loop.close()
+        deleted = run_coroutine(_delete())
         if deleted != len(keys):
             raise AssertionError(f"快照键清理失效（登记 {len(keys)} 实删 {deleted}）——键形或 TTL 异常")
 
@@ -185,46 +181,91 @@ def _register_snapshot_cleanup(ctx: dict[str, Any], session_ids: list[str]) -> N
 
 
 def _register_agent_cleanup(ctx: dict[str, Any], agent_id: str) -> None:
-    """登记 agent 状态键与隔离状态键的定向清理.
+    """登记 agent 状态键、隔离状态键与评估快照键的定向清理.
 
-    删除在创建它们的共享循环上执行——仓储实例的 Redis 连接绑定该循环，换新事件循环
-    清理会跨循环抛错（原实现即如此且被吞错——两键每轮泄漏）；删除后以独立客户端
-    复核两键不存在（零删除的静默失效即刻报错）。
+    键删除在创建它们的共享循环上执行——仓储实例的 Redis 连接绑定该循环，换新事件循环
+    清理会跨循环抛错（原实现即如此且被吞错——两键每轮泄漏）；删除后以独立客户端复核各键
+    不存在（零删除的静默失效即刻报错）。评估快照键 `agent-evaluation-{agent_id}` 由 agent run
+    链的评估检查点写入（无 TTL——不清理则每轮泄漏一键）。三步各自独立尝试后汇总。
     """
 
     def _cleanup_agent() -> None:
+        from src.application.ports.agent_checkpoint import EVALUATION_SESSION_PREFIX
+        from tests.utils.side_effect_cleanup import cleanup_agent_outbox_events, run_coroutine
+
+        failures: list[str] = []
+        evaluation_session_id = f"{EVALUATION_SESSION_PREFIX}{agent_id}"
+
         async def _delete() -> None:
             from src.domain.ports.resolver import resolve
 
             agent_uuid = uuid_module.UUID(agent_id)
             await resolve("agent_repository").delete(agent_uuid)
             await resolve("isolation_repository").delete(agent_uuid)
-
-        ctx["_loop"].run_until_complete(_delete())
+            await resolve("snapshot_repository").delete(evaluation_session_id)
 
         async def _verify_absent() -> int:
-            import redis.asyncio as aioredis
-
             from src.infrastructure.storage.redis.key_builder import build_key
-            from tests.environments import get_test_env
+            from tests.utils.side_effect_cleanup import _redis_client
 
-            env = get_test_env()
-            client = aioredis.Redis(host=env.redis.host, port=env.redis.port, decode_responses=True)
+            client = _redis_client()
             try:
-                remaining = [await client.exists(build_key(namespace, agent_id)) for namespace in ("agent", "isolation")]
+                keys = [build_key(namespace, agent_id) for namespace in ("agent", "isolation")]
+                remaining = [await client.exists(key) for key in [*keys, build_key("snapshot", evaluation_session_id)]]
                 return int(sum(remaining))
             finally:
-                await client.close()
+                await client.aclose()
 
-        loop = asyncio.new_event_loop()
         try:
-            remaining = loop.run_until_complete(_verify_absent())
-        finally:
-            loop.close()
-        if remaining:
-            raise AssertionError(f"agent/isolation 状态键清理失效（残留 {remaining} 键）: {agent_id}")
+            ctx["_loop"].run_until_complete(_delete())
+        except Exception as error:
+            failures.append(f"agent/isolation/评估快照键删除: {error!r}")
+        try:
+            remaining = run_coroutine(_verify_absent())
+        except Exception as error:
+            failures.append(f"agent/isolation/评估快照键复核: {error!r}")
+        else:
+            if remaining:
+                failures.append(f"agent 状态键清理失效（残留 {remaining} 键）: {agent_id}")
+        try:
+            run_coroutine(cleanup_agent_outbox_events(agent_id))
+        except Exception as error:
+            failures.append(f"agent 事件行: {error!r}")
+        if failures:
+            raise AssertionError(f"agent {agent_id} 清理失效: {failures}")
 
     ctx["_cleanup_actions"].append(_cleanup_agent)
+
+
+def _register_plan_cleanup(ctx: dict[str, Any], plan_id: str) -> None:
+    """登记某 plan 全部副产物的定向清理（登记先于任何写入——生成链中途失败也执行；同一 plan 幂等）.
+
+    覆盖面：归档行 + WORM 对象 + 向量点 + 图实体、event_outbox 行、BLM 快照键（latest + 各步）、
+    报告行 + L0 报告文件。清理活性下限经 `_expect_plan_side_effects` 在副作用确认后武装。
+    """
+    registered: dict[str, object] = ctx.setdefault("_plan_cleanups", {})
+    if plan_id in registered:
+        return
+
+    def _cleanup_plan() -> None:
+        from tests.utils.side_effect_cleanup import cleanup_plan_side_effects
+
+        expect_min = ctx.get("_plan_expectations", {}).get(plan_id)
+        ctx["_loop"].run_until_complete(cleanup_plan_side_effects(plan_id, expect_min))
+
+    registered[plan_id] = True
+    ctx["_cleanup_actions"].append(_cleanup_plan)
+
+
+def _expect_plan_side_effects(ctx: dict[str, Any], plan_id: str, **minimums: int) -> None:
+    """武装清理活性锁：该 plan 的指定存储面在 teardown 须至少删到给定数（清理链「存在且活过」的防线）.
+
+    只在副作用已确认发生之后调用——场景中途跳过时不武装，teardown 不误报。
+    """
+    expectations: dict[str, dict[str, int]] = ctx.setdefault("_plan_expectations", {})
+    merged = expectations.setdefault(plan_id, {})
+    for name, minimum in minimums.items():
+        merged[name] = max(minimum, merged.get(name, 0))
 
 
 def _make_token(username: str = "rest-acceptance-user") -> TokenPayload:
@@ -418,7 +459,8 @@ def _http(ctx: dict[str, Any], method: str, path: str, timeout: float | None = N
 
 def _real_app(ctx: dict[str, Any]) -> None:
     """真实服务装配（create_app 全量——SessionMiddleware 必须：仓储经 ContextVar
-    session 工作；登录令牌换取后注入 ctx["auth"]）。"""
+    session 工作；登录令牌换取后注入 ctx["auth"]）。工具执行记录型包装已在场景 setup
+    安装（先于任何端口解析——引擎构造期捕获仓储实例）。"""
     from src.entrypoints.api_app import create_app
 
     ctx["_app"] = create_app()
@@ -487,23 +529,20 @@ async def _upload_document_real(ctx: dict[str, Any], tenant: str) -> str:
 
 
 def _register_document_cleanup(ctx: dict[str, Any], document_id: uuid_module.UUID) -> None:
-    """登记 documents 行定向清理（逐文档登记各清各的；行数断言防静默失效——修复前删除
-    参数形态有误致删除恒抛错并被吞，documents 行每轮泄漏）."""
+    """登记 documents 行及其副产物的定向清理（逐文档登记各清各的；行数断言防静默失效——修复前
+    删除参数形态有误致删除恒抛错并被吞，documents 行每轮泄漏）.
+
+    副产物（原始文件对象 + outbox 行——对象键取自行内 metadata，须在删行之前）与行删除各自
+    独立尝试后汇总：副产物失败不跳过行删除。
+    """
 
     def _cleanup() -> None:
-        async def _delete() -> None:
-            import asyncpg
+        from tests.utils.side_effect_cleanup import cleanup_document_side_effects, pg_connect
 
-            from tests.environments import get_test_env
+        failures: list[str] = []
 
-            env = get_test_env()
-            conn = await asyncpg.connect(
-                host=env.postgres.host,
-                port=env.postgres.port,
-                user=env.postgres.username,
-                password=env.postgres.password,
-                database=env.postgres.database,
-            )
+        async def _delete_row() -> None:
+            conn = await pg_connect()
             try:
                 tag = await conn.execute("DELETE FROM documents WHERE id = $1::uuid", document_id)
             finally:
@@ -511,11 +550,16 @@ def _register_document_cleanup(ctx: dict[str, Any], document_id: uuid_module.UUI
             if tag != "DELETE 1":
                 raise AssertionError(f"documents 行清理失效（{document_id}）: {tag}")
 
-        loop = asyncio.new_event_loop()
         try:
-            loop.run_until_complete(_delete())
-        finally:
-            loop.close()
+            ctx["_loop"].run_until_complete(cleanup_document_side_effects(document_id))
+        except Exception as error:
+            failures.append(f"document 副产物: {error!r}")
+        try:
+            ctx["_loop"].run_until_complete(_delete_row())
+        except Exception as error:
+            failures.append(f"documents 行: {error!r}")
+        if failures:
+            raise AssertionError(f"document {document_id} 清理失效: {failures}")
 
     ctx["_cleanup_actions"].append(_cleanup)
 
@@ -715,7 +759,7 @@ def verify_parse_completed(context: dict[str, Any]) -> None:
     """parse_status=completed 判别锚（7-1 CR6-1 先例——miss 形态合成 FAILED 的判别）。"""
     assert context["status_code"] == 200
     assert context["response"]["parse_status"] == "completed", f"解析状态 {context['response']['parse_status']} 非 completed"
-    assert context["response"]["document_id"]
+    assert context["response"]["document_id"] == context["document_id"], "解析响应的文档标识须为请求解析的文档"
 
 
 @then("响应不包含向量字段")
@@ -746,11 +790,12 @@ def tenant_b_list_versions(context: dict[str, Any]) -> None:
     )
 
 
-@then("响应包含版本记录列表")
+@then("响应包含版本记录列表且新上传文档暂无版本")
 def verify_versions_list(context: dict[str, Any]) -> None:
-    """版本列表（空列表为真实行为——快照为手动创建面，读面往返验证承载）。"""
+    """版本列表：恰为空列表——list_versions 只查版本快照行，上传链不建快照（空列表为
+    真实行为；非空分支须经快照创建面构造，不在本场景范围）。"""
     assert context["status_code"] == 200
-    assert isinstance(context["response"], list)
+    assert context["response"] == [], f"仅上传的文档不应有版本快照: {context['response']}"
 
 
 @given("真实规划快照数据已就绪")
@@ -761,6 +806,7 @@ def real_plan_snapshot_ready(context: dict[str, Any]) -> None:
     _real_app(context)
     context["auth"] = _login_headers(context)
     context["plan_id"] = str(uuid_module.uuid4())
+    _register_plan_cleanup(context, context["plan_id"])
 
     def _seed() -> None:
         async def _do() -> None:
@@ -837,6 +883,8 @@ def real_plan_snapshot_ready(context: dict[str, Any]) -> None:
     from src.application.ports.blm_planning import BLM_PLANNING_SESSION_PREFIX
 
     _register_snapshot_cleanup(context, [f"{BLM_PLANNING_SESSION_PREFIX}{context['plan_id']}"])
+    # 归档直构已确认落库（行 + WORM 对象）——武装清理活性下限（直构不带向量/图面：embedding/graph 注入为 None）
+    _expect_plan_side_effects(context, context["plan_id"], archives=1, objects=1)
 
 
 @when("请求规划溯源树端点")
@@ -847,10 +895,14 @@ def request_plan_trace(context: dict[str, Any]) -> None:
 
 @then("响应包含规划标识与溯源树视图")
 def verify_trace_tree(context: dict[str, Any]) -> None:
-    """溯源树视图（空树 build_degraded 哨兵为合法响应）。"""
+    """溯源树视图：seed 恰 1 条归档行 → 计数单源 1/1、非降级、根节点在场
+    （原仅断键存在——树为空或计数错亦绿）。"""
     assert context["status_code"] == 200
     assert context["response"]["plan_id"] == context["plan_id"]
-    assert "build_degraded" in context["response"]
+    assert context["response"]["total_archives"] == 1, context["response"]
+    assert context["response"]["adopted_archives"] == 1, context["response"]
+    assert context["response"]["build_degraded"] is False
+    assert context["response"]["root"] is not None, "seed 归档行在场时溯源树不应为空"
 
 
 @when("请求已知工具的 Schema 查询端点")
@@ -867,10 +919,17 @@ def request_tool_schema(context: dict[str, Any]) -> None:
 
 @then("响应包含工具标识与输入示例")
 def verify_tool_schema(context: dict[str, Any]) -> None:
-    """schema 含 tool_id 与 input_examples（skill_loader 通路）。"""
+    """schema：slug 回显、tool_id 经 SLUG_TO_TOOL_ID SSOT 链解析、input_examples 非空
+    （ansoff-matrix 的 SKILL.md frontmatter 含示例——skill_loader 通路真实读面）。"""
+    from src.application.skills.skill_manifest import SLUG_TO_TOOL_ID
+
+    slug = context["slug"]
     assert context["status_code"] == 200
-    assert context["response"]["tool_id"]
-    assert "input_examples" in context["response"]
+    assert context["response"]["slug"] == slug
+    assert context["response"]["tool_id"] == str(SLUG_TO_TOOL_ID[slug]), "tool_id 须由 slug 经 SSOT 链解析"
+    assert isinstance(context["response"]["input_examples"], list) and context["response"]["input_examples"], (
+        "SKILL.md 含 input_examples 时 schema 响应不得为空"
+    )
 
 
 @given("工具执行不依赖大模型或测试环境具备大模型密钥")
@@ -902,10 +961,17 @@ def request_tool_execute(context: dict[str, Any]) -> None:
 
 @then("响应包含工具标识与执行状态")
 def verify_tool_execute(context: dict[str, Any]) -> None:
-    """ToolResult 序列化（tool_id+status）。"""
+    """ToolResult 序列化：tool_id 经 SSOT 链解析、状态 success（引擎成功路径恒 SUCCESS，
+    失败即抛非 200——原仅断真值，failed/invalid 亦过）。"""
+    from src.application.skills.skill_manifest import SLUG_TO_TOOL_ID
+
     assert context["status_code"] == 200
-    assert context["response"]["tool_id"]
-    assert context["response"]["status"]
+    assert context["response"]["tool_id"] == str(SLUG_TO_TOOL_ID[context["slug"]])
+    assert context["response"]["status"] == "success", context["response"]
+    assert context["response"]["validation_violations"] == []
+    assert context["response"]["retry_count"] == 0
+    # 工具执行已确认成功——teardown 时记录器须捕获到该执行行（包装未生效即报错，不静默泄漏）
+    context["_tool_execution_expect_min"] = 1
 
 
 @given("真实 Agent 服务可用并且测试环境具备大模型密钥")
@@ -991,6 +1057,7 @@ def request_plan_generate(context: dict[str, Any]) -> None:
     """POST /api/v1/plans/generate（agent_id/task/plan_id? 三参数——plan_id 为 str；
     600s 超时保护——BLM 八步真实链慢环境确定性让路）。"""
     context["plan_id"] = str(uuid_module.uuid4())
+    _register_plan_cleanup(context, context["plan_id"])
     _http(
         context,
         "POST",
@@ -1007,9 +1074,13 @@ def request_plan_generate(context: dict[str, Any]) -> None:
 
 @then("响应包含规划标识")
 def verify_plan_generate(context: dict[str, Any]) -> None:
-    """BlmPlanningResult 元数据子集（plan_id）。"""
+    """BlmPlanningResult 元数据子集：plan_id 回显请求锚、agent_id 回显执行 Agent
+    （degraded_steps 不在此断言——与检索可用性耦合，由后续「无工具未注册降级」原因锁承载）。"""
     assert context["status_code"] == 200
-    assert context["response"]["plan_id"]
+    assert context["response"]["plan_id"] == context["plan_id"], "生成结果须回显请求指定的 plan_id"
+    assert context["response"]["agent_id"] == context["agent_id"]
+    # 生成链已确认跑通——BLM 规划快照键必然写入，武装清理活性下限
+    _expect_plan_side_effects(context, context["plan_id"], snapshots=1)
 
 
 @then("规划生成全程无工具未注册降级")
@@ -1032,11 +1103,16 @@ def request_plan_status(context: dict[str, Any]) -> None:
 
 @then("响应包含规划标识与阶段进度")
 def verify_plan_status(context: dict[str, Any]) -> None:
-    """BlmPlanningStatus 视图（plan_id+completed_steps/total_steps）。"""
+    """BlmPlanningStatus 视图：seed 快照直构的进度逐键回读（1/8、阶段与当前步、
+    零降级、空时间线——原仅断键存在）。"""
     assert context["status_code"] == 200
     assert context["response"]["plan_id"] == context["plan_id"]
-    assert "completed_steps" in context["response"]
-    assert "total_steps" in context["response"]
+    assert context["response"]["completed_steps"] == 1
+    assert context["response"]["total_steps"] == 8
+    assert context["response"]["phase"] == "market_insight"
+    assert context["response"]["current_step"] == "trend_analysis"
+    assert context["response"]["degraded_steps"] == []
+    assert context["response"]["timeline"] == []
 
 
 @when("请求报告导出端点且格式为 markdown")
@@ -1052,10 +1128,23 @@ def request_plan_export_markdown(context: dict[str, Any]) -> None:
 
 @then("响应包含报告标识与逻辑路径")
 def verify_plan_export(context: dict[str, Any]) -> None:
-    """StrategicReport 元数据 JSON（report_id/file_path——纯元数据非文件流）。"""
+    """StrategicReport 元数据 JSON：markdown 类型、plan 锚回显、L0 逻辑路径形态
+    `reports/{plan_id}_{YYYYmmddHHMMSS}.md`、章节计数（11 = gap 4 + 六子 6 + 综合 1；
+    seed 仅 1 条归档行 → 10 节内容缺失）。"""
+    import re
+
+    plan_id = context["plan_id"]
     assert context["status_code"] == 200
     assert context["response"]["report_id"]
-    assert context["response"]["file_path"]
+    assert context["response"]["plan_id"] == plan_id
+    assert context["response"]["report_type"] == "markdown"
+    assert re.fullmatch(rf"reports/{re.escape(plan_id)}_\d{{14}}\.md", context["response"]["file_path"]), context["response"][
+        "file_path"
+    ]
+    assert context["response"]["section_count"] == 11, context["response"]
+    assert context["response"]["degraded_section_count"] == 10, context["response"]
+    # 报告已确认生成（行 + L0 文件）——武装清理活性下限
+    _expect_plan_side_effects(context, plan_id, reports=1)
 
 
 @given("真实 Checkpoint 快照数据已就绪")
@@ -1066,29 +1155,46 @@ def real_checkpoint_snapshot_ready(context: dict[str, Any]) -> None:
     _real_app(context)
     context["auth"] = _login_headers(context)
     context["plan_id"] = str(uuid_module.uuid4())
+    _register_plan_cleanup(context, context["plan_id"])  # CheckpointRecovered 事件行按 plan_id 载荷清理
 
-    async def _seed() -> None:
-        from dataclasses import replace
-
-        from src.application.ports.checkpoint import CHECKPOINT_SESSION_PREFIX
-        from src.domain.entities.checkpoint_snapshot import CheckpointSnapshot
-        from src.domain.ports.resolver import resolve
-
-        session_id = f"{CHECKPOINT_SESSION_PREFIX}{context['plan_id']}:CP-1"
-        snapshot = CheckpointSnapshot(
-            session_id=session_id,
-            stage_id="market_insight",
-            state_version=1,
-            state_data={"phase": "market_insight", "summary": "验收直构快照"},
-            checkpoint_no="CP-1",
-            persistent_note_ref=str(uuid_module.uuid4()),
-        )
-        snapshot = replace(snapshot, checksum=snapshot.calculate_checksum())
-        await resolve("snapshot_repository").save(snapshot)
-        _register_snapshot_cleanup(context, [session_id])
-
-    context["_loop"].run_until_complete(_seed())
+    context["cp1_snapshot_id"] = context["_loop"].run_until_complete(_seed_checkpoint(context, context["plan_id"], "CP-1"))
     context["checkpoint_no"] = "CP-1"
+
+
+async def _seed_checkpoint(context: dict[str, Any], plan_id: str, checkpoint_no: str) -> str:
+    """直构一枚 checkpoint 快照并登记键清理（checksum 显式封印——484 完整性守卫要求）.
+
+    Returns:
+        快照标识（恢复预览视图 snapshot_id 的期望锚）
+    """
+    from dataclasses import replace
+
+    from src.application.ports.checkpoint import CHECKPOINT_SESSION_PREFIX
+    from src.domain.entities.checkpoint_snapshot import CheckpointSnapshot
+    from src.domain.ports.resolver import resolve
+
+    session_id = f"{CHECKPOINT_SESSION_PREFIX}{plan_id}:{checkpoint_no}"
+    snapshot = CheckpointSnapshot(
+        session_id=session_id,
+        stage_id="market_insight",
+        state_version=1,
+        state_data={"phase": "market_insight", "summary": "验收直构快照"},
+        checkpoint_no=checkpoint_no,
+        persistent_note_ref=str(uuid_module.uuid4()),
+    )
+    snapshot = replace(snapshot, checksum=snapshot.calculate_checksum())
+    await resolve("snapshot_repository").save(snapshot)
+    _register_snapshot_cleanup(context, [session_id])
+    return str(snapshot.snapshot_id)
+
+
+@given("真实 Checkpoint 快照数据已就绪且存在两个后续检查点")
+def real_checkpoint_snapshot_with_two_successors(context: dict[str, Any]) -> None:
+    """恢复场景前置：CP-1 之外再直构 CP-2/CP-3——两个后续检查点使命中建议模式 REPLAY
+    （阈值 2；仅补一个时建议 OVERRIDE、恢复后标记 pending_sync 而非「作废」）。"""
+    real_checkpoint_snapshot_ready(context)
+    for checkpoint_no in ("CP-2", "CP-3"):
+        context["_loop"].run_until_complete(_seed_checkpoint(context, context["plan_id"], checkpoint_no))
 
 
 @when("请求该规划的 Checkpoint 列表端点")
@@ -1105,10 +1211,17 @@ def request_checkpoint_list(context: dict[str, Any]) -> None:
 
 @then("响应包含 Checkpoint 摘要列表")
 def verify_checkpoint_list(context: dict[str, Any]) -> None:
-    """CheckpointSummaryView 列表（直构快照可见）。"""
+    """CheckpointSummaryView 列表：恰 1 条直构 CP-1，摘要键逐键回读（无恢复记录 → in_sync；
+    原仅断 len>=1）。"""
     assert context["status_code"] == 200
-    assert isinstance(context["response"], list)
-    assert len(context["response"]) >= 1, "直构 checkpoint 应可见"
+    assert len(context["response"]) == 1, context["response"]
+    summary = context["response"][0]
+    assert summary["checkpoint_no"] == "CP-1"
+    assert summary["stage_id"] == "market_insight"
+    assert summary["state_version"] == 1
+    assert summary["summary"] == "验收直构快照"
+    assert summary["completed"] is False
+    assert summary["sync_status"] == "in_sync", summary
 
 
 @when("请求该规划的 Checkpoint 详情端点")
@@ -1124,9 +1237,47 @@ def request_checkpoint_detail(context: dict[str, Any]) -> None:
 
 @then("响应包含 Checkpoint 编号与恢复预览视图")
 def verify_checkpoint_detail(context: dict[str, Any]) -> None:
-    """CheckpointRecoveryView（checkpoint_no+预览字段）。"""
+    """CheckpointRecoveryView：编号、快照 id、版本、预览状态数据逐键回读；仅 CP-1 时
+    无后续检查点（空清单）、建议模式 override（阈值 2 之前推荐覆盖）。"""
+    view = context["response"]
     assert context["status_code"] == 200
-    assert context["response"]["checkpoint_no"]
+    assert view["checkpoint_no"] == "CP-1"
+    assert view["snapshot_id"] == context["cp1_snapshot_id"]
+    assert view["state_version"] == 1
+    assert view["state_data"] == {"phase": "market_insight", "summary": "验收直构快照"}
+    assert view["subsequent_checkpoints"] == []
+    assert view["recommended_mode"] == "override"
+    assert view["correction_history"] == []
+
+
+@then("响应包含 Checkpoint 编号与两个后续检查点且推荐模式为重放")
+def verify_checkpoint_detail_two_successors(context: dict[str, Any]) -> None:
+    """恢复前预览：后续清单恰为 [CP-2, CP-3]、建议模式 REPLAY（后续检查点 ≥2 强制重放）。"""
+    view = context["response"]
+    assert context["status_code"] == 200
+    assert view["checkpoint_no"] == "CP-1"
+    assert view["subsequent_checkpoints"] == ["CP-2", "CP-3"], view
+    assert view["recommended_mode"] == "replay", view
+
+
+@then("两个后续检查点被标记为作废")
+def verify_recovery_marks_invalidated(context: dict[str, Any]) -> None:
+    """恢复结果：REPLAY 模式、两个后续检查点全数作废、无修正、快照版本不变。"""
+    outcome = context["response"]
+    assert outcome["recovery_mode"] == "replay", outcome
+    assert outcome["affected_checkpoints"] == ["CP-2", "CP-3"], outcome
+    assert outcome["marked_checkpoints"] == ["CP-2", "CP-3"], outcome
+    assert outcome["corrected"] is False
+    assert outcome["new_state_version"] == 1
+
+
+@then("列表显示后续检查点已作废")
+def verify_list_after_recovery(context: dict[str, Any]) -> None:
+    """恢复后 list 复核：恢复点仍 in_sync、两个后续检查点 invalidated
+    （恢复记录 invalidated 清单命中制——原仅断 200）。"""
+    assert context["status_code"] == 200
+    observed = [(item["checkpoint_no"], item["sync_status"]) for item in context["response"]]
+    assert observed == [("CP-1", "in_sync"), ("CP-2", "invalidated"), ("CP-3", "invalidated")], observed
 
 
 def _load_recovery_record(context: dict[str, Any], session_id: str) -> Any:
@@ -1235,10 +1386,11 @@ def request_archive_query(context: dict[str, Any]) -> None:
 
 @then("响应包含规划标识与链路记录总数")
 def verify_archive_query(context: dict[str, Any]) -> None:
-    """ChainOfThoughtTraceView（plan_id+total）。"""
+    """ChainOfThoughtTraceView：seed 恰 1 条思维链归档行 → 计数单源 1/1（原仅断键存在）。"""
     assert context["status_code"] == 200
     assert context["response"]["plan_id"] == context["plan_id"]
-    assert "total" in context["response"]
+    assert context["response"]["total"] == 1, context["response"]
+    assert context["response"]["archived_count"] == 1, context["response"]
 
 
 # ===================================================================
@@ -1486,6 +1638,7 @@ def _concurrent_generate_requests(context: dict[str, Any], task: str) -> list[di
     auth = _login_headers(context)
     plan_id = str(uuid_module.uuid4())
     context["concurrent_plan_id"] = plan_id
+    _register_plan_cleanup(context, plan_id)
 
     async def _prepare() -> str:
         from src.domain.entities.agent import Agent, AgentRole

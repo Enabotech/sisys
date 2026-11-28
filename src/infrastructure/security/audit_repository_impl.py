@@ -177,16 +177,14 @@ class AuditRepository(AuditRepositoryPort):
 
         # 构建基础查询
         query = select(AuditLogModel)
-        if conditions:
-            if criteria.match_any:
-                query = query.where(or_(*conditions))
-            else:
-                query = query.where(and_(*conditions))
-
-        # 获取总数
         count_query = select(AuditLogModel)
         if conditions:
-            count_query = count_query.where(and_(*conditions))
+            # 计数与分页共用同一布尔组合——match_any 下 total 与 items 同口径
+            rows_filter = or_(*conditions) if criteria.match_any else and_(*conditions)
+            query = query.where(rows_filter)
+            count_query = count_query.where(rows_filter)
+
+        # 获取总数
         count_result = await self._session.execute(count_query)
         total = len(count_result.scalars().all())
 

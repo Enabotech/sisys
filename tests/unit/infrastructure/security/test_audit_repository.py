@@ -155,6 +155,10 @@ class TestAuditRepository:
         result = await repo.search(criteria)
 
         assert isinstance(result, AuditSearchResult)
+        # 计数与分页两条语句须同为 OR 组合（计数恒用 AND 时 total 与 items 在多条件下分叉）
+        where_clauses = [str(call.args[0].compile()) for call in mock_session.execute.call_args_list]
+        assert len(where_clauses) == 2
+        assert all(" OR " in sql and " AND " not in sql for sql in where_clauses), where_clauses
 
     async def test_search_with_match_any_false(
         self,
@@ -174,6 +178,9 @@ class TestAuditRepository:
         result = await repo.search(criteria)
 
         assert isinstance(result, AuditSearchResult)
+        where_clauses = [str(call.args[0].compile()) for call in mock_session.execute.call_args_list]
+        assert len(where_clauses) == 2
+        assert all(" AND " in sql and " OR " not in sql for sql in where_clauses), where_clauses
 
     async def test_search_with_time_range(
         self,

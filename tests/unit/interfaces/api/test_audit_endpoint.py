@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from src.domain.entities.audit_log import AuditLog
 from src.domain.ports.audit_repository import AuditSearchCriteria, AuditSearchResult
 from src.domain.ports.audit_service import AuditRecord
 from src.domain.value_objects.token_payload import TokenPayload
+from src.infrastructure.security.audit_service_impl import AuditServiceImpl
 from src.interfaces.api.audit import create_audit_router
 from src.interfaces.api.exception_handlers import register_exception_handlers
 from src.interfaces.api.middleware.exception_context import ExceptionContextMiddleware
@@ -26,6 +29,45 @@ def _auth_override() -> TokenPayload:
         roles=("admin",),
         exp=datetime(2099, 1, 1, tzinfo=timezone.utc),
     )
+
+
+def _valid_checksum(log: dict[str, Any]) -> str:
+    """按领域实体计算审计日志的有效校验和（与生产 AuditService 的生成同源）.
+
+    直接构造实体以保持存储形态——存储里的 None 原样参与计算，不经 create() 归一为 {}。
+    """
+    return AuditLog(
+        log_id=UUID(log["log_id"]),
+        timestamp=datetime.fromisoformat(log["timestamp"]),
+        actor=log["actor"],
+        action_type=log["action_type"],
+        target_resource=log["target_resource"],
+        old_value=log.get("old_value", {}),
+        new_value=log.get("new_value", {}),
+        correction_level=log.get("correction_level"),
+    ).compute_checksum()
+
+
+def _seed_log(repo: FakeAuditRepository, **fields: Any) -> UUID:
+    """写入一条校验和有效的审计日志（缺省字段对齐直构样本），返回 log_id."""
+    log_id = uuid4()
+    log: dict[str, Any] = {
+        "log_id": str(log_id),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "actor": "user-123",
+        "action_type": "test:action",
+        "target_resource": "/resource",
+        "old_value": None,
+        "new_value": None,
+        "correction_level": 0,
+        "archived": False,
+        "archived_at": None,
+        "correlation_id": None,
+        **fields,
+    }
+    log["checksum"] = _valid_checksum(log)
+    repo._logs[log_id] = log
+    return log_id
 
 
 class FakeAuditRepository:
@@ -43,26 +85,32 @@ class FakeAuditRepository:
     async def get_by_id(self, log_id: UUID) -> dict[str, Any] | None:
         return self._logs.get(log_id)
 
+    @staticmethod
+    def _matches(item: dict[str, Any], criteria: AuditSearchCriteria) -> bool:
+        """按端口文档语义过滤：actor 等值，action_type/target_resource 包含匹配；match_any 为任一命中，否则全部命中."""
+        predicates: list[bool] = []
+        if criteria.start_time or criteria.end_time:
+            try:
+                timestamp = datetime.fromisoformat(str(item.get("timestamp", "")).replace("Z", "+00:00"))
+            except ValueError:
+                timestamp = None
+            if timestamp is not None:
+                if criteria.start_time:
+                    predicates.append(timestamp >= criteria.start_time)
+                if criteria.end_time:
+                    predicates.append(timestamp <= criteria.end_time)
+        if criteria.actor:
+            predicates.append(item.get("actor") == criteria.actor)
+        if criteria.action_type:
+            predicates.append(criteria.action_type in item.get("action_type", ""))
+        if criteria.target_resource:
+            predicates.append(criteria.target_resource in item.get("target_resource", ""))
+        if not predicates:
+            return True
+        return any(predicates) if criteria.match_any else all(predicates)
+
     async def search(self, criteria: AuditSearchCriteria) -> AuditSearchResult:
-        items = list(self._logs.values())
-        # Apply basic filtering
-        filtered = []
-        for item in items:
-            ts_str = item.get("timestamp", "")
-            if ts_str:
-                try:
-                    ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                    if criteria.start_time and ts < criteria.start_time:
-                        continue
-                    if criteria.end_time and ts > criteria.end_time:
-                        continue
-                except ValueError:
-                    pass
-            if criteria.actor and item.get("actor") != criteria.actor:
-                continue
-            if criteria.action_type and criteria.action_type not in item.get("action_type", ""):
-                continue
-            filtered.append(item)
+        filtered = [item for item in self._logs.values() if self._matches(item, criteria)]
         total = len(filtered)
         start = criteria.offset
         end = start + criteria.limit
@@ -99,7 +147,7 @@ class FakeAuditRepository:
 
 
 class FakeAuditService:
-    """Fake audit service for testing."""
+    """Fake audit service for testing（完整性校验委托生产实现——响应映射的单测不复制校验和公式）."""
 
     def __init__(self, repo: FakeAuditRepository) -> None:
         self._repo = repo
@@ -113,50 +161,41 @@ class FakeAuditService:
         new_value: dict[str, Any] | None = None,
         correlation_id: str | None = None,
     ) -> AuditRecord:
-        log_id = uuid4()
-        timestamp = datetime.now(timezone.utc)
-        self._repo._logs[log_id] = {
-            "log_id": str(log_id),
-            "timestamp": timestamp.isoformat(),
-            "actor": actor,
-            "action_type": action_type,
-            "target_resource": target_resource,
-            "old_value": old_value,
-            "new_value": new_value,
-            "correction_level": 0,
-            "checksum": "a" * 64,
-            "correlation_id": correlation_id,
-        }
-        return AuditRecord(
-            log_id=log_id,
-            timestamp=timestamp,
+        audit_log = AuditLog.create(
             actor=actor,
             action_type=action_type,
             target_resource=target_resource,
-            old_value=old_value or {},
-            new_value=new_value or {},
-            correction_level=0,
+            old_value=old_value,
+            new_value=new_value,
+        )
+        self._repo._logs[audit_log.log_id] = {
+            "log_id": str(audit_log.log_id),
+            "timestamp": audit_log.timestamp.isoformat(),
+            "actor": audit_log.actor,
+            "action_type": audit_log.action_type,
+            "target_resource": audit_log.target_resource,
+            "old_value": audit_log.old_value,
+            "new_value": audit_log.new_value,
+            "correction_level": audit_log.correction_level,
+            "checksum": audit_log.compute_checksum(),
+            "correlation_id": correlation_id,
+        }
+        return AuditRecord(
+            log_id=audit_log.log_id,
+            timestamp=audit_log.timestamp,
+            actor=audit_log.actor,
+            action_type=audit_log.action_type,
+            target_resource=audit_log.target_resource,
+            old_value=audit_log.old_value,
+            new_value=audit_log.new_value,
+            correction_level=audit_log.correction_level,
         )
 
     async def verify_integrity(self, log_id: UUID) -> bool:
-        log = self._repo._logs.get(log_id)
-        if not log:
-            return False
-        return True
+        return await AuditServiceImpl(self._repo).verify_integrity(log_id)
 
     async def verify_batch(self, log_ids: list[UUID] | None) -> dict[str, Any]:
-        if log_ids is None:
-            log_ids = list(self._repo._logs.keys())
-        details = []
-        passed = 0
-        for lid in log_ids:
-            log = self._repo._logs.get(lid)
-            if log:
-                details.append({"log_id": str(lid), "status": "passed", "message": "OK"})
-                passed += 1
-            else:
-                details.append({"log_id": str(lid), "status": "failed", "message": "Not found"})
-        return {"total": len(log_ids), "passed": passed, "failed": len(log_ids) - passed, "details": details}
+        return await AuditServiceImpl(self._repo).verify_batch(log_ids)
 
     async def archive(self, older_than_days: int) -> int:
         cutoff = datetime.now(timezone.utc) - timedelta(days=older_than_days)
@@ -184,19 +223,22 @@ def fake_service(fake_repo: FakeAuditRepository) -> FakeAuditService:
     return FakeAuditService(fake_repo)
 
 
-@pytest.fixture
-def app(fake_repo: FakeAuditRepository, fake_service: FakeAuditService) -> FastAPI:
+def _make_app(repo: FakeAuditRepository, service: Any) -> FastAPI:
+    """装配仅含 audit 路由的应用（service 可为 Fake 或其包装探针）."""
     application = FastAPI()
     application.add_middleware(ExceptionContextMiddleware)
     register_exception_handlers(application)
     application.include_router(
         create_audit_router(
-            get_audit_service=lambda: fake_service,
-            get_audit_repository=lambda: fake_repo,
-            get_current_user=_auth_override,
+            get_audit_service=lambda: service, get_audit_repository=lambda: repo, get_current_user=_auth_override
         )
     )
     return application
+
+
+@pytest.fixture
+def app(fake_repo: FakeAuditRepository, fake_service: FakeAuditService) -> FastAPI:
+    return _make_app(fake_repo, fake_service)
 
 
 @pytest.fixture
@@ -400,21 +442,7 @@ class TestVerifyIntegrity:
 
     def test_verify_empty_request(self, client: TestClient, fake_repo: FakeAuditRepository) -> None:
         """Test verify with empty request verifies all."""
-        log_id = uuid4()
-        fake_repo._logs[log_id] = {
-            "log_id": str(log_id),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "actor": "user-123",
-            "action_type": "test:action",
-            "target_resource": "/resource",
-            "old_value": None,
-            "new_value": None,
-            "correction_level": 0,
-            "checksum": "g" * 64,
-            "archived": False,
-            "archived_at": None,
-            "correlation_id": None,
-        }
+        _seed_log(fake_repo)
 
         response = client.post("/api/v1/audit/verify", json={})
 
@@ -425,36 +453,8 @@ class TestVerifyIntegrity:
 
     def test_verify_specific_log_ids(self, client: TestClient, fake_repo: FakeAuditRepository) -> None:
         """Test verify with specific log_ids."""
-        log_id1 = uuid4()
-        log_id2 = uuid4()
-        fake_repo._logs[log_id1] = {
-            "log_id": str(log_id1),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "actor": "user-1",
-            "action_type": "test:action",
-            "target_resource": "/resource/1",
-            "old_value": None,
-            "new_value": None,
-            "correction_level": 0,
-            "checksum": "h" * 64,
-            "archived": False,
-            "archived_at": None,
-            "correlation_id": None,
-        }
-        fake_repo._logs[log_id2] = {
-            "log_id": str(log_id2),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "actor": "user-2",
-            "action_type": "test:action",
-            "target_resource": "/resource/2",
-            "old_value": None,
-            "new_value": None,
-            "correction_level": 0,
-            "checksum": "i" * 64,
-            "archived": False,
-            "archived_at": None,
-            "correlation_id": None,
-        }
+        log_id1 = _seed_log(fake_repo, actor="user-1", target_resource="/resource/1")
+        log_id2 = _seed_log(fake_repo, actor="user-2", target_resource="/resource/2")
 
         response = client.post("/api/v1/audit/verify", json={"log_ids": [str(log_id1), str(log_id2)]})
 
@@ -469,6 +469,79 @@ class TestVerifyIntegrity:
 
         assert response.status_code == 400
         assert "Invalid log_id format" in response.json()["error"]["message"]
+
+    def test_verify_detects_tampered_checksum(self, client: TestClient, fake_repo: FakeAuditRepository) -> None:
+        """校验和不匹配的日志计入 failed（原 Fake 对存在的日志恒判通过——篡改不可见）."""
+        intact_id = _seed_log(fake_repo)
+        tampered_id = _seed_log(fake_repo, target_resource="/resource/tampered")
+        fake_repo._logs[tampered_id]["target_resource"] = "/resource/forged"
+
+        response = client.post("/api/v1/audit/verify", json={})
+
+        assert response.status_code == 200
+        data = response.json()
+        assert (data["total"], data["passed"], data["failed"]) == (2, 1, 1), data
+        statuses = {detail["log_id"]: detail["status"] for detail in data["details"]}
+        assert statuses == {str(intact_id): "passed", str(tampered_id): "failed"}, statuses
+
+    def test_verify_log_ids_over_limit_rejected_before_service(
+        self, fake_repo: FakeAuditRepository, fake_service: FakeAuditService
+    ) -> None:
+        """log_ids 201 个（超上限 200）→ 400+EXCEPTION_201 且服务未被调用（逐条校验＝N 次数据库读，无界即资源放大面）."""
+        probe = AsyncMock(wraps=fake_service)
+        client = TestClient(_make_app(fake_repo, probe))
+
+        response = client.post("/api/v1/audit/verify", json={"log_ids": [str(uuid4()) for _ in range(201)]})
+
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "EXCEPTION_201"
+        probe.verify_batch.assert_not_awaited()
+
+    def test_verify_log_ids_at_limit_accepted(self, client: TestClient) -> None:
+        """log_ids 恰 200 个（上限）被接受——边界值不被误拒."""
+        response = client.post("/api/v1/audit/verify", json={"log_ids": [str(uuid4()) for _ in range(200)]})
+
+        assert response.status_code == 200
+        assert response.json()["total"] == 200
+
+
+class TestSearchCriteriaForwarding:
+    """检索条件透传：target_resource 与 match_any 须进入仓储条件（原 Fake 忽略二者——端点漏传不可见）."""
+
+    def test_search_with_target_resource_filter(self, client: TestClient, fake_repo: FakeAuditRepository) -> None:
+        """target_resource 为包含匹配：仅命中的日志计入 items 与 total."""
+        _seed_log(fake_repo, target_resource="/api/v1/plans/plan-a/export")
+        _seed_log(fake_repo, target_resource="/api/v1/documents/doc-b/parse")
+
+        response = client.get("/api/v1/audit/logs", params={"target_resource": "plan-a"})
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total"] == 1
+        assert [item["target_resource"] for item in data["items"]] == ["/api/v1/plans/plan-a/export"]
+
+    @pytest.mark.parametrize(
+        ("match_any", "expected_actors"),
+        [(True, ["user-a", "user-b"]), (False, [])],
+        ids=["any", "all"],
+    )
+    def test_search_match_any_selects_or_versus_all(
+        self, client: TestClient, fake_repo: FakeAuditRepository, match_any: bool, expected_actors: list[str]
+    ) -> None:
+        """match_any=true：任一条件命中（actor 命中一行、action_type 命中另一行 → 两行）；
+        缺省：全部条件命中（零行）——items 与 total 同口径."""
+        _seed_log(fake_repo, actor="user-a", action_type="authentication:login")
+        _seed_log(fake_repo, actor="user-b", action_type="document:upload")
+
+        response = client.get(
+            "/api/v1/audit/logs",
+            params={"actor": "user-a", "action_type": "upload", "match_any": str(match_any).lower()},
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+        assert sorted(item["actor"] for item in data["items"]) == expected_actors
+        assert data["total"] == len(expected_actors)
 
 
 class TestGetArchiveStatus:

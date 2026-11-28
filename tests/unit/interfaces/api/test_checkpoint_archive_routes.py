@@ -281,6 +281,18 @@ class TestCheckpointRecoverEndpoint:
         assert resp.json()["error"]["code"] == "EXCEPTION_201"
         use_case.execute.assert_not_awaited()
 
+    def test_recover_plan_id_is_canonicalized_before_reaching_use_case(self) -> None:
+        """请求体 plan_id 为无连字符大写 UUID → 接口层规范化为 canonical 字符串下传（与 list/show 口径归一）."""
+        use_case = AsyncMock()
+        use_case.execute.return_value = _make_outcome()
+        client = TestClient(_make_checkpoint_app(execute_use_case=use_case))
+        resp = client.post(
+            "/api/v1/checkpoints/recover",
+            json={"plan_id": _PLAN_ID.hex.upper(), "checkpoint_no": "CP-1"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert use_case.execute.call_args.kwargs["plan_id"] == str(_PLAN_ID)
+
 
 class TestArchiveQueryEndpoint:
     """GET /api/v1/archive/query?plan_id={uuid} 端点契约。"""

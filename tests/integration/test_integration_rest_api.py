@@ -27,6 +27,8 @@ import asyncio
 import socket
 import tempfile
 import uuid as uuid_module
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from src.domain.entities.audit_log import AuditLog
 from src.entrypoints.api_app import create_app
 
 # 组串行纪律（并入 blm-planning-perf 组——验收文件同款注记）：Fake LLM 化后全场景真跑，loadgroup 分散
@@ -72,6 +75,8 @@ def _clear_resolver_caches() -> None:
 @pytest.fixture
 def rest_env():
     """REST 集成环境（产物登记 + teardown 定向清理）."""
+    from tests.utils.side_effect_cleanup import install_tool_execution_recorder
+
     _clear_resolver_caches()
     state: dict[str, Any] = {
         "document_ids": [],
@@ -79,10 +84,31 @@ def rest_env():
         "snapshot_keys": [],
         "temp_files": [],
         "audit_log_ids": [],
+        "plan_ids": [],
+        "agent_ids": [],
+        "tool_execution_ids": [],
     }
+    # 工具执行记录器紧随缓存清空安装（先于用例内任何端口解析——引擎构造期捕获仓储实例）
+    install_tool_execution_recorder(state["tool_execution_ids"])
     yield state
-    _teardown(state)
-    _clear_resolver_caches()
+    failures: list[str] = []
+    try:
+        _teardown(state)
+    except Exception as error:
+        failures.append(f"定向清理: {error!r}")
+    finally:
+        _clear_resolver_caches()
+    try:
+        # 缓存清空之后才做登记面副产物清理：清理经已注册端口（向量/图/对象）执行，端口实例
+        # 须在本清理循环上新建——沿用场景循环上的缓存实例会跨事件循环
+        _teardown_side_effects(state)
+    except Exception as error:
+        failures.append(f"副产物清理: {error!r}")
+    finally:
+        # 副产物清理在一次性循环上解析过端口实例——不驱逐即残留绑定已关闭循环的实例
+        _clear_resolver_caches()
+    if failures:
+        raise AssertionError(f"teardown 清理失效（测试自包含被破坏）: {failures}")
 
 
 # 定向清理面：(表, 列, SQL 参数数组形态)——表名与列名为本文件常量（非外部输入）
@@ -98,6 +124,35 @@ _PG_CLEANUP_TARGETS: tuple[tuple[str, str, str], ...] = (
 _AUDIT_PROBE_TIMESTAMP = "2000-01-01T00:00:00+00:00"
 
 
+def _audit_probe(actor: str, action_type: str) -> AuditLog:
+    """窗口外时间戳的审计探针（校验和按改写后的时间戳重算）."""
+    return replace(
+        AuditLog.create(actor=actor, action_type=action_type, target_resource="/api/v1/audit/logs"),
+        timestamp=datetime.fromisoformat(_AUDIT_PROBE_TIMESTAMP),
+    )
+
+
+async def _save_audit_probe(state: dict[str, Any], probe: AuditLog) -> None:
+    """经真实 audit_repo 落库探针行并登记清理."""
+    from src.domain.ports.resolver import resolve
+
+    await resolve("audit_repo").save(
+        {
+            "log_id": str(probe.log_id),
+            "timestamp": probe.timestamp.isoformat(),
+            "actor": probe.actor,
+            "action_type": probe.action_type,
+            "target_resource": probe.target_resource,
+            "old_value": probe.old_value,
+            "new_value": probe.new_value,
+            "correction_level": probe.correction_level,
+            "checksum": probe.compute_checksum(),
+            "correlation_id": None,
+        }
+    )
+    state["audit_log_ids"].append(probe.log_id)
+
+
 def _teardown(state: dict[str, Any]) -> None:
     """定向清理（自建资源逐行/逐键删除——断言失败也执行）.
 
@@ -108,9 +163,16 @@ def _teardown(state: dict[str, Any]) -> None:
 
     async def _cleanup() -> None:
         from tests.environments import get_test_env
+        from tests.utils.side_effect_cleanup import cleanup_document_side_effects
 
         env = get_test_env()
         failures: list[str] = []
+        # 原始文件对象 + outbox 行（对象键取自 documents 行内 metadata——须在删行之前）
+        for document_id in state["document_ids"]:
+            try:
+                await cleanup_document_side_effects(document_id)
+            except Exception as error:
+                failures.append(f"document 副产物清理异常 ({document_id}): {error!r}")
         registered = {
             "audit_log": state["audit_log_ids"],
             "documents": state["document_ids"],
@@ -169,6 +231,43 @@ def _teardown(state: dict[str, Any]) -> None:
         loop.run_until_complete(_cleanup())
     finally:
         loop.close()
+
+
+def _teardown_side_effects(state: dict[str, Any]) -> None:
+    """登记面副产物清理：plan（归档各存储面/outbox/快照键/报告）、agent 事件行与工具执行行.
+
+    全部登记项在同一个新建事件循环上执行——向量/图/对象端口实例只在该循环上创建并使用
+    （逐项各开循环会让后项复用绑定已关闭循环的实例）；每项独立容错后汇总报错。
+    """
+    from tests.utils.side_effect_cleanup import (
+        cleanup_agent_outbox_events,
+        cleanup_plan_side_effects,
+        cleanup_tool_executions,
+        run_coroutine,
+    )
+
+    failures: list[str] = []
+
+    async def _one_loop() -> None:
+        for plan_id in state["plan_ids"]:
+            try:
+                await cleanup_plan_side_effects(plan_id)
+            except Exception as error:
+                failures.append(f"plan {plan_id}: {error!r}")
+        for agent_id in state["agent_ids"]:
+            try:
+                await cleanup_agent_outbox_events(agent_id)
+            except Exception as error:
+                failures.append(f"agent {agent_id}: {error!r}")
+        if state["tool_execution_ids"]:
+            try:
+                await cleanup_tool_executions(state["tool_execution_ids"])
+            except Exception as error:
+                failures.append(f"tool_executions: {error!r}")
+
+    run_coroutine(_one_loop())
+    if failures:
+        raise AssertionError(f"登记面副产物清理失效（测试自包含被破坏）: {failures}")
 
 
 async def _create_test_user(state: dict[str, Any], username: str, password: str) -> None:
@@ -310,35 +409,8 @@ class TestAuditReadRealChain:
         _require_services()
 
         async def _scenario() -> None:
-            from dataclasses import replace
-            from datetime import datetime
-
-            from src.domain.entities.audit_log import AuditLog
-            from src.domain.ports.resolver import resolve
-
-            probe = replace(
-                AuditLog.create(
-                    actor="rest-integration-audit",
-                    action_type="integration:audit_probe",
-                    target_resource="/api/v1/audit/logs",
-                ),
-                timestamp=datetime.fromisoformat(_AUDIT_PROBE_TIMESTAMP),
-            )
-            await resolve("audit_repo").save(
-                {
-                    "log_id": str(probe.log_id),
-                    "timestamp": probe.timestamp.isoformat(),
-                    "actor": probe.actor,
-                    "action_type": probe.action_type,
-                    "target_resource": probe.target_resource,
-                    "old_value": probe.old_value,
-                    "new_value": probe.new_value,
-                    "correction_level": probe.correction_level,
-                    "checksum": probe.compute_checksum(),
-                    "correlation_id": None,
-                }
-            )
-            rest_env["audit_log_ids"].append(probe.log_id)
+            probe = _audit_probe("rest-integration-audit", "integration:audit_probe")
+            await _save_audit_probe(rest_env, probe)
             auth = await _login_headers(rest_env)
             missing_id = uuid_module.uuid4()
             probe_window = {
@@ -375,6 +447,39 @@ class TestAuditReadRealChain:
                     resp_bounds = await client.get("/api/v1/audit/logs", params=params, headers=auth)
                     assert resp_bounds.status_code == 400, params
                     assert resp_bounds.json()["error"]["code"] == "EXCEPTION_201", params
+
+        asyncio.new_event_loop().run_until_complete(_scenario())
+
+    def test_audit_search_match_any_total_matches_items(self, rest_env: dict[str, Any]) -> None:
+        """match_any=true 多条件检索：total 与 items 同为「任一条件命中」口径.
+
+        三行探针共用唯一标记 action_type，其中两行共享 actor——actor OR action_type 命中 3 行。
+        修复前计数查询恒按 AND（报 2）而分页查询按 OR（返回 3 行）：按 total 翻页的客户端会
+        提前停止，漏掉其余命中行。
+        """
+        _require_services()
+
+        async def _scenario() -> None:
+            marker = f"match_any_{uuid_module.uuid4().hex[:10]}"
+            shared_actor = f"rest_intg_{uuid_module.uuid4().hex[:8]}"
+            for probe_actor, action_type in (
+                (shared_actor, f"integration:{marker}:login"),
+                (shared_actor, f"integration:{marker}:upload"),
+                (f"{shared_actor}-other", f"integration:{marker}:login"),
+            ):
+                await _save_audit_probe(rest_env, _audit_probe(probe_actor, action_type))
+            auth = await _login_headers(rest_env)
+            async with _client_for(create_app()) as client:
+                resp = await client.get(
+                    "/api/v1/audit/logs",
+                    params={"actor": shared_actor, "action_type": marker, "match_any": "true"},
+                    headers=auth,
+                )
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            assert len(body["items"]) == 3, body
+            assert body["total"] == 3, f"match_any 下 total 须与 items 同口径（任一条件命中）: {body['total']}"
+            assert {item["actor"] for item in body["items"]} == {shared_actor, f"{shared_actor}-other"}
 
         asyncio.new_event_loop().run_until_complete(_scenario())
 
@@ -524,6 +629,7 @@ class TestCheckpointAndPlanRealChain:
 
         async def _scenario() -> None:
             plan_id = str(uuid_module.uuid4())
+            rest_env["plan_ids"].append(plan_id)  # CheckpointRecovered 事件行按 plan_id 载荷清理
             auth = await _login_headers(rest_env)
             await self._seed_checkpoint_snapshot(rest_env, plan_id)
             app = create_app()
@@ -621,6 +727,7 @@ class TestConcurrentDoubleRunRealChain:
 
         async def _scenario() -> list[dict[str, Any]]:
             plan_id = str(uuid_module.uuid4())
+            rest_env["plan_ids"].append(plan_id)
             auth = await _login_headers(rest_env)
 
             # 真实 agent 直构（随机 UUID 会 443→404——AgentNotFoundError 首要路径）
@@ -631,9 +738,14 @@ class TestConcurrentDoubleRunRealChain:
 
             agent = Agent(agent_id=uuid_module.uuid4(), role=AgentRole.CEO, name="concurrent-agent")
             await resolve("agent_repository").save(agent, ttl=3600)
-            await resolve("isolation_management_service").initialize_agent_isolation(
-                agent.agent_id, IsolationLevel.L4_HARD, ttl_seconds=3600
-            )
+            rest_env["agent_ids"].append(str(agent.agent_id))  # 只带 agent_id 载荷的事件行按 agent_id 清理
+            try:
+                await resolve("isolation_management_service").initialize_agent_isolation(
+                    agent.agent_id, IsolationLevel.L4_HARD, ttl_seconds=3600
+                )
+            except Exception:
+                await resolve("agent_repository").delete(agent.agent_id)  # 隔离初始化失败不留孤儿 agent 键
+                raise
 
             app = create_app()
             payload = {"agent_id": str(agent.agent_id), "task": "并发双跑集成", "plan_id": plan_id}
