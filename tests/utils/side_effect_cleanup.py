@@ -145,10 +145,16 @@ def _unlink_report_files(file_paths: list[str]) -> None:
     """删除 L0 报告文件（物理路径 = 记忆 L0 基准目录 + 逻辑路径）.
 
     逐个尝试、缺失的文件汇总报错——报告行在场时文件必须在场（行在文件不在即清理失效）。
+    逻辑路径取自库内报告行：解析后须落在基准目录之内，越界路径拒绝删除（文件删除是破坏性操作）。
     """
     from src.infrastructure.config.memory import MemoryConfig
 
-    base_path = MemoryConfig.from_env().get_base_path()
+    base_path = os.path.realpath(MemoryConfig.from_env().get_base_path())
+    outside = [
+        path for path in file_paths if not os.path.realpath(os.path.join(base_path, path)).startswith(base_path + os.sep)
+    ]
+    if outside:
+        raise AssertionError(f"L0 报告逻辑路径越出基准目录（拒绝删除）: {outside[:3]}")
     missing = [path for path in file_paths if not os.path.isfile(os.path.join(base_path, path))]
     for path in file_paths:
         if path not in missing:
@@ -263,15 +269,12 @@ async def cleanup_plan_side_effects(plan_id: str, expect_min: dict[str, int] | N
 
     points = await _face("归档向量点", _delete_archive_points(point_ids)) if point_ids else 0
     entities = await _face("归档图实体", _delete_archive_entities(graph_ids)) if graph_ids else 0
-    objects = (
-        len(blob_refs)
-        if blob_refs
-        and _face_sync(
-            "归档对象",
-            partial(_remove_objects, _bucket_name(StrategicArchiveService.L4_BUCKET_TYPE), blob_refs, bypass_governance=True),
-        )
-        else 0
-    )
+
+    def _remove_archive_objects() -> None:
+        # 桶名解析须在容错块内求值——写进 partial 的参数位会在块外抛错并中断该 plan 其余各面
+        _remove_objects(_bucket_name(StrategicArchiveService.L4_BUCKET_TYPE), blob_refs, bypass_governance=True)
+
+    objects = len(blob_refs) if blob_refs and _face_sync("归档对象", _remove_archive_objects) else 0
     archives_deletable = (points, entities, objects) == (len(point_ids), len(graph_ids), len(blob_refs))
     files_deletable = not report_paths or _face_sync("L0 报告文件", partial(_unlink_report_files, report_paths))
     snapshots = await _face("BLM 快照键", _delete_snapshot_keys(plan_id)) or 0

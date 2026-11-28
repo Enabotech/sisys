@@ -895,14 +895,35 @@ def request_plan_trace(context: dict[str, Any]) -> None:
 
 @then("响应包含规划标识与溯源树视图")
 def verify_trace_tree(context: dict[str, Any]) -> None:
-    """溯源树视图：seed 恰 1 条归档行 → 计数单源 1/1、非降级、根节点在场
-    （原仅断键存在——树为空或计数错亦绿）。"""
+    """溯源树视图：seed 恰 1 条归档行 → 计数单源 1/1、构建非降级；三层节点逐键回读
+    （结论层 plan 锚与阶段数／分析层 seed 阶段材料／证据层合成引用的 point_missing 与阶段上卷）
+    ——原仅断键存在与根节点非空，树内容错位亦绿。"""
     assert context["status_code"] == 200
     assert context["response"]["plan_id"] == context["plan_id"]
     assert context["response"]["total_archives"] == 1, context["response"]
     assert context["response"]["adopted_archives"] == 1, context["response"]
     assert context["response"]["build_degraded"] is False
-    assert context["response"]["root"] is not None, "seed 归档行在场时溯源树不应为空"
+    root = context["response"]["root"]
+    assert root is not None, "seed 归档行在场时溯源树不应为空"
+    # 结论层：plan 锚、固定标题、分析层节点数（seed 恰 1 个阶段）；synthesis 行未直构 → summary 为空
+    assert root["plan_id"] == context["plan_id"], root
+    assert root["title"] == "BLM 战略规划溯源", root
+    assert root["summary"] == "", root
+    assert root["stage_count"] == 1, root
+    # 分析层：seed 直构的阶段材料逐键回读
+    stage = root["children"][0]
+    assert stage["stage"] == "market_insight_trend", stage
+    assert stage["display_name"] == "看趋势", stage
+    assert stage["summary"] == "市场洞察产物:trend（验收直构）", stage
+    assert stage["degraded"] is False, stage
+    assert stage["tools_used"] == ["PESTEL 分析"], stage
+    assert stage["evidence_count"] == 1, stage
+    assert stage["reflection_excerpt"] == "步骤产出: 市场洞察产物:trend（验收直构）；要点 2 项；流程正常", stage
+    # 证据层：合成证据引用无向量点 → point_missing，并使该阶段上卷进顶层 degraded_stages
+    # （与 build_degraded=False 分立——「拿不到数据」与「数据自身不完整」是两个信号）
+    assert [chunk["chunk_id"] for chunk in stage["children"]] == [f"chunk-{context['plan_id'][:8]}-001"], stage
+    assert stage["children"][0]["status"] == "point_missing", stage
+    assert context["response"]["degraded_stages"] == ["market_insight_trend"], context["response"]
 
 
 @when("请求已知工具的 Schema 查询端点")
@@ -1386,11 +1407,26 @@ def request_archive_query(context: dict[str, Any]) -> None:
 
 @then("响应包含规划标识与链路记录总数")
 def verify_archive_query(context: dict[str, Any]) -> None:
-    """ChainOfThoughtTraceView：seed 恰 1 条思维链归档行 → 计数单源 1/1（原仅断键存在）。"""
+    """ChainOfThoughtTraceView：seed 恰 1 条思维链归档行 → 计数 1/1，记录内容逐键回读
+    （阶段、链路输入/反思/工具、终答 JSON 的摘要与要点数；未带 include_blob 不回传对象内容）。"""
+    import json
+
     assert context["status_code"] == 200
     assert context["response"]["plan_id"] == context["plan_id"]
     assert context["response"]["total"] == 1, context["response"]
     assert context["response"]["archived_count"] == 1, context["response"]
+    record = context["response"]["records"][0]
+    assert record["stage"] == "market_insight_trend", record
+    assert record["degraded"] is False, record
+    assert record["archive_id"], record
+    assert record["blob_content"] is None, record  # 未带 include_blob——不回传归档对象内容
+    chain = record["chain"]
+    assert chain["tools_used"] == ["PESTEL 分析"], chain
+    assert chain["reflection"] == "步骤产出: 市场洞察产物:trend（验收直构）；要点 2 项；流程正常", chain
+    assert "检索证据 1 条" in chain["input_summary"], chain
+    final_answer = json.loads(chain["final_answer"])
+    assert final_answer["summary"] == "市场洞察产物:trend（验收直构）", final_answer
+    assert len(final_answer["findings"]) == 2, final_answer
 
 
 # ===================================================================
