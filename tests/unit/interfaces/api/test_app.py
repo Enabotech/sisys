@@ -6,8 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Any
-
+import pytest
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
@@ -157,6 +156,71 @@ _AUTH_EXEMPT_PATHS: frozenset[str] = frozenset(
 )
 _MATRIX_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 
+# 运行时认证矩阵的期望清单（手写常量——成例同 test_arch_rest_api.py 的端点矩阵：参数化的期望源 +
+# 与路由表对账守护；路由增删须同步本清单，对账用例会逐项报出差异）
+_PROTECTED_OPERATIONS: tuple[tuple[str, str], ...] = (
+    ("DELETE", "/api/v1/crawler/tasks/{task_id}"),
+    ("DELETE", "/api/v1/documents/dictionary/entries/{term}"),
+    ("DELETE", "/api/v1/roles/{role_id}"),
+    ("DELETE", "/api/v1/roles/{role_id}/permissions/{permission}"),
+    ("GET", "/api/v1/archive/entries"),
+    ("GET", "/api/v1/archive/entries/{archive_id}"),
+    ("GET", "/api/v1/archive/plans/{plan_id}"),
+    ("GET", "/api/v1/archive/query"),
+    ("GET", "/api/v1/audit/archive/status"),
+    ("GET", "/api/v1/audit/logs"),
+    ("GET", "/api/v1/audit/logs/{log_id}"),
+    ("GET", "/api/v1/auth/me"),
+    ("GET", "/api/v1/checkpoints"),
+    ("GET", "/api/v1/checkpoints/{plan_id}/{checkpoint_no}"),
+    ("GET", "/api/v1/crawler/formats"),
+    ("GET", "/api/v1/crawler/tasks/{task_id}"),
+    ("GET", "/api/v1/documents/dictionary/entries"),
+    ("GET", "/api/v1/documents/dictionary/snapshots"),
+    ("GET", "/api/v1/documents/{document_id}"),
+    ("GET", "/api/v1/documents/{document_id}/versions"),
+    ("GET", "/api/v1/plans/{plan_id}"),
+    ("GET", "/api/v1/plans/{plan_id}/trace"),
+    ("GET", "/api/v1/roles"),
+    ("GET", "/api/v1/roles/{role_id}"),
+    ("GET", "/api/v1/search/trace/{document_id}"),
+    ("GET", "/api/v1/tools/{slug}/schema"),
+    ("GET", "/api/v1/tools/{tool_id}/versions"),
+    ("GET", "/api/v1/tools/{tool_id}/versions/traffic"),
+    ("PATCH", "/api/v1/archive/entries/{archive_id}"),
+    ("POST", "/api/v1/agents/{agent_id}/run"),
+    ("POST", "/api/v1/archive/archive"),
+    ("POST", "/api/v1/archive/staleness-checks"),
+    ("POST", "/api/v1/audit/archive"),
+    ("POST", "/api/v1/audit/verify"),
+    ("POST", "/api/v1/checkpoints/recover"),
+    ("POST", "/api/v1/crawler/tasks"),
+    ("POST", "/api/v1/documents"),
+    ("POST", "/api/v1/documents/batch"),
+    ("POST", "/api/v1/documents/chunked/init"),
+    ("POST", "/api/v1/documents/chunked/{upload_id}/complete"),
+    ("POST", "/api/v1/documents/dictionary/entries"),
+    ("POST", "/api/v1/documents/dictionary/refresh"),
+    ("POST", "/api/v1/documents/dictionary/rollback/{version}"),
+    ("POST", "/api/v1/documents/dictionary/snapshots"),
+    ("POST", "/api/v1/documents/{document_id}/parse"),
+    ("POST", "/api/v1/plans/generate"),
+    ("POST", "/api/v1/plans/{plan_id}/export"),
+    ("POST", "/api/v1/roles"),
+    ("POST", "/api/v1/roles/{role_id}/permissions"),
+    ("POST", "/api/v1/search/evaluate"),
+    ("POST", "/api/v1/search/summary"),
+    ("POST", "/api/v1/search/trace"),
+    ("POST", "/api/v1/tools/{slug}/execute"),
+    ("POST", "/api/v1/tools/{tool_id}/abort-canary"),
+    ("POST", "/api/v1/tools/{tool_id}/rollback"),
+    ("POST", "/api/v1/tools/{tool_id}/versions"),
+    ("POST", "/api/v1/tools/{tool_id}/versions/{version}/publish"),
+    ("PUT", "/api/v1/documents/chunked/{upload_id}/parts/{part_number}"),
+    ("PUT", "/api/v1/documents/dictionary/entries/{term}"),
+    ("PUT", "/api/v1/roles/{role_id}"),
+)
+
 
 def _protected_operations(app: FastAPI) -> list[tuple[str, APIRoute]]:
     """从应用路由表派生受保护操作 (method, route)——认证矩阵的唯一期望源（新增端点自动入矩阵）。"""
@@ -169,15 +233,29 @@ def _protected_operations(app: FastAPI) -> list[tuple[str, APIRoute]]:
     ]
 
 
+def _refuse_connect(self: object, *args: object, **kwargs: object) -> None:
+    """认证矩阵不得触达真实服务（socket 连接全程阻断）."""
+    raise AssertionError(f"认证矩阵不得触达真实服务: {args[:1]}")
+
+
 class TestRuntimeAuthMatrix:
-    """运行时认证矩阵：路由表派生的全部受保护操作无 token → 401.
+    """运行时认证矩阵：路由表的全部受保护操作无 token → 401.
 
     AST 结构断言（test_arch_rest_api.py）之外的运行时证据——认证依赖被改写为恒真闭包时
-    结构断言仍绿，本矩阵必红。
+    结构断言仍绿，本矩阵必红。期望清单为手写常量并参数化——每条路由是独立用例（计入
+    总数、可单独重跑、进 CI 的 JUnit 报告），由对账用例保证与路由表同步。
     """
 
-    def test_protected_operations_reject_missing_token(self, subtests: Any) -> None:
-        """逐路由无 token → 401 + EXCEPTION_205 + WWW-Authenticate.
+    @pytest.fixture(scope="class")
+    def routes_by_operation(self) -> dict[tuple[str, str], APIRoute]:
+        """路由表派生的 (method, path) → 路由对象（矩阵用例各取各的路由）."""
+        return {(method, route.path): route for method, route in _protected_operations(create_app())}
+
+    @pytest.mark.parametrize(("method", "path"), _PROTECTED_OPERATIONS)
+    def test_protected_operation_rejects_missing_token(
+        self, routes_by_operation: dict[tuple[str, str], APIRoute], method: str, path: str
+    ) -> None:
+        """单条路由无 token → 401 + EXCEPTION_205 + WWW-Authenticate.
 
         每条路由单独装入隔离应用后请求——同一应用内按 URL 请求时，新加的无认证端点会被
         先注册的参数路由遮蔽（如 /plans/{plan_id} 接走 /plans/<新路径>）而逃过矩阵。
@@ -192,23 +270,29 @@ class TestRuntimeAuthMatrix:
 
         from src.interfaces.api.exception_handlers import register_exception_handlers
 
-        operations = _protected_operations(create_app())
-        assert len(operations) >= 50, f"认证矩阵操作数异常: {len(operations)}（路由表派生失效）"
-
-        def _refuse_connect(self: object, *args: object, **kwargs: object) -> None:
-            raise AssertionError(f"认证矩阵不得触达真实服务: {args[:1]}")
-
+        isolated = FastAPI()
+        register_exception_handlers(isolated)
+        isolated.router.routes.append(routes_by_operation[(method, path)])
+        url = re.sub(r"\{[^}]+\}", "00000000-0000-0000-0000-000000000000", path)
         with patch.object(socket.socket, "connect", _refuse_connect):
-            for method, route in operations:
-                with subtests.test(method=method, path=route.path):
-                    isolated = FastAPI()
-                    register_exception_handlers(isolated)
-                    isolated.router.routes.append(route)
-                    url = re.sub(r"\{[^}]+\}", "00000000-0000-0000-0000-000000000000", route.path)
-                    resp = TestClient(isolated).request(method, url)
-                    assert resp.status_code == 401, resp.text
-                    assert resp.json()["error"]["code"] == "EXCEPTION_205"
-                    assert "www-authenticate" in resp.headers
+            resp = TestClient(isolated).request(method, url)
+        assert resp.status_code == 401, resp.text
+        assert resp.json()["error"]["code"] == "EXCEPTION_205"
+        assert "www-authenticate" in resp.headers
+
+    def test_protected_operations_equal_route_table(self) -> None:
+        """矩阵常量与路由表双向对账 + 下限守护.
+
+        路由表新增受保护端点而矩阵未登记 → 该端点逃过运行时认证证据；端点下线而矩阵未删 →
+        对应用例取不到路由。下限 50 防「常量被清空且派生同时失效」的两侧恒绿。
+        """
+        derived = {(method, route.path) for method, route in _protected_operations(create_app())}
+        registered = set(_PROTECTED_OPERATIONS)
+        assert derived == registered, (
+            f"认证矩阵常量与路由表漂移——路由表有而矩阵缺: {sorted(derived - registered)}；"
+            f"矩阵有而路由表无: {sorted(registered - derived)}"
+        )
+        assert len(_PROTECTED_OPERATIONS) >= 50, f"认证矩阵操作数异常: {len(_PROTECTED_OPERATIONS)}"
 
     def test_exempt_paths_are_the_only_non_401_entries(self) -> None:
         """豁免面恰为矩阵补集：/api/v1 下非豁免操作全部入矩阵、豁免操作全部不入。"""
