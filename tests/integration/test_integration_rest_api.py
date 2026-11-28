@@ -397,6 +397,51 @@ class TestLoginTokenRealChain:
 
         asyncio.new_event_loop().run_until_complete(_scenario())
 
+    def test_logout_revokes_access_and_refresh_tokens(self, rest_env: dict[str, Any]) -> None:
+        """登出吊销令牌（真实认证链 + 真实 Redis 黑名单）.
+
+        登出后 access token 立即失效（401）；登出时一并提交的 refresh token 不能再换发新令牌——
+        修复前组合根未向 auth_service 注入黑名单且 refresh_token() 不查黑名单：logout 返回 204
+        而两类令牌至到期前仍有效。
+        """
+        _require_services()
+
+        async def _scenario() -> None:
+            import hashlib
+
+            from src.domain.ports.resolver import resolve
+            from src.infrastructure.security.token_blacklist import BLACKLIST_KEY_PREFIX
+
+            username = f"rest_intg_{uuid_module.uuid4().hex[:8]}"
+            password = "Integration#2026"  # pragma: allowlist secret
+            await _create_test_user(rest_env, username, password)
+            async with _client_for(create_app()) as client:
+                resp_login = await client.post("/api/v1/auth/login", json={"username": username, "password": password})
+                assert resp_login.status_code == 200, resp_login.text
+                access_token, refresh_token = resp_login.json()["access_token"], resp_login.json()["refresh_token"]
+                headers = {"Authorization": f"Bearer {access_token}"}
+
+                resp_before = await client.get("/api/v1/auth/me", headers=headers)
+                assert resp_before.status_code == 200, resp_before.text
+
+                resp_logout = await client.post("/api/v1/auth/logout", params={"refresh_token": refresh_token}, headers=headers)
+                assert resp_logout.status_code == 204, resp_logout.text
+
+                resp_after = await client.get("/api/v1/auth/me", headers=headers)
+                assert resp_after.status_code == 401, f"登出后 access token 仍可用: {resp_after.status_code}"
+                assert resp_after.json()["error"]["code"] == "EXCEPTION_205"
+
+                resp_refresh = await client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_token})
+                assert resp_refresh.status_code == 401, f"登出时吊销的 refresh token 仍可换发令牌: {resp_refresh.text}"
+
+            # 黑名单键自清理（测试自产键——按令牌哈希精确删除）
+            keys = [
+                f"{BLACKLIST_KEY_PREFIX}{hashlib.sha256(token.encode()).hexdigest()}" for token in (access_token, refresh_token)
+            ]
+            assert await resolve("redis_client").delete(*keys) == 2, "黑名单键清理失效"
+
+        asyncio.new_event_loop().run_until_complete(_scenario())
+
 
 class TestAuditReadRealChain:
     """audit 读端点真实链（应用工厂经组合根解析 audit_repo）+ 分页参数加界."""

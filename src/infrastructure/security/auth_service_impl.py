@@ -255,8 +255,11 @@ class AuthServiceImpl(AuthServicePort):
             新的 access token 字符串
 
         Raises:
-            AuthenticationError: refresh token 无效或过期
+            AuthenticationError: refresh token 已撤销（登出吊销）、无效或过期
         """
+        # 已登出吊销的 refresh token 不得换发新令牌（与 verify_token 同序：先查黑名单再验签）
+        if self._token_blacklist and await self._token_blacklist.is_blacklisted(refresh_token):
+            raise AuthenticationError("Token has been revoked")
         user_id = self._jwt_service.verify_refresh_token(refresh_token)
 
         # 检查 refresh token 是否已被使用（rotation 检查）

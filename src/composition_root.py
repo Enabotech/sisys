@@ -510,6 +510,8 @@ def bootstrap() -> None:
     # === Auth Ports ===
     from src.infrastructure.config.auth import AuthConfig
 
+    # token_blacklist 注入：登出吊销与验签/刷新的黑名单校验以此为前提（未注入时 logout 空操作、
+    # 令牌至到期前仍有效）
     register_port(
         name="auth_service",
         version="v1.0.0",
@@ -520,6 +522,7 @@ def bootstrap() -> None:
             user_repository=resolver.resolve("user_repo"),
             user_role_repository=resolver.resolve("user_role_repo"),
             login_attempt_repository=resolver.resolve("login_attempt_repo"),
+            token_blacklist=resolver.resolve("token_blacklist"),
         ),
         module="src.infrastructure.security.auth_service_impl",
         lifetime=Lifetime.SINGLETON,
@@ -2461,16 +2464,15 @@ def bootstrap() -> None:
         tags=("retrieval", "compression", "domain"),
     )
 
+    # context_compressor 端口工厂（infrastructure/config/compression.py——LLM 预算构造时取自环境配置，
+    # 缺省为领域默认值；组合根零私有函数纪律）
+    from src.infrastructure.config.compression import build_context_compressor
+
     register_port(
         name="context_compressor",
         version="v1.0.0",
         interface=ContextCompressor,
-        impl=lambda resolver: ContextCompressor(
-            llm_client=resolver.resolve("llm_client"),
-            note_taker=resolver.resolve("persistent_note_taker"),
-            quality_evaluator=resolver.resolve_optional("compression_quality_evaluator"),
-            l1_cache=resolver.resolve_optional("redis_adapter"),
-        ),
+        impl=build_context_compressor,
         module="src.domain.services.context_compressor",
         lifetime=Lifetime.SCOPED,
         owner="foundation-team",
@@ -2593,14 +2595,15 @@ def bootstrap() -> None:
     from src.application.ports.tool_registry_service import ToolRegistryServicePort
     from src.domain.ports.tool_repository import ToolRepositoryPort
 
+    # tool_repository 端口工厂（infrastructure/config/tool_catalog.py——构造期播种战略工具目录，
+    # 全部入口解析即满额；组合根零私有函数纪律）
+    from src.infrastructure.config.tool_catalog import build_tool_repository
+
     register_port(
         name="tool_repository",
         version="v1.0.0",
         interface=ToolRepositoryPort,
-        impl=lambda resolver: __import__(
-            "src.infrastructure.storage.inmemory.tool_repository",
-            fromlist=["InMemoryToolRepository"],
-        ).InMemoryToolRepository(),
+        impl=build_tool_repository,
         module="src.infrastructure.storage.inmemory.tool_repository",
         lifetime=Lifetime.SCOPED,
         owner="tool-team",

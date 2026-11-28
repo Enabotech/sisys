@@ -197,7 +197,7 @@ paths:
       tags:
         - authentication
       summary: 刷新访问令牌
-      description: 使用 refresh token 获取新的 access token（当前版本无令牌轮换与重用检测——令牌生命周期治理归 Story 7-3）
+      description: 使用 refresh token 获取新的 access token；已登出吊销的 refresh token 被拒（401）。当前版本无令牌轮换与重用检测
       requestBody:
         required: true
         content:
@@ -212,7 +212,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/TokenResponse'
         "401":
-          description: Refresh token 无效或已过期
+          description: Refresh token 无效、已过期或已登出吊销
           content:
             application/json:
               schema:
@@ -223,19 +223,16 @@ paths:
       tags:
         - authentication
       summary: 用户登出
-      description: 登出端点（当前版本不吊销令牌——token_blacklist 未接线，令牌至到期前仍有效；无令牌时静默 204；令牌生命周期治理归 Story 7-3）
+      description: 登出并吊销当前 access token（吊销后立即失效）；一并提交 refresh token 时同时吊销，该 refresh token 不再能换发新令牌。无令牌时静默 204
       security:
         - OAuth2: []
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                refresh_token:
-                  type: string
-                  description: 可选的 refresh token
+      parameters:
+        - name: refresh_token
+          in: query
+          required: false
+          schema:
+            type: string
+          description: 可选的 refresh token——提交时随 access token 一并吊销
       responses:
         "204":
           description: 登出成功

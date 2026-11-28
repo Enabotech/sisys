@@ -85,6 +85,7 @@ class TestAuditRepository:
         """Test search with no criteria returns empty result."""
         mock_result = mock.Mock()
         mock_result.scalars.return_value.all.return_value = []
+        mock_result.scalar_one.return_value = 0
         mock_session.execute.return_value = mock_result
 
         criteria = AuditSearchCriteria()
@@ -102,6 +103,7 @@ class TestAuditRepository:
         """Test search with pagination."""
         mock_result = mock.Mock()
         mock_result.scalars.return_value.all.return_value = []
+        mock_result.scalar_one.return_value = 0
         mock_session.execute.return_value = mock_result
 
         criteria = AuditSearchCriteria(offset=0, limit=10)
@@ -145,6 +147,7 @@ class TestAuditRepository:
         """Test search with match_any=True uses OR logic."""
         mock_result = mock.Mock()
         mock_result.scalars.return_value.all.return_value = []
+        mock_result.scalar_one.return_value = 0
         mock_session.execute.return_value = mock_result
 
         criteria = AuditSearchCriteria(
@@ -168,6 +171,7 @@ class TestAuditRepository:
         """Test search with match_any=False uses AND logic."""
         mock_result = mock.Mock()
         mock_result.scalars.return_value.all.return_value = []
+        mock_result.scalar_one.return_value = 0
         mock_session.execute.return_value = mock_result
 
         criteria = AuditSearchCriteria(
@@ -182,6 +186,28 @@ class TestAuditRepository:
         assert len(where_clauses) == 2
         assert all(" AND " in sql and " OR " not in sql for sql in where_clauses), where_clauses
 
+    async def test_search_counts_by_aggregate_without_materializing_rows(
+        self,
+        repo: AuditRepository,
+        mock_session: mock.AsyncMock,
+    ) -> None:
+        """总数经 count 聚合取得——不物化全部命中行.
+
+        原实现把全部命中行加载进内存再取 len：limit 上限 200 下深翻页的代价随命中量线性增长
+        （审计表只增不减）。修复前计数语句以 `SELECT audit_log.id, ...` 开头。
+        """
+        mock_result = mock.Mock()
+        mock_result.scalar_one.return_value = 7
+        mock_result.scalars.return_value.all.return_value = []
+        mock_session.execute.return_value = mock_result
+
+        result = await repo.search(AuditSearchCriteria(actor="user-123", offset=200, limit=200))
+
+        count_sql = str(mock_session.execute.call_args_list[0].args[0].compile())
+        assert count_sql.startswith("SELECT count(*)"), count_sql
+        assert result.total == 7
+        assert mock_result.scalars.return_value.all.call_count == 1, "仅分页查询物化行"
+
     async def test_search_with_time_range(
         self,
         repo: AuditRepository,
@@ -190,6 +216,7 @@ class TestAuditRepository:
         """Test search with time range criteria."""
         mock_result = mock.Mock()
         mock_result.scalars.return_value.all.return_value = []
+        mock_result.scalar_one.return_value = 0
         mock_session.execute.return_value = mock_result
 
         now = datetime.now(UTC)
@@ -209,6 +236,7 @@ class TestAuditRepository:
         """Test search with all criteria fields."""
         mock_result = mock.Mock()
         mock_result.scalars.return_value.all.return_value = []
+        mock_result.scalar_one.return_value = 0
         mock_session.execute.return_value = mock_result
 
         now = datetime.now(UTC)
@@ -236,6 +264,7 @@ class TestAuditRepository:
         """Test search builds conditions correctly."""
         mock_result = mock.Mock()
         mock_result.scalars.return_value.all.return_value = []
+        mock_result.scalar_one.return_value = 0
         mock_session.execute.return_value = mock_result
 
         criteria = AuditSearchCriteria(
@@ -258,6 +287,7 @@ class TestAuditRepository:
         """Test search with no conditions."""
         mock_result = mock.Mock()
         mock_result.scalars.return_value.all.return_value = []
+        mock_result.scalar_one.return_value = 0
         mock_session.execute.return_value = mock_result
 
         criteria = AuditSearchCriteria()
@@ -275,6 +305,7 @@ class TestAuditRepository:
         """Test search pagination with offset."""
         mock_result = mock.Mock()
         mock_result.scalars.return_value.all.return_value = []
+        mock_result.scalar_one.return_value = 0
         mock_session.execute.return_value = mock_result
 
         criteria = AuditSearchCriteria(offset=5, limit=10)
@@ -368,6 +399,7 @@ class TestSearchFallbackPath:
         factory_session = mock.AsyncMock(spec=AsyncSession)
         mock_result = mock.Mock()
         mock_result.scalars.return_value.all.return_value = []
+        mock_result.scalar_one.return_value = 0
         factory_session.execute.return_value = mock_result
         repo_with_factory = AuditRepository(session_factory=mock.MagicMock(return_value=factory_session))
 

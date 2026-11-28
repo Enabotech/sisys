@@ -1027,9 +1027,11 @@ def real_agent_service_llm_ready(context: dict[str, Any]) -> None:
 
 @given("应用装配后工具目录已满额装载")
 def tool_catalog_loaded_after_assembly(context: dict[str, Any]) -> None:
-    """装配期装载前置断言：REST 进程 create_app 后、未访问任何工具端点时共享工具目录已满额
-    （场景 setup 已清空 resolver 缓存——每场景从空目录开始，本断言仅对装配期装载成立；
-    目录为空时 plan generate 工具步静默降级而 HTTP 仍 200、agent run 含工具步 404）."""
+    """REST 进程装配后、未访问任何工具端点时共享工具目录已满额（前置断言）.
+
+    目录由组合根的工具仓储工厂在构造期播种（入口无关不变量），本断言锁定该不变量在
+    REST 进程装配路径上成立；目录为空时 plan generate 工具步静默降级而 HTTP 仍 200、
+    agent run 含工具步 404。"""
     from src.domain.entities.strategic_tool_catalog import TOOL_CATALOG
     from src.domain.ports.resolver import resolve
 

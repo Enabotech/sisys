@@ -130,8 +130,10 @@ class TestToolCatalogProvisioning:
     """进程内工具目录装配期装载（代码审查 CR1-01——P0 回归锁）."""
 
     def test_create_app_loads_tool_catalog(self) -> None:
-        """create_app 装配段调用 register_all 且共享仓储满额装载（调用级+状态级双锁——
-        未装载时 plan generate 工具步静默降级而 HTTP 仍 200、agent run 含工具步 404）."""
+        """create_app 装配段调用 register_all（调用级锁）且共享仓储满额装载.
+
+        仓储由组合根工厂在构造期播种（状态级满额已由工厂保证），装配段的幂等重注册保留为纵深防线；
+        目录为空时 plan generate 工具步静默降级而 HTTP 仍 200、agent run 含工具步 404。"""
         from unittest.mock import patch
 
         from src.domain.entities.strategic_tool_catalog import TOOL_CATALOG

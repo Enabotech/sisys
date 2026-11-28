@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.domain.ports.audit_repository import (
@@ -177,16 +177,15 @@ class AuditRepository(AuditRepositoryPort):
 
         # 构建基础查询
         query = select(AuditLogModel)
-        count_query = select(AuditLogModel)
+        count_query = select(func.count()).select_from(AuditLogModel)
         if conditions:
             # 计数与分页共用同一布尔组合——match_any 下 total 与 items 同口径
             rows_filter = or_(*conditions) if criteria.match_any else and_(*conditions)
             query = query.where(rows_filter)
             count_query = count_query.where(rows_filter)
 
-        # 获取总数
-        count_result = await self._session.execute(count_query)
-        total = len(count_result.scalars().all())
+        # 获取总数（count 聚合——不把全部命中行加载进内存再计数）
+        total = int((await self._session.execute(count_query)).scalar_one())
 
         # 应用分页和排序
         query = query.order_by(AuditLogModel.timestamp.desc())

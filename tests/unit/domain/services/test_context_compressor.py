@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -115,6 +116,36 @@ class TestContextCompressor:
         # compression_ratio 可能为负（输出比输入长是 LLM 的正常行为），仅验证类型
         assert isinstance(result.compression_ratio, float)
         assert result.rerun_count >= 0
+
+    @pytest.mark.parametrize(
+        ("constructor_kwargs", "expected_max_tokens", "expected_timeout"),
+        [({}, 4400, 120.0), ({"llm_max_tokens": 1234, "llm_timeout": 7.5}, 1234, 7.5)],
+        ids=["default-budget", "injected-budget"],
+    )
+    async def test_summary_llm_call_uses_configured_budget(
+        self,
+        constructor_kwargs: dict[str, Any],
+        expected_max_tokens: int,
+        expected_timeout: float,
+    ) -> None:
+        """摘要生成的 LLM 调用预算取自构造参数（缺省保持原常量值——预算不再只能是领域硬编码，
+        全部压缩消费方的成本与时延上限可由装配侧配置）."""
+        mock_llm = AsyncMock()
+        mock_llm.generate = AsyncMock(return_value=LLMResponse(content="企业战略规划包括BLM模型六个阶段。"))
+        compressor = ContextCompressor(
+            llm_client=mock_llm,
+            note_taker=AsyncMock(spec=PersistentNoteTaker),
+            **constructor_kwargs,
+        )
+
+        await compressor.compress(
+            retrieved_docs=[_make_search_result(content="BLM模型六个阶段" * 20)],
+            query="BLM模型",
+            persistent_note=_make_persistent_note(),
+        )
+
+        config = mock_llm.generate.call_args.kwargs["config"]
+        assert (config.max_tokens, config.timeout) == (expected_max_tokens, expected_timeout)
 
     async def test_compress_with_quality_evaluator(self) -> None:
         """注入质量评估器时执行质量评估"""

@@ -739,15 +739,36 @@ def verify_new_token_has_correct_user_info(context, auth_service, event_loop):
 
 
 @then("token 被加入黑名单")
-def verify_token_blacklisted(context):
-    """Verify token is blacklisted."""
-    pass
+def verify_token_blacklisted(context, resolver: "Resolver", event_loop):
+    """登出后 access token 进入撤销黑名单（真实 Redis 黑名单端口）.
+
+    原为空实现恒绿；修复前组合根未向 auth_service 注入黑名单——logout 返回成功但令牌至到期前
+    仍有效。
+    """
+    blacklist = resolver.resolve("token_blacklist")
+    is_blacklisted = event_loop.run_until_complete(blacklist.is_blacklisted(context["logged_in_token"]))
+    assert is_blacklisted is True, "登出后 token 未进入黑名单（auth_service 未注入 token_blacklist？）"
 
 
 @then("后续使用该 token 的请求被拒绝")
-def verify_token_rejected(context):
-    """Verify subsequent token usage is rejected."""
-    pass
+def verify_token_rejected(context, auth_service, resolver: "Resolver", event_loop):
+    """已登出的 token 再校验被拒；断言后清除黑名单键（自包含）.
+
+    登出场景的令牌是合成签发（无对应用户行），本步骤直接走认证服务的令牌校验——受保护端点的
+    认证依赖即此路径。
+    """
+    import hashlib
+
+    from src.domain.exceptions import AuthenticationError
+    from src.infrastructure.security.token_blacklist import BLACKLIST_KEY_PREFIX
+
+    token = context["logged_in_token"]
+    with pytest.raises(AuthenticationError, match="revoked"):
+        event_loop.run_until_complete(auth_service.verify_token(token))
+
+    key = f"{BLACKLIST_KEY_PREFIX}{hashlib.sha256(token.encode()).hexdigest()}"
+    deleted = event_loop.run_until_complete(resolver.resolve("redis_client").delete(key))
+    assert deleted == 1, f"黑名单键清理失效: {key}"
 
 
 # ===================================================================

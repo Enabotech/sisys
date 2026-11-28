@@ -22,6 +22,7 @@ class TestAuthServiceImpl:
         self.mock_user_role_repo = AsyncMock()
         self.mock_login_attempt_repo = AsyncMock()
         self.mock_token_blacklist = AsyncMock()
+        self.mock_token_blacklist.is_blacklisted = AsyncMock(return_value=False)
         self.mock_refresh_token_store = AsyncMock()
 
         # Set up record_attempt_and_check_lockout to return tuple
@@ -196,6 +197,20 @@ class TestAuthServiceImpl:
             await self.service.refresh_token("reused_refresh_token")
 
         assert "reuse" in str(exc_info.value).lower() or "attack" in str(exc_info.value).lower()
+
+    async def test_refresh_token_rejects_revoked_refresh_token(self):
+        """已登出（进黑名单）的 refresh token 不能换发新令牌.
+
+        修复前 refresh_token() 不查黑名单——仅注入黑名单时，登出吊销的 refresh token 仍可换发
+        新 access token（不完整修复）。
+        """
+        self.mock_token_blacklist.is_blacklisted = AsyncMock(return_value=True)
+
+        with pytest.raises(AuthenticationError, match="revoked"):
+            await self.service.refresh_token("revoked_refresh_token")
+
+        self.mock_jwt.create_access_token.assert_not_called()
+        self.mock_refresh_token_store.mark_used.assert_not_called()
 
     async def test_refresh_token_user_not_found(self):
         """Refresh token for non-existent user raises error."""

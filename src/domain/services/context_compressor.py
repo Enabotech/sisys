@@ -43,8 +43,8 @@ _LLM_TEMPERATURE: float = 0.3
 # 耗尽预算致 content 空→压缩降级→ratio=0 门禁拒；4400 = 思考余量 1900 +
 # 压缩产物预算 2500（UDMR 默认思考模型下压缩链可用；非思考模型 max_tokens
 # 上限宽松不收紧产物）
-_LLM_MAX_TOKENS: int = 4400
-_LLM_TIMEOUT: float = 120.0
+DEFAULT_LLM_MAX_TOKENS: int = 4400
+DEFAULT_LLM_TIMEOUT: float = 120.0
 _KEY_ENTITY_LIMIT: int = 20
 _DOCUMENT_CONTEXT_LIMIT: int = 20
 _DOCUMENT_PREVIEW_CHARS: int = 500
@@ -99,6 +99,8 @@ class ContextCompressor:
         note_taker: PersistentNoteTaker,
         quality_evaluator: CompressionQualityEvaluator | None = None,
         l1_cache: L1CachePort | None = None,
+        llm_max_tokens: int = DEFAULT_LLM_MAX_TOKENS,
+        llm_timeout: float = DEFAULT_LLM_TIMEOUT,
     ) -> None:
         """初始化上下文压缩器
 
@@ -107,11 +109,15 @@ class ContextCompressor:
             note_taker: 持久化笔记记录器（用于 verify_persisted 前置检查）
             quality_evaluator: 压缩质量评估器（可选，None 时跳过质量评估）
             l1_cache: L1 缓存端口（可选，用于压缩结果缓存）
+            llm_max_tokens: 摘要调用的产出预算（缺省 DEFAULT_LLM_MAX_TOKENS——由装配侧按部署模型配置）
+            llm_timeout: 摘要调用的超时秒数（缺省 DEFAULT_LLM_TIMEOUT）
         """
         self._llm_client = llm_client
         self._note_taker = note_taker
         self._quality_evaluator = quality_evaluator
         self._l1_cache = l1_cache
+        self._llm_max_tokens = llm_max_tokens
+        self._llm_timeout = llm_timeout
 
     async def compress(
         self,
@@ -240,8 +246,8 @@ class ContextCompressor:
             prompt=prompt,
             config=LLMConfig(
                 temperature=_LLM_TEMPERATURE,
-                max_tokens=_LLM_MAX_TOKENS,
-                timeout=_LLM_TIMEOUT,
+                max_tokens=self._llm_max_tokens,
+                timeout=self._llm_timeout,
             ),
             system_prompt=(
                 "你是一个专业的企业战略分析摘要生成器。"
@@ -277,7 +283,7 @@ class ContextCompressor:
         try:
             result = await self._llm_client.generate(
                 prompt=prompt,
-                config=LLMConfig(temperature=0.2, max_tokens=1500, timeout=_LLM_TIMEOUT),
+                config=LLMConfig(temperature=0.2, max_tokens=1500, timeout=self._llm_timeout),
             )
             return self._truncate_context(result.content)
         except Exception:
@@ -303,7 +309,7 @@ class ContextCompressor:
         try:
             result = await self._llm_client.generate(
                 prompt=prompt,
-                config=LLMConfig(temperature=0.4, max_tokens=_LLM_MAX_TOKENS, timeout=_LLM_TIMEOUT),
+                config=LLMConfig(temperature=0.4, max_tokens=self._llm_max_tokens, timeout=self._llm_timeout),
             )
             return self._truncate_context(result.content)
         except Exception:
