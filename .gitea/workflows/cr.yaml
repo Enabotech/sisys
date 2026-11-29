@@ -345,7 +345,17 @@ jobs:
 
                 if [ -f "$LOG_FILE" ]; then
                   echo "    失败详情:"
-                  grep -E "(FAILED|ERROR|AssertionError)" "$LOG_FILE" | head -5 || true
+                  # 只取 pytest「短摘要」段之后的行（测试 ID + 首行报错），并先剥离 ANSI 颜色码——
+                  # 着色输出时 FAILED 前有转义序列，行首锚定会全部落空。全日志匹配会混入参数 ID 含
+                  # FAILED 字面量的 PASSED 行、「Captured log」段里以 ERROR 开头的日志行与其他日志文本
+                  summary=$(sed -n '/short test summary info/,$p' "$LOG_FILE" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -E "^(FAILED|ERROR) " | head -20 || true)
+                  if [ -n "$summary" ]; then
+                    echo "$summary" | sed 's/^/    /'
+                  else
+                    # 进程被 kill/超时/OOM 时没有短摘要段——给出日志尾部，避免「失败详情」空白
+                    echo "    (无短摘要行——进程可能被 kill/超时，日志尾部如下)"
+                    tail -n 30 "$LOG_FILE" | sed 's/^/    /'
+                  fi
                 fi
               fi
             done
@@ -415,6 +425,14 @@ jobs:
           echo "total_rounds=$TOTAL_ROUNDS" >> $GITHUB_OUTPUT
           echo "total_passed=$TOTAL_PASSED" >> $GITHUB_OUTPUT
           echo "total_failed=$TOTAL_FAILED" >> $GITHUB_OUTPUT
+
+          # 任一轮次有进程失败即以失败退出（continuous 跑满轮数、oneshot 结束后同样适用）；
+          # 各轮日志转存到 failure-logs，供「上传失败日志」步骤归档
+          if [ "$TOTAL_FAILED" -gt 0 ]; then
+            mkdir -p /tmp/failure-logs
+            cp "$LOG_DIR"/*.log /tmp/failure-logs/ || echo "⚠️  失败日志转存失败——完整日志见 regression-logs 产物"
+            exit 1
+          fi
 
       - name: 收集测试日志
         if: always()

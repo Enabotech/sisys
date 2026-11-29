@@ -385,7 +385,11 @@ async def test_scenario_4_concurrent_20_reads() -> None:
             for key in _EXCLUDED_TOP_KEYS:
                 data.pop(key, None)
             data["projects"]["projects"] = [row for row in data["projects"]["projects"] if row["plan_id"] in preset_ids]
+            # plan_count 是全库聚合（同 export 段——并发进程的归档写入会在读取窗口内合法改变它），
+            # 不入等值对照；其可观测面由下方下界断言承载
+            data["projects"].pop("plan_count")
             serialized.add(_freeze(data))
         assert len(serialized) == 1, f"预置子集过滤后应逐路相等（实测 {len(serialized)} 种形态——含 build_degraded/brand 对照）"
+        assert all(view.projects.plan_count >= len(preset_ids) for view in views), "plan_count 须至少覆盖全部预置 plan"
     finally:
         await _teardown_rows(ctx)

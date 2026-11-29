@@ -14,6 +14,7 @@ Run with:
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -29,6 +30,7 @@ from src.application.ports.blm_planning import (
 from src.application.ports.isolation_guard import IsolationGuardPort
 from src.application.use_cases.run_blm_planning import RunBlmPlanningUseCase
 from src.domain.entities.agent import Agent, AgentRole
+from src.domain.events.publish_result import ChannelResult, PublishResult
 from src.domain.exceptions.agent_exceptions import (
     AgentNotFoundError,
     AgentRoleNotSupportedError,
@@ -192,6 +194,11 @@ def _make_final_state(
     }
 
 
+def _published() -> PublishResult:
+    """发布成功的返回值（EventPublisher 契约形态——替代身返回 None 的失真）。"""
+    return PublishResult(event_id="published", results=(ChannelResult("reliable", True),))
+
+
 # ===================================================================
 # 七步编排顺序
 # ===================================================================
@@ -250,7 +257,7 @@ class TestPlanningStartedPublishTiming:
 
         async def _record_publish(event: Any) -> Any:
             call_order.append("publish")
-            return await original_publish(event) if original_publish else None
+            return await original_publish(event) if original_publish else _published()
 
         original_submit = mocks["engine"].submit_graph.side_effect
 
@@ -275,6 +282,75 @@ class TestPlanningStartedPublishTiming:
         with pytest.raises(AgentNotFoundError):
             await use_case.execute(agent_id=AGENT_ID, task=TASK)
         mocks["publisher"].publish.assert_not_awaited()
+
+
+class TestPlanningStartedPublishFailureObservability:
+    """PlanningStarted 发布失败的可观测性（不阻断流程，但必须留痕）。"""
+
+    async def test_failed_publish_result_logged_and_flow_continues(self, caplog: pytest.LogCaptureFixture) -> None:
+        """发布返回失败结果（不抛异常）：规划照常提交并返回，同时留下含 plan_id 与原因的错误日志。
+
+        发布器把 outbox 落库异常转成失败结果而不抛出——只捕获异常的写法会让事件静默丢失。
+        """
+        use_case, mocks = _make_use_case(agent=_make_agent(), final_state=_make_final_state())
+        mocks["publisher"].publish = AsyncMock(
+            return_value=PublishResult(
+                event_id="planning-started",
+                results=(ChannelResult("reliable", False, "sorry, too many clients already"),),
+            )
+        )
+
+        with caplog.at_level(logging.ERROR, logger="src.application.use_cases.run_blm_planning"):
+            result = await use_case.execute(agent_id=AGENT_ID, task=TASK, plan_id="plan-1")
+
+        assert result.plan_id == "plan-1"
+        mocks["engine"].submit_graph.assert_awaited_once()
+        errors = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+        assert len(errors) == 1, caplog.text
+        assert "plan-1" in errors[0], "日志须含 plan_id"
+        assert "too many clients" in errors[0], "日志须含失败原因"
+
+    async def test_failed_publish_result_without_error_text_logs_channels(self, caplog: pytest.LogCaptureFixture) -> None:
+        """失败通道未携带错误文本：日志须列出各通道结果，不得只剩 None。"""
+        use_case, mocks = _make_use_case(agent=_make_agent(), final_state=_make_final_state())
+        mocks["publisher"].publish = AsyncMock(
+            return_value=PublishResult(event_id="planning-started", results=(ChannelResult("realtime", False),))
+        )
+
+        with caplog.at_level(logging.ERROR, logger="src.application.use_cases.run_blm_planning"):
+            await use_case.execute(agent_id=AGENT_ID, task=TASK, plan_id="plan-1")
+
+        errors = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+        assert len(errors) == 1, caplog.text
+        assert "realtime" in errors[0], "日志须列出失败通道"
+
+    async def test_raising_publish_logged_and_flow_continues(self, caplog: pytest.LogCaptureFixture) -> None:
+        """发布抛异常：既有行为不变——记录异常栈并继续提交图。"""
+
+        async def _raising_publish(event: Any) -> Any:
+            raise RuntimeError("publisher down")
+
+        use_case, mocks = _make_use_case(agent=_make_agent(), final_state=_make_final_state())
+        mocks["publisher"].publish = AsyncMock(side_effect=_raising_publish)
+
+        with caplog.at_level(logging.ERROR, logger="src.application.use_cases.run_blm_planning"):
+            result = await use_case.execute(agent_id=AGENT_ID, task=TASK, plan_id="plan-1")
+
+        assert result.plan_id == "plan-1"
+        mocks["engine"].submit_graph.assert_awaited_once()
+        errors = [record for record in caplog.records if record.levelno == logging.ERROR]
+        assert len(errors) == 1, caplog.text
+        assert errors[0].exc_info is not None, "抛异常形态须带异常栈"
+
+    async def test_successful_publish_not_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        """发布成功：无错误日志。"""
+        use_case, mocks = _make_use_case(agent=_make_agent(), final_state=_make_final_state())
+        mocks["publisher"].publish = AsyncMock(return_value=_published())
+
+        with caplog.at_level(logging.ERROR, logger="src.application.use_cases.run_blm_planning"):
+            await use_case.execute(agent_id=AGENT_ID, task=TASK, plan_id="plan-1")
+
+        assert not [record for record in caplog.records if record.levelno >= logging.ERROR], caplog.text
 
 
 class TestSubmitParameters:

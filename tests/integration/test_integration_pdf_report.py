@@ -47,12 +47,15 @@ import math
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from src.application.ports.chain_of_thought_archive import StepChainMaterial
 from src.application.services.chain_of_thought_archive_service import ChainOfThoughtArchiveService
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
 pytestmark = [
     pytest.mark.integration,
@@ -95,18 +98,36 @@ _APPENDIX_C_TITLE = "附录 C 引文索引"
 #: L4 桶类型常量镜像（断言期望独立字面——双源漂移即红）
 _EVIDENCE_BUCKET_TYPE = "archive-evidence"
 
+#: 当前用例的测试引擎——同一用例内各助手共用一个，用例收尾由 _fresh_resolver_per_test 释放
+_test_engine: AsyncEngine | None = None
+
 
 @pytest.fixture(autouse=True)
-def _fresh_resolver_per_test() -> Any:
-    """每测试驱逐 resolver 缓存（SINGLETON/SCOPED——跨 loop 防线，6-5a 同款）。"""
+async def _fresh_resolver_per_test() -> Any:
+    """每测试驱逐 resolver 缓存（SINGLETON/SCOPED——跨 loop 防线，6-5a 同款）。
+
+    用例后先在用例的事件循环上释放 PG 引擎（测试引擎与 resolver 持有的连接管理器）再驱逐缓存：
+    只清缓存不释放，被丢弃引擎的池内连接会滞留到分代 GC 才回收。
+    """
+    global _test_engine
+
     from src.domain.ports.resolver import get_resolver
 
     resolver = get_resolver()
     resolver.clear_singleton()
     resolver.clear_scoped()
     yield resolver
-    resolver.clear_singleton()
-    resolver.clear_scoped()
+    # 两个释放相互独立，且释放失败同样驱逐缓存——已关闭或损坏的实例不得泄漏给后续用例
+    try:
+        engine, _test_engine = _test_engine, None
+        if engine is not None:
+            await engine.dispose()
+    finally:
+        try:
+            await resolver.resolve("postgresql_connection_manager").close()
+        finally:
+            resolver.clear_singleton()
+            resolver.clear_scoped()
 
 
 def _make_material(stage: str, *, index: int = 0, evidence_refs: tuple[str, ...] | None = None) -> StepChainMaterial:
@@ -183,15 +204,10 @@ def _make_pdf_report_service(chain_service: ChainOfThoughtArchiveService) -> Any
     """手工构造 PDF 报告服务（真实九依赖 + document_repository 会话包装——组合根同款）。"""
     from typing import cast
 
-    from sqlalchemy.ext.asyncio import async_sessionmaker
-
     from src.application.services.pdf_report_generation_service import PdfReportGenerationService
     from src.domain.ports.document_repository import DocumentRepositoryPort
     from src.domain.ports.resolver import resolve
-    from src.infrastructure.config.postgresql import PostgreSQLConfig
-    from src.infrastructure.storage.postgresql.postgresql_manager import PostgreSQLManager
     from src.infrastructure.storage.postgresql.session_context import session_context
-    from tests.environments import get_test_env
 
     class _SessionScopedFind:
         """find 会话包装（组合根 _SessionScopedDocumentRepository 同款镜像）。"""
@@ -204,16 +220,6 @@ def _make_pdf_report_service(chain_service: ChainOfThoughtArchiveService) -> Any
             async with session_context(self._factory):
                 return await self._inner.find(query)
 
-    env = get_test_env()
-    manager = PostgreSQLManager(
-        PostgreSQLConfig(
-            host=env.postgres.host,
-            port=env.postgres.port,
-            database=env.postgres.database,
-            username=env.postgres.username,
-            password=env.postgres.password,
-        )
-    )
     return PdfReportGenerationService(
         chain_archive_service=chain_service,
         snapshot_repository=resolve("snapshot_repository"),
@@ -225,7 +231,7 @@ def _make_pdf_report_service(chain_service: ChainOfThoughtArchiveService) -> Any
         # cast 契约面收窄（组合根同款注记——包装仅承载 find 会话语境）
         document_repository=cast(
             DocumentRepositoryPort,
-            _SessionScopedFind(resolve("document_repository"), async_sessionmaker(manager.get_async_engine())),
+            _SessionScopedFind(resolve("document_repository"), _make_session_factory()),
         ),
         archive_service=resolve("strategic_archive_service"),
         collection=_CITATION_COLLECTION,
@@ -338,24 +344,32 @@ async def _probe_services() -> None:
 
 
 def _make_session_factory() -> Any:
-    """构造独立会话工厂（归档构造/清理共用）。"""
+    """构造会话工厂（归档构造/清理共用）。
+
+    同一用例内共用一个引擎：逐次调用各建一个引擎，会让单个用例累积数十个连接池，
+    池内空闲连接要到分代 GC 才释放，交叉并行回归下叠加后撞破 PostgreSQL 的 max_connections。
+    """
+    global _test_engine
+
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
     from src.infrastructure.config.postgresql import PostgreSQLConfig
     from src.infrastructure.storage.postgresql.postgresql_manager import PostgreSQLManager
     from tests.environments import get_test_env
 
-    env = get_test_env()
-    manager = PostgreSQLManager(
-        PostgreSQLConfig(
-            host=env.postgres.host,
-            port=env.postgres.port,
-            database=env.postgres.database,
-            username=env.postgres.username,
-            password=env.postgres.password,
+    if _test_engine is None:
+        env = get_test_env()
+        manager = PostgreSQLManager(
+            PostgreSQLConfig(
+                host=env.postgres.host,
+                port=env.postgres.port,
+                database=env.postgres.database,
+                username=env.postgres.username,
+                password=env.postgres.password,
+            )
         )
-    )
-    return async_sessionmaker(manager.get_async_engine())
+        _test_engine = manager.get_async_engine()
+    return async_sessionmaker(_test_engine)
 
 
 async def _archive_steps(

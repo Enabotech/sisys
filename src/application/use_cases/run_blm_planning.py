@@ -146,7 +146,11 @@ class RunBlmPlanningUseCase:
     async def _publish_planning_started(self, agent_id: uuid.UUID, plan_id: str, task: str) -> None:
         """发布 PlanningStarted 事件（发布失败不阻断流程——记录日志）。"""
         try:
-            await self._event_publisher.publish(PlanningStarted(plan_id=plan_id, agent_id=agent_id))
+            result = await self._event_publisher.publish(PlanningStarted(plan_id=plan_id, agent_id=agent_id))
+            if not result.is_success:
+                # 发布器把通道异常转成失败结果而不抛出——只捕获异常会让事件静默丢失；
+                # 失败通道可能不带错误文本，此时列出各通道结果
+                logger.error("PlanningStarted 发布失败 [plan_id=%s]: %s", plan_id, result.partial_error or result.results)
         except Exception:
             logger.exception("PlanningStarted 发布失败 [plan_id=%s]", plan_id)
 

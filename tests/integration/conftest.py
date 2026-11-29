@@ -438,6 +438,38 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 
 
 # =====================================================================
+# PG 连接回收安全网（机理与水位线见 tests/utils/pg_connection_budget.py）
+# =====================================================================
+
+
+@pytest.fixture(autouse=True)
+def _reclaim_abandoned_db_connections() -> Generator[None, None, None]:
+    """用例边界回收被丢弃的 PG 引擎——本 worker 的连接数超过触发线才触发。"""
+    from tests.utils.pg_connection_budget import reclaim_abandoned_connections
+
+    yield
+    reclaim_abandoned_connections(get_test_env().postgres.port)
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """会话结束汇总本进程的 PG 连接强制回收次数（触发过才输出）。
+
+    安全网按压力静默回收，触发频度是泄漏面变化的唯一信号；xdist 下 worker 的 stderr 被转发到
+    控制器日志，每个 worker 各一行。
+    """
+    import os
+    import sys
+
+    from tests.utils.pg_connection_budget import forced_reclaim_count
+
+    reclaims = forced_reclaim_count()
+    if reclaims:
+        process = os.environ.get("PYTEST_XDIST_WORKER", "controller")
+        sys.stderr.write(f"[pg-connection-budget] {process} 强制回收 {reclaims} 次\n")
+        sys.stderr.flush()
+
+
+# =====================================================================
 # 真实 PostgreSQL 事务隔离 fixtures（技术债清偿 2026-09-30——对齐 acceptance 先例）
 #
 # 背景：test_integration_strategic_tool_e2e.py 曾因「xdist 下 ContextVar 跨 await
