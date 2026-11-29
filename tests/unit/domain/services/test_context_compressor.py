@@ -147,6 +147,28 @@ class TestContextCompressor:
         config = mock_llm.generate.call_args.kwargs["config"]
         assert (config.max_tokens, config.timeout) == (expected_max_tokens, expected_timeout)
 
+    @pytest.mark.parametrize(
+        ("constructor_kwargs", "expected"),
+        [({}, 1500), ({"llm_recompress_max_tokens": 2600}, 2600)],
+        ids=["default-budget", "injected-budget"],
+    )
+    async def test_recompress_llm_call_uses_configured_budget(self, constructor_kwargs: dict[str, Any], expected: int) -> None:
+        """二次压缩（压缩率不足时的回退路径）的产出预算同样取自构造参数——缺省 1500.
+
+        该预算原为函数体内硬编码：思考模型下 reasoning 即可耗尽 1500，产出为空且无异常、不回退。
+        """
+        mock_llm = AsyncMock()
+        mock_llm.generate = AsyncMock(return_value=LLMResponse(content="更短的摘要"))
+        compressor = ContextCompressor(
+            llm_client=mock_llm,
+            note_taker=AsyncMock(spec=PersistentNoteTaker),
+            **constructor_kwargs,
+        )
+
+        await compressor._recompress("上下文" * 100, "查询")
+
+        assert mock_llm.generate.call_args.kwargs["config"].max_tokens == expected
+
     async def test_compress_with_quality_evaluator(self) -> None:
         """注入质量评估器时执行质量评估"""
         mock_llm = AsyncMock()

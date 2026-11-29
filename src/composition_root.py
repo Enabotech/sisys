@@ -545,7 +545,7 @@ def bootstrap() -> None:
         interface=TokenBlacklistPort,
         impl=lambda resolver: RedisTokenBlacklist(redis_client=resolver.resolve("redis_client")),
         module="src.infrastructure.security.token_blacklist",
-        lifetime=Lifetime.SCOPED,
+        lifetime=Lifetime.SINGLETON,
         owner="security-team",
     )
 

@@ -45,6 +45,9 @@ _LLM_TEMPERATURE: float = 0.3
 # 上限宽松不收紧产物）
 DEFAULT_LLM_MAX_TOKENS: int = 4400
 DEFAULT_LLM_TIMEOUT: float = 120.0
+# 二次压缩（压缩率不足时的回退路径）的产出预算：原为函数体内硬编码——思考模型下 reasoning
+# 即可耗尽 1500，产出为空且无异常、不回退；部署侧调整主预算时应同步评估
+DEFAULT_LLM_RECOMPRESS_MAX_TOKENS: int = 1500
 _KEY_ENTITY_LIMIT: int = 20
 _DOCUMENT_CONTEXT_LIMIT: int = 20
 _DOCUMENT_PREVIEW_CHARS: int = 500
@@ -101,6 +104,7 @@ class ContextCompressor:
         l1_cache: L1CachePort | None = None,
         llm_max_tokens: int = DEFAULT_LLM_MAX_TOKENS,
         llm_timeout: float = DEFAULT_LLM_TIMEOUT,
+        llm_recompress_max_tokens: int = DEFAULT_LLM_RECOMPRESS_MAX_TOKENS,
     ) -> None:
         """初始化上下文压缩器
 
@@ -111,6 +115,7 @@ class ContextCompressor:
             l1_cache: L1 缓存端口（可选，用于压缩结果缓存）
             llm_max_tokens: 摘要调用的产出预算（缺省 DEFAULT_LLM_MAX_TOKENS——由装配侧按部署模型配置）
             llm_timeout: 摘要调用的超时秒数（缺省 DEFAULT_LLM_TIMEOUT）
+            llm_recompress_max_tokens: 二次压缩的产出预算（缺省 DEFAULT_LLM_RECOMPRESS_MAX_TOKENS）
         """
         self._llm_client = llm_client
         self._note_taker = note_taker
@@ -118,6 +123,7 @@ class ContextCompressor:
         self._l1_cache = l1_cache
         self._llm_max_tokens = llm_max_tokens
         self._llm_timeout = llm_timeout
+        self._llm_recompress_max_tokens = llm_recompress_max_tokens
 
     async def compress(
         self,
@@ -283,7 +289,7 @@ class ContextCompressor:
         try:
             result = await self._llm_client.generate(
                 prompt=prompt,
-                config=LLMConfig(temperature=0.2, max_tokens=1500, timeout=self._llm_timeout),
+                config=LLMConfig(temperature=0.2, max_tokens=self._llm_recompress_max_tokens, timeout=self._llm_timeout),
             )
             return self._truncate_context(result.content)
         except Exception:

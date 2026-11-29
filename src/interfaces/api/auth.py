@@ -75,6 +75,17 @@ class RefreshTokenRequest(BaseModel):
     refresh_token: str
 
 
+class LogoutRequest(BaseModel):
+    """登出请求模型（可选请求体）
+
+    Attributes:
+        refresh_token: 可选的 refresh token——提交时随 access token 一并吊销；经请求体提交，
+            长效凭证不进 URL 与访问日志
+    """
+
+    refresh_token: str | None = None
+
+
 class CreateRoleRequest(BaseModel):
     """创建角色请求模型
 
@@ -295,20 +306,20 @@ def create_auth_router(
         response_model=None,
     )
     async def logout(
+        request: LogoutRequest | None = None,
         token: str = Depends(oauth2_scheme),
-        refresh_token: str | None = None,
     ) -> None:
-        """用户登出
+        """用户登出——吊销当前 access token；请求体带 refresh token 时一并吊销
 
         Args:
+            request: 登出请求（可选；refresh token 经请求体提交，不进 URL 与访问日志）
             token: 当前用户的 access token
-            refresh_token: refresh token（可选）
 
         Returns:
             204 No Content
         """
         if token:
-            await auth_service.logout(token, refresh_token)
+            await auth_service.logout(token, request.refresh_token if request else None)
 
     @router.get(
         "/auth/me",

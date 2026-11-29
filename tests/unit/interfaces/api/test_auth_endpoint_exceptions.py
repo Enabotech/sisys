@@ -237,3 +237,42 @@ class TestPermissionEndpointExceptions:
         response = client.delete(f"/api/v1/roles/{uuid4()}/permissions/document:read")
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+class TestLogoutRefreshTokenChannel:
+    """登出的 refresh token 经请求体提交——长效凭证不进 URL（访问日志会记录查询串）."""
+
+    _HEADERS = {"Authorization": "Bearer access-token"}
+
+    def test_logout_passes_refresh_token_from_json_body(self):
+        """请求体里的 refresh token 被传给登出用例（随 access token 一并吊销）."""
+        mock_service = MagicMock(spec=AuthServicePort)
+        mock_service.logout = AsyncMock(return_value=None)
+        _, client = create_test_app(mock_service)
+
+        response = client.post("/api/v1/auth/logout", json={"refresh_token": "refresh-to-revoke"}, headers=self._HEADERS)
+
+        assert response.status_code == 204, response.text
+        mock_service.logout.assert_awaited_once_with("access-token", "refresh-to-revoke")
+
+    def test_logout_without_body_passes_no_refresh_token(self):
+        """不带请求体的登出只吊销 access token."""
+        mock_service = MagicMock(spec=AuthServicePort)
+        mock_service.logout = AsyncMock(return_value=None)
+        _, client = create_test_app(mock_service)
+
+        response = client.post("/api/v1/auth/logout", headers=self._HEADERS)
+
+        assert response.status_code == 204, response.text
+        mock_service.logout.assert_awaited_once_with("access-token", None)
+
+    def test_logout_ignores_refresh_token_in_query_string(self):
+        """查询串里的 refresh token 不被采纳（凭证不进 URL）."""
+        mock_service = MagicMock(spec=AuthServicePort)
+        mock_service.logout = AsyncMock(return_value=None)
+        _, client = create_test_app(mock_service)
+
+        response = client.post("/api/v1/auth/logout", params={"refresh_token": "leaky"}, headers=self._HEADERS)
+
+        assert response.status_code == 204, response.text
+        mock_service.logout.assert_awaited_once_with("access-token", None)

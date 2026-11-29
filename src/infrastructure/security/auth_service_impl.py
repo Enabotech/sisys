@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from src.domain.ports.auth_service import AuthenticationError, AuthServicePort, AuthTokens
@@ -240,10 +241,11 @@ class AuthServiceImpl(AuthServicePort):
         Raises:
             AuthenticationError: token 无效、过期或被撤销
         """
-        # 检查 token 是否在黑名单中
+        # 先验签（本地计算）再查黑名单（Redis）——伪造或过期的令牌不触达黑名单存储
+        payload = self._jwt_service.verify_token(token)
         if self._token_blacklist and await self._token_blacklist.is_blacklisted(token):
             raise AuthenticationError("Token has been revoked")
-        return self._jwt_service.verify_token(token)
+        return payload
 
     async def refresh_token(self, refresh_token: str) -> str:
         """刷新 JWT access token.
@@ -257,10 +259,11 @@ class AuthServiceImpl(AuthServicePort):
         Raises:
             AuthenticationError: refresh token 已撤销（登出吊销）、无效或过期
         """
-        # 已登出吊销的 refresh token 不得换发新令牌（与 verify_token 同序：先查黑名单再验签）
+        user_id = self._jwt_service.verify_refresh_token(refresh_token)
+
+        # 已登出吊销的 refresh token 不得换发新令牌（验签之后才查黑名单——与 verify_token 同序）
         if self._token_blacklist and await self._token_blacklist.is_blacklisted(refresh_token):
             raise AuthenticationError("Token has been revoked")
-        user_id = self._jwt_service.verify_refresh_token(refresh_token)
 
         # 检查 refresh token 是否已被使用（rotation 检查）
         jti = self._jwt_service.get_refresh_token_jti(refresh_token)
@@ -309,9 +312,17 @@ class AuthServiceImpl(AuthServicePort):
             refresh_token: 要撤销的 refresh token（可选）
         """
         if self._token_blacklist:
-            await self._token_blacklist.add(token)
-            if refresh_token:
-                await self._token_blacklist.add(refresh_token)
+            # 黑名单条目存活时间取各令牌的剩余有效期——固定时长短于长效 refresh token（7 天）时，
+            # 条目先于令牌过期，被吊销的令牌会重新可用
+            now = datetime.now(UTC)
+            for candidate in (token, refresh_token):
+                if not candidate:
+                    continue
+                expires_at = self._jwt_service.get_expires_at(candidate)
+                if expires_at is None or expires_at <= now:
+                    continue  # 无效或已过期——无需吊销
+                # 下限 1 秒：临近过期的令牌剩余有效期可能不足 1 秒，而 Redis 不接受零过期时间
+                await self._token_blacklist.add(candidate, ttl=max(expires_at - now, timedelta(seconds=1)))
 
         # 发布审计事件 - 登出
         await self._publish_audit_event(

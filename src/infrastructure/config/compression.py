@@ -12,8 +12,16 @@ from typing import Any
 from src.domain.exceptions import ConfigurationError
 from src.domain.services.context_compressor import (
     DEFAULT_LLM_MAX_TOKENS,
+    DEFAULT_LLM_RECOMPRESS_MAX_TOKENS,
     DEFAULT_LLM_TIMEOUT,
     ContextCompressor,
+)
+
+# (环境变量, 配置字段, 解析器)——未设置时取字段缺省值
+_ENV_SCHEMA: tuple[tuple[str, str, type], ...] = (
+    ("COMPRESSION_LLM_MAX_TOKENS", "llm_max_tokens", int),
+    ("COMPRESSION_LLM_RECOMPRESS_MAX_TOKENS", "llm_recompress_max_tokens", int),
+    ("COMPRESSION_LLM_TIMEOUT", "llm_timeout", float),
 )
 
 
@@ -24,18 +32,20 @@ class CompressionConfig:
     Attributes:
         llm_max_tokens: 摘要调用的产出预算（思考模型下 reasoning 计入 completion tokens——
             预算过小致产出为空、压缩降级；输出上限低于该值的模型部署须下调）
+        llm_recompress_max_tokens: 二次压缩（压缩率不足时的回退路径）的产出预算
         llm_timeout: 摘要调用的超时秒数（全部压缩消费方的时延上限随之变化）
     """
 
     llm_max_tokens: int = DEFAULT_LLM_MAX_TOKENS
+    llm_recompress_max_tokens: int = DEFAULT_LLM_RECOMPRESS_MAX_TOKENS
     llm_timeout: float = DEFAULT_LLM_TIMEOUT
 
     @classmethod
     def from_env(cls) -> CompressionConfig:
-        """从环境变量加载配置（未设置时取领域缺省值）
+        """从环境变量加载配置（未设置时取字段缺省值）
 
         Args:
-            无（读取 COMPRESSION_LLM_MAX_TOKENS 与 COMPRESSION_LLM_TIMEOUT）
+            无（读取 _ENV_SCHEMA 列出的环境变量）
 
         Returns:
             CompressionConfig 实例
@@ -43,25 +53,25 @@ class CompressionConfig:
         Raises:
             ConfigurationError: 取值无法解析为数值或不为正数
         """
-        max_tokens_raw = os.getenv("COMPRESSION_LLM_MAX_TOKENS")
-        timeout_raw = os.getenv("COMPRESSION_LLM_TIMEOUT")
-        try:
-            llm_max_tokens = int(max_tokens_raw) if max_tokens_raw is not None else cls.llm_max_tokens
-            llm_timeout = float(timeout_raw) if timeout_raw is not None else cls.llm_timeout
-        except ValueError as error:
-            raise ConfigurationError(
-                message=(
-                    f"Invalid compression LLM budget: COMPRESSION_LLM_MAX_TOKENS={max_tokens_raw!r}, "
-                    f"COMPRESSION_LLM_TIMEOUT={timeout_raw!r}"
-                ),
-                context={"COMPRESSION_LLM_MAX_TOKENS": max_tokens_raw, "COMPRESSION_LLM_TIMEOUT": timeout_raw},
-            ) from error
-        if llm_max_tokens <= 0 or llm_timeout <= 0:
-            raise ConfigurationError(
-                message=f"Compression LLM budget 须为正数: max_tokens={llm_max_tokens}, timeout={llm_timeout}",
-                context={"llm_max_tokens": llm_max_tokens, "llm_timeout": llm_timeout},
-            )
-        return cls(llm_max_tokens=llm_max_tokens, llm_timeout=llm_timeout)
+        values: dict[str, Any] = {}
+        for env_name, field_name, parser in _ENV_SCHEMA:
+            raw = os.getenv(env_name)
+            if raw is None:
+                values[field_name] = getattr(cls, field_name)
+                continue
+            try:
+                values[field_name] = parser(raw)
+            except ValueError as error:
+                raise ConfigurationError(
+                    message=f"Invalid compression LLM budget: {env_name}={raw!r}",
+                    context={env_name: raw},
+                ) from error
+            if values[field_name] <= 0:
+                raise ConfigurationError(
+                    message=f"Compression LLM budget 须为正数: {env_name}={raw!r}",
+                    context={env_name: raw},
+                )
+        return cls(**values)
 
 
 def build_context_compressor(resolver: Any) -> ContextCompressor:
@@ -80,5 +90,6 @@ def build_context_compressor(resolver: Any) -> ContextCompressor:
         quality_evaluator=resolver.resolve_optional("compression_quality_evaluator"),
         l1_cache=resolver.resolve_optional("redis_adapter"),
         llm_max_tokens=config.llm_max_tokens,
+        llm_recompress_max_tokens=config.llm_recompress_max_tokens,
         llm_timeout=config.llm_timeout,
     )

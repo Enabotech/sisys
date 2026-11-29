@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ class TestAuthServiceImpl:
     def setup_method(self):
         """Set up test fixtures."""
         self.mock_jwt = MagicMock()
+        self.mock_jwt.get_expires_at.return_value = datetime.now(UTC) + timedelta(hours=1)
         self.mock_encryption = MagicMock()
         self.mock_user_repo = AsyncMock()
         self.mock_user_role_repo = AsyncMock()
@@ -143,10 +145,37 @@ class TestAuthServiceImpl:
         assert "revoked" in str(exc_info.value).lower()
 
     async def test_logout_adds_to_blacklist(self):
-        """logout() adds token to blacklist."""
+        """logout() adds token to blacklist（存活时间取令牌剩余有效期）."""
         await self.service.logout("token_to_revoke")
 
-        self.mock_token_blacklist.add.assert_called_once_with("token_to_revoke")
+        self.mock_token_blacklist.add.assert_called_once()
+        assert self.mock_token_blacklist.add.call_args.args == ("token_to_revoke",)
+
+    async def test_logout_blacklist_ttl_follows_token_remaining_lifetime(self):
+        """黑名单条目存活时间等于各令牌的剩余有效期.
+
+        固定 24 小时会让长效 refresh token（有效期 7 天）在条目过期后重新可用——登出吊销出现绕过窗口。
+        """
+        now = datetime.now(UTC)
+        self.mock_jwt.get_expires_at.side_effect = lambda token: {
+            "access": now + timedelta(hours=2),
+            "refresh": now + timedelta(days=6, hours=23),
+        }[token]
+
+        await self.service.logout("access", "refresh")
+
+        ttls = {call.args[0]: call.kwargs["ttl"] for call in self.mock_token_blacklist.add.await_args_list}
+        assert abs(ttls["access"] - timedelta(hours=2)) < timedelta(seconds=5), ttls
+        assert abs(ttls["refresh"] - timedelta(days=6, hours=23)) < timedelta(seconds=5), ttls
+
+    @pytest.mark.parametrize("expires_at_offset", [None, timedelta(minutes=-1)], ids=["invalid", "expired"])
+    async def test_logout_skips_blacklisting_when_token_need_no_revocation(self, expires_at_offset):
+        """无效（取不到过期时间）或已过期的令牌无需吊销（不写黑名单条目）."""
+        self.mock_jwt.get_expires_at.return_value = None if expires_at_offset is None else datetime.now(UTC) + expires_at_offset
+
+        await self.service.logout("access_to_skip")
+
+        self.mock_token_blacklist.add.assert_not_called()
 
     async def test_logout_no_blacklist(self):
         """logout() does nothing when no blacklist configured."""

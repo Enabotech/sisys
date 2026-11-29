@@ -147,6 +147,57 @@ class TestJWTServiceVerification:
             self.jwt_service.verify_refresh_token(token)
 
 
+class TestJWTExpiresAt:
+    """读取令牌过期时间（登出吊销按令牌剩余有效期设置黑名单存活时间的依据）."""
+
+    def setup_method(self):
+        """Set up test fixtures."""
+        self.jwt_service = JWTService(
+            AuthConfig(
+                jwt_secret_key="test-secret-key-at-least-32-characters-long!",  # pragma: allowlist secret
+                jwt_algorithm="HS256",
+                jwt_expiration_hours=24,
+                jwt_refresh_expiration_days=7,
+            )
+        )
+
+    def test_access_and_refresh_token_expiration_are_readable(self):
+        """access（24 小时）与 refresh（7 天）令牌的过期时间均可读取——不校验令牌类型."""
+        user_id = uuid4()
+        now = datetime.now(UTC)
+
+        access_expires = self.jwt_service.get_expires_at(
+            self.jwt_service.create_access_token(user_id=user_id, username="u", roles=[])
+        )
+        refresh_expires = self.jwt_service.get_expires_at(self.jwt_service.create_refresh_token(user_id=user_id))
+
+        assert abs((access_expires - now) - timedelta(hours=24)) < timedelta(minutes=1)
+        assert abs((refresh_expires - now) - timedelta(days=7)) < timedelta(minutes=1)
+
+    @pytest.mark.parametrize("token_kind", ["garbage", "expired", "wrong-signature"])
+    def test_unusable_token_returns_none(self, token_kind):
+        """无效、已过期或签名不符的令牌返回 None（无需吊销）."""
+        if token_kind == "garbage":
+            token = "not-a-jwt"
+        else:
+            minted_by = self.jwt_service
+            if token_kind == "wrong-signature":
+                minted_by = JWTService(
+                    AuthConfig(
+                        jwt_secret_key="another-secret-key-at-least-32-characters-long!!",  # pragma: allowlist secret
+                        jwt_algorithm="HS256",
+                    )
+                )
+            token = minted_by.create_access_token(
+                user_id=uuid4(),
+                username="u",
+                roles=[],
+                expires_delta=timedelta(seconds=-5) if token_kind == "expired" else None,
+            )
+
+        assert self.jwt_service.get_expires_at(token) is None
+
+
 class TestTokenPayloadMethods:
     """Tests for TokenPayload value object methods."""
 

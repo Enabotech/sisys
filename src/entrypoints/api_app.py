@@ -101,11 +101,10 @@ def create_app() -> FastAPI:
 
     resolver = get_resolver()
 
-    # 进程内常量目录装配期装载：tool_repository 为进程级 InMemory 仓储（SCOPED 但
-    # clear_scoped 生产未接线），首个请求前未装载则 plan generate / agent run 按
-    # 名查工具必然 380——前者工具步静默降级（HTTP 仍 200）、后者含工具步直接 404。
-    # 此处为 REST 入口的权威装载点（tool 端点内的幂等重注册仅为不经 create_app
-    # 装配时的自足性）
+    # 进程内常量目录装配期装载：tool_repository 为进程级 InMemory 仓储，首个请求前
+    # 未装载则 plan generate / agent run 按名查工具必然 380——前者工具步静默降级
+    # （HTTP 仍 200）、后者含工具步直接 404。工具目录现由组合根的工具仓储工厂在构造期
+    # 播种（入口无关不变量）；此处为 REST 入口的纵深防线，幂等重注册已满额的目录无副作用
     resolver.resolve("tool_registry_service").register_all()
 
     # 注册统一异常处理器（:116 exception_metrics 接线——Story 7-2 Subtask 1.3

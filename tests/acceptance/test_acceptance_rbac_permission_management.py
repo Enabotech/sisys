@@ -551,8 +551,13 @@ def submit_refresh_token_request(auth_service, context, event_loop):
 
 
 @when("提交登出请求")
-def submit_logout_request(auth_service, context, event_loop):
-    """Submit logout request."""
+def submit_logout_request(auth_service, context, event_loop, request):
+    """登出，并把吊销写入的黑名单键登记为用例收尾清理（后续步骤断言失败同样执行）."""
+    import hashlib
+
+    from src.infrastructure.security.token_blacklist import BLACKLIST_KEY_PREFIX
+    from tests.utils.side_effect_cleanup import _redis_client, run_coroutine
+
     token = context.get("logged_in_token")
     if not token:
         context["logout_error"] = "No token"
@@ -568,6 +573,21 @@ def submit_logout_request(auth_service, context, event_loop):
     except Exception as e:
         context["logout_success"] = False
         context["logout_error"] = e
+
+    key = f"{BLACKLIST_KEY_PREFIX}{hashlib.sha256(token.encode()).hexdigest()}"
+
+    def _cleanup_blacklist_key() -> None:
+        # 独立事件循环 + 独立客户端——收尾阶段场景循环可能已关闭
+        async def _delete() -> None:
+            client = _redis_client()
+            try:
+                await client.delete(key)
+            finally:
+                await client.aclose()
+
+        run_coroutine(_delete())
+
+    request.addfinalizer(_cleanup_blacklist_key)
 
 
 # ===================================================================
@@ -751,24 +771,16 @@ def verify_token_blacklisted(context, resolver: "Resolver", event_loop):
 
 
 @then("后续使用该 token 的请求被拒绝")
-def verify_token_rejected(context, auth_service, resolver: "Resolver", event_loop):
-    """已登出的 token 再校验被拒；断言后清除黑名单键（自包含）.
+def verify_token_rejected(context, auth_service, event_loop):
+    """已登出的 token 再校验被拒（Token has been revoked）.
 
     登出场景的令牌是合成签发（无对应用户行），本步骤直接走认证服务的令牌校验——受保护端点的
-    认证依赖即此路径。
+    认证依赖即此路径。黑名单键由登出步骤登记的收尾清理负责删除。
     """
-    import hashlib
-
     from src.domain.exceptions import AuthenticationError
-    from src.infrastructure.security.token_blacklist import BLACKLIST_KEY_PREFIX
 
-    token = context["logged_in_token"]
     with pytest.raises(AuthenticationError, match="revoked"):
-        event_loop.run_until_complete(auth_service.verify_token(token))
-
-    key = f"{BLACKLIST_KEY_PREFIX}{hashlib.sha256(token.encode()).hexdigest()}"
-    deleted = event_loop.run_until_complete(resolver.resolve("redis_client").delete(key))
-    assert deleted == 1, f"黑名单键清理失效: {key}"
+        event_loop.run_until_complete(auth_service.verify_token(context["logged_in_token"]))
 
 
 # ===================================================================

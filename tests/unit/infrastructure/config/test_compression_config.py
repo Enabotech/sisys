@@ -29,9 +29,18 @@ class TestCompressionConfig:
 
     def test_env_override(self) -> None:
         """环境变量覆盖生效."""
-        with patch.dict(os.environ, {"COMPRESSION_LLM_MAX_TOKENS": "8192", "COMPRESSION_LLM_TIMEOUT": "30.5"}, clear=True):
+        with patch.dict(
+            os.environ,
+            {
+                "COMPRESSION_LLM_MAX_TOKENS": "8192",
+                "COMPRESSION_LLM_RECOMPRESS_MAX_TOKENS": "2000",
+                "COMPRESSION_LLM_TIMEOUT": "30.5",
+            },
+            clear=True,
+        ):
             config = CompressionConfig.from_env()
         assert (config.llm_max_tokens, config.llm_timeout) == (8192, 30.5)
+        assert config.llm_recompress_max_tokens == 2000
 
     @pytest.mark.parametrize(
         ("env", "fragment"),
@@ -40,8 +49,15 @@ class TestCompressionConfig:
             ({"COMPRESSION_LLM_TIMEOUT": "soon"}, "COMPRESSION_LLM_TIMEOUT"),
             ({"COMPRESSION_LLM_MAX_TOKENS": "0"}, "正数"),
             ({"COMPRESSION_LLM_TIMEOUT": "-1"}, "正数"),
+            ({"COMPRESSION_LLM_RECOMPRESS_MAX_TOKENS": "-5"}, "正数"),
         ],
-        ids=["max-tokens-unparsable", "timeout-unparsable", "max-tokens-zero", "timeout-negative"],
+        ids=[
+            "max-tokens-unparsable",
+            "timeout-unparsable",
+            "max-tokens-zero",
+            "timeout-negative",
+            "recompress-max-tokens-negative",
+        ],
     )
     def test_invalid_env_raises_configuration_error(self, env: dict[str, str], fragment: str) -> None:
         """无法解析或不为正数的取值 fail-loud——不静默回落默认（预算错配会让压缩链整体失败或超支）."""
@@ -69,8 +85,16 @@ class TestContextCompressorWiring:
         resolver = get_resolver()
         resolver.clear_scoped()
         try:
-            with patch.dict(os.environ, {"COMPRESSION_LLM_MAX_TOKENS": "1234", "COMPRESSION_LLM_TIMEOUT": "7.5"}):
+            with patch.dict(
+                os.environ,
+                {
+                    "COMPRESSION_LLM_MAX_TOKENS": "1234",
+                    "COMPRESSION_LLM_RECOMPRESS_MAX_TOKENS": "900",
+                    "COMPRESSION_LLM_TIMEOUT": "7.5",
+                },
+            ):
                 compressor = resolve("context_compressor")
             assert (compressor._llm_max_tokens, compressor._llm_timeout) == (1234, 7.5)
+            assert compressor._llm_recompress_max_tokens == 900
         finally:
             resolver.clear_scoped()

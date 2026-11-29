@@ -176,7 +176,12 @@ _AUDIT_PATHS: tuple[str, ...] = (
     "/audit/archive/status",
     "/audit/archive",
 )
-_RECONCILED_PATHS: tuple[str, ...] = tuple(dict.fromkeys((*_NEW_PATHS, "/documents/{document_id}/versions", *_AUDIT_PATHS)))
+# 认证族登出/刷新：登出吊销语义与可选请求体形态经代码审查订正后纳入对账域（其余认证路径不入）
+_AUTH_PATHS: tuple[str, ...] = ("/auth/logout", "/auth/refresh")
+
+_RECONCILED_PATHS: tuple[str, ...] = tuple(
+    dict.fromkeys((*_NEW_PATHS, "/documents/{document_id}/versions", *_AUDIT_PATHS, *_AUTH_PATHS))
+)
 # 7-2 新增路由族前缀——运行时在这些前缀下出现的端点必须有 yaml 契约（防新增端点漏登记）
 _REST_FAMILY_PREFIXES: tuple[str, ...] = (
     "/api/v1/plans",
@@ -188,12 +193,24 @@ _REST_FAMILY_PREFIXES: tuple[str, ...] = (
     "/api/v1/documents/{document_id}/parse",
     "/api/v1/documents/{document_id}/versions",
     "/api/v1/audit",
+    "/api/v1/auth/logout",
+    "/api/v1/auth/refresh",
 )
 
 
+def _sole_non_null_variant(node: dict) -> Any | None:
+    """anyOf/oneOf 仅含一个非 null 分支时返回该分支（可选请求体等可空包装形态），否则 None."""
+    for keyword in ("anyOf", "oneOf"):
+        variants = [variant for variant in node.get(keyword, []) if isinstance(variant, dict) and variant.get("type") != "null"]
+        if len(variants) == 1 and len(node.get(keyword, [])) > 1:
+            return variants[0]
+    return None
+
+
 def _resolve_schema(spec: dict, node: Any) -> Any:
-    """解 $ref（含单元素 allOf 包装——FastAPI 对带标题模型的包装形态）到实体 schema."""
+    """解 $ref 与包装（单元素 allOf、可空 anyOf/oneOf——FastAPI 对带标题或可选请求体的包装形态）到实体 schema."""
     while isinstance(node, dict):
+        variant = _sole_non_null_variant(node)
         if "$ref" in node:
             target: Any = spec
             for part in str(node["$ref"])[2:].split("/"):
@@ -201,6 +218,8 @@ def _resolve_schema(spec: dict, node: Any) -> Any:
             node = target
         elif len(node.get("allOf", [])) == 1:
             node = node["allOf"][0]
+        elif variant is not None:
+            node = variant
         else:
             break
     return node
@@ -383,6 +402,18 @@ class TestRuntimeOpenApiReconciliation:
         body_f["properties"]["mode"] = {"anyOf": [{"type": "null"}, {"enum": ["override", "replay"]}]}
         sample_f["paths"]["/api/v1/x"]["get"]["parameters"][0]["schema"] = {"anyOf": [{"type": "null"}, {"enum": ["b", "a"]}]}
         assert _structure_diffs(yaml_spec, sample_f, "/x") == []
+
+        # 可空包装：运行时把可选请求体写成 anyOf[模型, null]——解包后与 yaml 的裸对象一致零差；
+        # 包装内丢失 additionalProperties 仍须被抓出
+        sample_g: dict = _consistent_sample()
+        request_body = sample_g["paths"]["/api/v1/x"]["post"]["requestBody"]["content"]["application/json"]
+        request_body["schema"] = {"anyOf": [request_body["schema"], {"type": "null"}], "title": "Request"}
+        assert _structure_diffs(yaml_spec, sample_g, "/x") == []
+
+        sample_h: dict = copy.deepcopy(sample_g)
+        sample_h["components"]["schemas"]["Body"].pop("additionalProperties")
+        diffs_h = _structure_diffs(yaml_spec, sample_h, "/x")
+        assert [d.startswith("请求体") for d in diffs_h] == [True], diffs_h
 
     @pytest.mark.parametrize("yaml_path", _RECONCILED_PATHS)
     def test_path_structure_matches_runtime(self, runtime_spec: dict[str, Any], yaml_path: str) -> None:

@@ -167,3 +167,18 @@ class JWTService:
             return claims.get("jti")
         except JWTError:
             return None
+
+    def get_expires_at(self, token: str) -> datetime | None:
+        """读取令牌的过期时间（access 与 refresh 令牌通用，不校验令牌类型）
+
+        Args:
+            token: JWT token 字符串
+
+        Returns:
+            过期时间（UTC）；签名无效或已过期的令牌返回 None（已过期令牌无需吊销）
+        """
+        try:
+            claims = jwt.decode(token, self._secret_key, algorithms=[self._algorithm])
+        except JWTError:
+            return None
+        return datetime.fromtimestamp(claims["exp"], tz=UTC)
