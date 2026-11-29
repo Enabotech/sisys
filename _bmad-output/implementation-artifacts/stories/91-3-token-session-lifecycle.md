@@ -27,14 +27,15 @@
 1. **刷新令牌是静态的**：`AuthServiceImpl.refresh_token`（`src/infrastructure/security/auth_service_impl.py:250-305`）只签发新访问令牌（L301），刷新令牌本身 7 天内（`jwt_refresh_expiration_days=7`）可反复使用；`/auth/refresh` 响应不含刷新令牌（`src/interfaces/api/auth.py:292-301`）。
 2. **轮换骨架是死代码**：认证服务已预留 `refresh_token_store` 协作位与重用检测分支（L270-279），但全仓无该端口的 Protocol、无实现、无注册；组合根只注入到 `token_blacklist`（`src/composition_root.py:515-530`）。
 3. **「仅接入存储」不可行**：刷新令牌不轮换时，接入重用检测后合法用户第二次刷新就会被判为重用——必须同改端口签名（`refresh_token(...) -> str`，`src/domain/ports/auth_service.py:70`）、端点响应与 OpenAPI 契约。
-4. **现有「令牌族」按用户而非按会话**：`_revoke_user_token_family`（L341-361）只把该用户的刷新令牌 jti 标记为已用，不拉黑访问令牌；访问令牌的声明里没有 jti 与会话标识（`jwt_service.py:60-66`），已签发的访问令牌在到期前仍然有效。
-5. **会话超时未生效**：`session_timeout_minutes=30`（`src/infrastructure/config/auth.py:44`，环境变量 L81）在 `src/` 内除定义、文档、repr 与读取外零消费点，`validate()`（L84-103）不校验该项；唯一「实现」是等保测试类内自证的判定函数（`tests/unit/infrastructure/security/test_dengbao_compliance.py:221`）；RBAC 验收的「会话超时验证」场景（`.feature:225`）校验步骤是空操作（`.py:1710-1713`）。
+4. **现有「令牌族」按用户而非按会话**：`_revoke_user_token_family`（L341-361）只把该用户的刷新令牌 jti 标记为已用，不拉黑访问令牌；访问令牌的声明里没有 jti 与会话标识（`jwt_service.py:95-101`），已签发的访问令牌在到期前仍然有效。
+5. **会话超时未生效**：`session_timeout_minutes=30`（`src/infrastructure/config/auth.py:44`，环境变量 L81）在 `src/` 内除定义、文档、repr 与读取外零消费点，`validate()`（L84-103）不校验该项；唯一「实现」是等保测试类内自证的判定函数（`tests/unit/infrastructure/security/test_dengbao_compliance.py:221`）；RBAC 验收的「会话超时验证」场景（`.feature:226`）校验步骤是空操作（`.py:1725-1728`）。
 6. **角色只在两个时点进入令牌**：登录（L130）与刷新（L298）；`verify_token`（L232-248）不重载角色。仓内授权判定全部按角色名进行（`current_user.has_any_role(...)`，`src/interfaces/api/` 共 6 处），权限串不参与判定；用户角色分配的写路径是 `PermissionServiceImpl.assign_role/revoke_role`（`src/infrastructure/security/permission_service_impl.py:115`、`:139`），`RoleService` 没有分配/撤销用户角色的方法。
 7. **签发在应用侧、网关只验签**：`_bmad-output/planning-artifacts/or.md:72`「接收登录命令，验证用户凭证，加载 RBAC 权限，生成 JWT 令牌」；`docs/architecture/arch-appendix.md:1134` 网关职责为「提取 JWT → 验证 → 注入 X-Tenant-ID」。ADR-010（`docs/architecture/architecture.md:545-555`）对认证只有「统一认证（OAuth 2.1/JWT）」一行，未写签发与校验分层。
 8. **休眠的绕过路径**：`src/infrastructure/security/permission_middleware.py:61` 直连 `jwt_service.verify_token`，不经认证服务（当前无路由引用；测试 `tests/unit/infrastructure/security/test_permission_middleware.py` 19 用例）。
 9. **存储不可达的错误形态失真**：认证依赖把存储异常包成 401「Invalid or expired token」（`src/interfaces/api/auth.py:196-201`）——行为 fail-closed，但运维会误判为令牌问题；`ServiceUnavailableError → 503` 的映射已存在（`src/interfaces/api/exception_handlers.py:223`）。
 10. **业界规范**：OAuth 2.1 草案与 RFC 9700 均要求以「刷新令牌轮换」或「发送方约束」检测重放，检测到重用须吊销有效的刷新令牌及其授权；RFC 9700 建议刷新令牌随客户端不活跃而过期；OWASP 要求空闲超时在服务端强制、权限级别变更后更新会话（来源见 Dev Notes「最新技术要点」）。
 11. **合规定位**：令牌轮换在 PRD、`epics_v1.0.md` 与架构文档中零命中——本 Story 是安全加固与技术债清偿，不是合规强制项；会话超时是 Story 1.12 由「等保身份鉴别」派生的验收项。
+12. **令牌黑名单以令牌字节的哈希为键，可被非规范编码绕过**：python-jose 容忍同一个令牌的多种非规范写法（签名段补等号、夹带等长杂质、仅改末字符尾位），验签照常通过而字节不同——登出吊销整体可被绕过（7-2-DF35·P1，同日热修：`JWTService._decode` 先做规范编码校验，`jwt_service.py:47-69`）。会话记录以签名载荷内的会话标识为键，不受编码变体影响。
 
 ---
 
@@ -104,7 +105,7 @@
 
 **验证标准/Validation Criteria:**
 - [ ] 登出后访问令牌访问受保护端点 401；刷新令牌换发 401；会话记录在 Redis 中不存在
-- [ ] 令牌黑名单机制（`token_blacklist` 端口、`RedisTokenBlacklist` 及其注册）随本 Story 移除，全仓零残留（`grep -rn "token_blacklist\|TokenBlacklist\|BLACKLIST_KEY_PREFIX" src/ tests/` 零命中）
+- [ ] 令牌黑名单机制（`token_blacklist` 端口、`RedisTokenBlacklist` 及其注册）随本 Story 移除，全仓零残留（`grep -rn "token_blacklist\|TokenBlacklist\|BLACKLIST_KEY_PREFIX" src/ tests/` 零命中）；**不与令牌撤销名单并存**（用户裁定 2026-11-29，依据见 Dev Notes「关键架构决策」DC-1）
 - [ ] 本 Story 部署前签发的令牌（无会话标识声明）一律判为无效，用户须重新登录
 
 ### AC-6: 认证存储不可达时的错误形态
@@ -153,7 +154,7 @@
 - [ ] 新增值对象 `AuthSession`（frozen dataclass，`src/domain/entities/auth_session.py`，仅标准库）：`session_id: UUID`、`user_id: UUID`、`username: str`、`issued_at: datetime`、`last_activity_at: datetime`、`absolute_expires_at: datetime`、`refresh_jti_current: str`、`refresh_jti_previous: str | None`、`refresh_previous_retired_at: datetime | None`、`roles: tuple[str, ...]`、`user_role_version: int`
 - [ ] 新增结果类型（定义在端口模块，仅标准库）：`SessionTouchResult`（`ACTIVE` / `MISSING` / `IDLE_EXPIRED` / `ABSOLUTE_EXPIRED`）、`SessionTouchOutcome`（frozen dataclass：`status: SessionTouchResult`、`session: AuthSession | None`——仅 `ACTIVE` 时非 None，携带 `absolute_expires_at` 等快照）、`RefreshRotationResult`（`ROTATED` / `SESSION_MISSING` / `RETIRED_IN_REPLAY_WINDOW` / `REUSE_DETECTED`）
 - [ ] `TokenPayload`（`src/domain/value_objects/token_payload.py:17-33`）新增带缺省值的 `session_id: UUID | None = None` 与 `jti: str | None = None`；`from_jwt_claims`（L48）同步映射
-- [ ] JWT 声明：访问令牌在现有声明上增加 `jti` 与 `sid`（`src/infrastructure/security/jwt_service.py:60-66`）；刷新令牌增加 `sid`（L90-96，`jti` 已有）
+- [ ] JWT 声明：访问令牌在现有声明上增加 `jti` 与 `sid`（`src/infrastructure/security/jwt_service.py:95-101`）；刷新令牌增加 `sid`（L125-131，`jti` 已有）；解码统一经 `_decode`（L47-69，含规范编码校验）——新增的声明读取方法不得绕过它直接调用 `jwt.decode`
 
 #### 统一端口定义注册与管理 (Port Contract)
 - [ ] 端口契约定义位于 `src/domain/ports` 与 `src/application/ports`
@@ -287,8 +288,8 @@
 | 角色撤销后在用访问令牌即时失去对应权限 | Edge | AC-4 | 新增 |
 | 认证存储不可达时抛出服务不可用异常 | Edge | AC-6 | 新增（服务级 BDD：真实 `RedisAuthSessionStore` 持指向不可达端点的真实 Redis 客户端，断言抛 `ServiceUnavailableError`——不使用替身；503 状态码映射由单测 `test_auth_dependency.py` 覆盖） |
 | 刷新令牌获取新 access token（既有，`.feature:62`） | 改写 | AC-1 | 步骤 `.py:533-550` 与断言 `:744`（现断言返回值为 str）改为断言得到访问令牌**与新的刷新令牌** |
-| 登出使 token 失效（既有，`.feature:73`） | 改写 | AC-5 | 两个 Then 改为「该会话被吊销」「会话内访问令牌与刷新令牌均被拒绝」；步骤 `.py:762`、`:774` 改断会话记录不存在与校验被拒；「提交登出请求」步骤（`.py:553-575`）移除对令牌黑名单键前缀的引用（L558） |
-| 会话超时验证（既有，`.feature:225`） | 改写 | AC-3 | `.py:1571-1574`、`:1650-1663`、`:1710-1713`、`:1747-1751` 四个空操作/弱断言步骤补实为真实行为断言 |
+| 登出使 token 失效（既有，`.feature:73`） | 改写 | AC-5 | 两个 Then 改为「该会话被吊销」「会话内访问令牌与刷新令牌均被拒绝」；步骤 `.py:762`、`:774` 改断会话记录不存在与校验被拒；「提交登出请求」步骤（`.py:553-575`）移除对令牌黑名单键前缀的引用（L558）；第三个 Then「该 token 的非规范编码变体同样被拒绝」（`.feature:78`，步骤 `.py:786`）**保留**——规范编码校验不随黑名单移除 |
+| 会话超时验证（既有，`.feature:226`） | 改写 | AC-3 | `.py:1586-1589`、`:1665-1678`、`:1725-1728`、`:1762-1766` 四个空操作/弱断言步骤补实为真实行为断言 |
 | 源码交付完成清单确认 / 测试交付完成清单确认 | 收尾 | 全部 | 新增（Task 6） |
 
 **BDD 步骤实现约束：**
@@ -359,7 +360,7 @@
 | **TDD 领域异常测试** | 编码子域范围 | 子域范围/继承链一致性 | `tests/unit/domain/exceptions/test_code_ranges.py` | 回归 |
 | **SDD 架构验证** | 认证入口单一化、版本递增接线、`token_blacklist` 零残留、新端口只经组合根装配 | import 级与 AST 守护 | `tests/unit/architecture/test_arch_auth_session.py` | Task 5 |
 | **集成测试** | 会话存储真实 Redis | Lua 原子性（并发轮换恰一成功）、TTL、宽限窗 | `tests/integration/test_integration_auth_session.py` | Task 1、Task 2 |
-| **集成测试** | 认证真实链 | 登录→刷新轮换→登出→会话吊销；角色撤销即时生效 | `tests/integration/test_integration_rest_api.py`（`TestLoginTokenRealChain`，既有 `_login_headers` L295-303） | Task 2、Task 3、Task 4 |
+| **集成测试** | 认证真实链 | 登录→刷新轮换→登出→会话吊销；角色撤销即时生效 | `tests/integration/test_integration_rest_api.py`（`TestLoginTokenRealChain`，既有 `_login_headers` L296-304） | Task 2、Task 3、Task 4 |
 
 > `tests/unit/infrastructure/security/test_token_blacklist.py`、`test_dengbao_compliance.py::TestSessionTimeout`（L193，含 `_is_session_expired` L221）随对应实现移除或改写，不得保留自证用例。
 
@@ -611,7 +612,7 @@
 | 阶段 | 动作 |
 |------|------|
 | 🔴 红 | 编写 `test_permission_middleware.py`（已吊销会话的令牌被拒绝——断言中间件经认证服务校验）；更新 `test_port_contract_auth_security.py`（两个新端口；删除令牌黑名单用例） |
-| 🟢 绿 | 中间件改经认证服务校验；组合根注册两个新端口并向 `auth_service` 注入（含 `event_publisher`）；移除令牌黑名单端口、实现、注册与测试 |
+| 🟢 绿 | 中间件改经认证服务校验；组合根注册两个新端口并向 `auth_service` 注入（含 `event_publisher`）；移除令牌黑名单端口（`src/domain/ports/token_blacklist.py`）、实现（`src/infrastructure/security/token_blacklist.py`）、注册与测试（`tests/unit/infrastructure/security/test_token_blacklist.py`、契约用例 `TestTokenBlacklistPort`）；删除随黑名单失去唯一消费点的 `JWTService.get_expires_at`（`jwt_service.py:208`）及其用例 `TestJWTExpiresAt`——**保留** `_decode` 的规范编码校验与 `TestJWTCanonicalEncoding`（仅删其中对 `get_expires_at` 的两处断言，L238、L250） |
 | 🟡 变异 | 让中间件重新直连 JWT 服务 → 已吊销令牌被拒的用例必红 → 还原 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；全仓 grep 令牌黑名单零残留 |
 
@@ -672,7 +673,7 @@
 - [ ] Subtask 6.2: 场景 2 — 验证 `tests/unit`、`tests/integration`、`tests/contracts`、`tests/acceptance` 完成清单的逐项确认
 - [ ] Subtask 6.3: 运行开发结束验收测试并确认通过
 - [ ] Subtask 6.4: 运行四目录全量回归（`pytest tests/unit tests/integration tests/acceptance tests/contracts -n 6`）、`ruff check`、`mypy`
-- [ ] Subtask 6.5: 台账核销——`deferred-work.md` 的 `7-2-DF31`/`DF32`/`DF33` 标注已清偿；`stories/1-9-*.md:188` 与 `:1008`、`stories/1-12-*.md:97` 就地加注承接结果（1.9 的会话超时勾选自本 Story 起才成立）；`7-3 立项前置清单`（`deferred-work.md:514`）第④条标注「分层决策已落档」
+- [ ] Subtask 6.5: 台账核销——`deferred-work.md` 的 `7-2-DF31`/`DF32`/`DF33` 标注已清偿；`stories/1-9-*.md:188` 与 `:1008`、`stories/1-12-*.md:97` 就地加注承接结果（1.9 的会话超时勾选自本 Story 起才成立）；`7-3 立项前置清单`（`deferred-work.md:515`）第④条标注「分层决策已落档」；`7-2-DF35`（`deferred-work.md:507`）标注「未了结部分随黑名单移除了结」
 
 **完成标准/Definition of Done:**
 - [ ] `src` 完成清单已逐项验证确认
@@ -701,7 +702,7 @@
 | 方案 | 优点 | 缺点 | 评分 |
 |------|------|------|------|
 | **DC-1 服务端会话记录（选中）**：每次登录建会话，访问令牌与刷新令牌携带会话标识；校验、空闲超时、轮换、重用检测、族吊销、角色快照统一落在会话记录上 | 一处状态解决全部五项缺口；族吊销天然闭合（删会话即全部令牌失效）；可移除逐令牌黑名单 | 每个受保护请求增加一次 Redis 往返；Redis 成为全部受保护端点的硬依赖（fail-closed，不可达即 503） | ✅ 9/10 |
-| 备选 A：在现有令牌黑名单上扩展（给访问令牌加 jti，逐个拉黑） | 复用既有黑名单 | 族吊销须枚举会话内全部已签发访问令牌；空闲超时与角色快照仍需另一份状态——最终维护两套机制 | 5/10 |
+| 备选 A：在现有令牌黑名单上扩展（给访问令牌加 jti，逐个拉黑），或与 DC-1 并存（会话记录管会话、名单管单个令牌） | 复用既有黑名单；并存时可在不终止会话的前提下作废单个访问令牌 | 族吊销须枚举会话内全部已签发访问令牌；空闲超时与角色快照仍需另一份状态——两套状态、两条故障路径；现有黑名单以令牌字节哈希为键，实测可被非规范编码绕过（7-2-DF35）；并存的唯一独立用途在本仓由 DC-3 的角色版本号覆盖 | 5/10 |
 | 备选 B：仅刷新令牌轮换 + jti 登记，访问令牌保持无状态 | 改动最小 | 族吊销对访问令牌无效（24 小时窗口仍在）；空闲超时与角色撤销无法实现 | 4/10 |
 | **DC-2 宽限窗内重放只拒绝不吊销（选中）**：上一任刷新令牌在宽限窗（缺省 30 秒）内重放→401 且会话保留 | 消除「两个并发刷新请求把合法用户踢下线」的竞态；实现简单（不缓存令牌明文） | 窗口内 stolen-previous-token 的重放不触发告警 | ✅ 8/10 |
 | 备选：严格模式（任何重放即吊销）+ 可配置 | 安全性最高 | 并发刷新即误吊销；第三方集成方普遍多 worker 共享令牌 | 5/10 |
@@ -710,6 +711,8 @@
 | 备选：角色与用户各设版本键 | 可区分「角色权限串变更」 | 仓内授权判定只看角色名（权限串不参与），角色版本无判定路径——纯多余状态 | 3/10 |
 | **DC-4 Lua 脚本保证原子性（选中）**：`touch` 与 `rotate_refresh` 各一个脚本，比较与写入同次执行 | 并发刷新恰一成功；单次往返 | 脚本需经真实 Redis 集成测试覆盖（fakeredis 经 lupa 可执行 Lua，单测可用） | ✅ 9/10 |
 | 备选：`WATCH/MULTI/EXEC` 事务重试 | 无脚本 | 并发竞争下重试循环；仓内先例是 `pipeline(transaction=True)` 与 Lua 并存 | 6/10 |
+
+**用户裁定（2026-11-29）**：令牌黑名单不保留、不与会话记录并存——DC-1 按「会话记录为唯一权威」实施，登出吊销的失效传导靠会话不存在，不逐个写名单。业界并存的形态是「令牌级撤销名单管单个令牌、会话级状态管整个登录」并配以级联规则（见「最新技术要点」）；它面向的是授权服务器与资源服务器分离（自包含令牌的即时撤销只能靠后端交互）、或需要单独作废访问令牌的场景，本仓签发方与资源方同进程，角色变更又由版本号覆盖。若日后出现「不终止会话、只作废某个访问令牌」的业务需求，另立故事按 OWASP 以 `jti`＋`iss` 为键实现，不复活哈希键实现。
 
 **设计要点（实现须遵守）：**
 - **时间**：认证服务的「当前时间」经构造参数注入（`clock: Callable[[], datetime]`，缺省本机 UTC 时间）；Redis 脚本内的时间由调用方传入，不使用 Redis 服务器时间——保证判定可测且与应用时钟一致
@@ -733,6 +736,9 @@
 | redis-py 5.3.1 | `pipeline(transaction=True)` 即 MULTI/EXEC；`register_script` 返回的 `Script` 对象在 NOSCRIPT 时自动加载；`set(ex=timedelta)` 内部按 `int(total_seconds())` 截断 | https://github.com/redis/redis-py/blob/v5.3.1/redis/client.py 、https://github.com/redis/redis-py/blob/v5.3.1/redis/commands/core.py |
 | 破坏性变更告知 | 业界机制为 `Deprecation`（RFC 9745）与 `Sunset`（RFC 8594）头——本 Story 因无外部集成方不做弃用期，登记 OD-1 | https://www.rfc-editor.org/rfc/rfc9745.txt 、https://www.rfc-editor.org/rfc/rfc8594.txt |
 | 角色/权限变更时效 | 大型身份平台的连续访问评估存在事件传播延迟（可达 15 分钟）；把权限放进令牌是「少查库」与「时效」之间的权衡——本 Story 取「版本键 + 下一次请求生效」 | https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-continuous-access-evaluation |
+| 撤销的两个粒度 | 撤销刷新令牌应连带撤销同一授权下的访问令牌，撤销访问令牌可级联到刷新令牌；自包含访问令牌的即时撤销可经授权服务器与资源服务器之间的后端交互实现，另一设计选择是签发短寿访问令牌——撤销所需的状态与通信开销最终取决于所要的安全属性 | RFC 7009 §2.1、§3，https://www.rfc-editor.org/rfc/rfc7009.txt |
+| 业界并存的形态 | 撤销访问令牌不撤销关联的刷新令牌，撤销刷新令牌则连带撤销关联的访问令牌；撤销访问令牌可强制客户端换发新令牌以反映用户资料变更——即「令牌级名单管单个令牌、会话级状态管整个登录」 | Okta「Revoke Tokens」指南，https://developer.okta.com/docs/guides/revoke-tokens/main/ |
+| 撤销名单的键 | 名单不得以令牌原文或其哈希为键（同一令牌可有多种通过验签的字节表示），应以签名载荷内的 `jti`＋`iss` 为键，条目随令牌过期清除 | OWASP JWT Cheat Sheet，https://cheatsheetseries.owasp.org/cheatsheets/JSON_Web_Token_for_Java_Cheat_Sheet.html |
 
 ### 项目结构说明 Project Structure（本 Story 相关面）
 
@@ -756,7 +762,7 @@ src/
 │   ├── config/auth.py                          # refresh_replay_window_seconds；validate 纳入 session_timeout（L44、L84-103）
 │   └── security/
 │       ├── auth_service_impl.py                # 会话化改造（L63-151、L232-361）
-│       ├── jwt_service.py                      # jti / sid 声明（L36-98）
+│       ├── jwt_service.py                      # jti / sid 声明（L71-133）；解码统一经 _decode（L47-69，规范编码校验——保留）；get_expires_at 移除（L208）
 │       ├── auth_session_store.py               # 新增：Redis 实现 + Lua 脚本
 │       ├── user_role_version_store.py           # 新增：Redis 实现
 │       ├── permission_middleware.py            # 改经认证服务校验（L61）
@@ -780,7 +786,7 @@ tests/
 │       ├── test_auth_session_store.py          # 新增
 │       ├── test_user_role_version_store.py     # 新增
 │       ├── test_auth_service_impl.py           # 扩展
-│       ├── test_jwt_service.py                 # 扩展
+│       ├── test_jwt_service.py                 # 扩展；移除 TestJWTExpiresAt，保留 TestJWTCanonicalEncoding
 │       ├── test_permission_middleware.py       # 改写
 │       ├── test_permission_service_impl.py     # 扩展（版本递增接线）
 │       ├── test_identity_compliance.py         # 去除令牌黑名单替身（L41、L53）
@@ -791,7 +797,8 @@ tests/
 │       └── test_auth_dependency.py             # 扩展
 ├── integration/
 │   ├── test_integration_auth_session.py        # 新增：真实 Redis
-│   └── test_integration_rest_api.py            # TestLoginTokenRealChain 扩展/改写（L369 起）
+│   └── test_integration_rest_api.py            # TestLoginTokenRealChain 扩展/改写（L377 起）
+├── utils/token_variants.py                     # 保留：非规范编码变体构造（规范编码校验的测试资产）
 └── acceptance/
     ├── test_acceptance_rbac_permission_management.feature   # 新增 8 场景、改写 3 场景、收尾 2 场景
     └── test_acceptance_rbac_permission_management.py
@@ -807,13 +814,15 @@ tests/
 | `auth.py:263`、`:295` `expires_in=86400` | 与配置分叉 | 按令牌有效期计算 |
 | 组合根 L515-530、L542-550 | 注入面变化 | 见「端口契约清单」 |
 | `test_auth_service_impl.py`（17 用例）、`test_identity_compliance.py`（L41、L53） | 令牌黑名单替身 | 改为会话存储替身 |
-| `test_integration_rest_api.py::test_logout_revokes_access_and_refresh_tokens`（L417 起，黑名单键与 TTL 断言 L441-464） | 黑名单不复存在 | 改写为会话语义 |
+| `test_integration_rest_api.py::test_logout_revokes_access_and_refresh_tokens`（L425 起；黑名单键构造 L452-454、存活时间断言与键清理 L479-485） | 黑名单不复存在 | 改写为会话语义；非规范编码变体断言（L460、L473-477）保留 |
+| `JWTService.get_expires_at`（`jwt_service.py:208`）与 `TestJWTExpiresAt`（`test_jwt_service.py:152`） | 唯一消费点是登出时为黑名单条目计算存活时间，黑名单移除后成为死代码 | 删除 |
+| `tests/utils/token_variants.py`（三类非规范编码变体）及其消费方：`TestJWTCanonicalEncoding`（`test_jwt_service.py:208`）、集成用例的变体断言、验收步骤「该 token 的非规范编码变体同样被拒绝」（`.py:786`、`.feature:78`） | 与黑名单无关——`JWTService._decode` 的规范编码校验是独立于吊销机制的防线（7-2-DF35） | 保留；删去 `TestJWTCanonicalEncoding` 中对 `get_expires_at` 的断言（L238、L250），`JWTService._decode` 的文档串与上述三处测试的注释均以「黑名单」为动机——改写为不依赖黑名单的表述 |
 | 验收 `.py:762`、`:774`（登出场景两步骤） | 断言黑名单端口 | 改写（场景表） |
-| RBAC 验收 `.py:1571-1574`、`:1650-1663`、`:1710-1713`、`:1747-1751` | 空操作/弱断言 | 补实（场景表） |
+| RBAC 验收 `.py:1586-1589`、`:1665-1678`、`:1725-1728`、`:1762-1766` | 空操作/弱断言 | 补实（场景表） |
 | RBAC 验收 `.py:533-550`（刷新步骤把返回值存为 `new_access_token`）与断言 `:744`（断言返回值为 str） | `refresh_token` 改返回 `AuthTokens` 后断言必红 | 改写（场景表「刷新令牌获取新 access token」） |
 | RBAC 验收 `.py:553-575`（「提交登出请求」步骤，L558 导入令牌黑名单键前缀） | 黑名单模块移除后 ImportError | 改写（场景表「登出使 token 失效」） |
 | `docs/api/openapi.yaml` L195-241、L2210 | 契约描述与必填性 | 见「API 契约」 |
-| `_admin_headers`（`test_integration_rest_api.py:306` 起）以真实 JWT 服务签发 admin 令牌、不建会话 | 令牌无会话声明→新实现下 401 | 改为经认证服务建会话后签发（或登录后写入会话记录），保持「不落角色行」的既有取舍 |
+| `_admin_headers`（`test_integration_rest_api.py:307` 起）以真实 JWT 服务签发 admin 令牌、不建会话 | 令牌无会话声明→新实现下 401 | 改为经认证服务建会话后签发（或登录后写入会话记录），保持「不落角色行」的既有取舍 |
 | `src/entrypoints/api_app.py:120` 手工构造 `RoleService`（现仅注入 role_repo 与 user_role_repo） | 新增构造参数后缺参即 TypeError | 注入 `user_role_version_store`（见「链路接线断言清单」） |
 
 ### 前一个故事学习经验 Lessons Learned from Previous Story
@@ -960,8 +969,9 @@ tests/
 
 ---
 
-**故事版本/Story Version:** v1.0.0
+**故事版本/Story Version:** v1.0.1
 **创建日期/Created:** 2026-11-29
 **最后更新/Last Updated:** 2026-11-29
 **更新说明/Description:**
+- v1.0.1: 设计裁定落档（用户裁定 2026-11-29）——令牌黑名单随本 Story 移除、不与会话记录并存（Dev Notes「关键架构决策」DC-1）；立项事实补第 12 条（7-2-DF35：哈希键黑名单可被非规范编码绕过）与三条业界依据（RFC 7009、Okta「Revoke Tokens」、OWASP JWT Cheat Sheet）；同日热修（`JWTService._decode` 规范编码校验）与台账插入后勘正行号引用 8 处（立项事实第 4、5 条，JWT 声明规范项，测试分类表集成测试行，场景表「会话超时验证」行，结构树 2 行，回归面清单 1 行）及 Subtask 6.5 的台账行号，登记随黑名单移除的 `get_expires_at` 与保留的规范编码校验资产；Subtask 6.5 补 DF35 核销。
 - v1.0.0: 创建故事文件（来源：Story 1.9 审查待实现项、Story 1.12 会话超时验收项、7-2 代码审查留项 7-2-DF31~DF33；用户裁定 2026-11-29：现在立项、范围扩大、做真正的轮换）
