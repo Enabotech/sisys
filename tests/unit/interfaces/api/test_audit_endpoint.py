@@ -383,6 +383,7 @@ class TestSearchAuditLogs:
             assert response.status_code == 400, params
             assert response.json()["error"]["code"] == "EXCEPTION_201", params
 
+    def test_search_pagination_bounds_accept_edges(self, client: TestClient) -> None:
         """分页边界值可接受：offset=0 与 limit 上限 200 均走正常检索 200；offset 上界 10000 恰过
         （加界前 offset 无上界——深翻页代价随偏移量线性增长）。"""
         response = client.get("/api/v1/audit/logs", params={"offset": 0, "limit": 200})

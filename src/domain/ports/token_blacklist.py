@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Protocol, runtime_checkable
 
 
@@ -16,11 +17,12 @@ class TokenBlacklistPort(Protocol):
     负责存储已撤销的 JWT token
     """
 
-    async def add(self, token: str) -> None:
+    async def add(self, token: str, ttl: timedelta | None = None) -> None:
         """将 token 加入黑名单
 
         Args:
             token: JWT token 字符串
+            ttl: 条目存活时间（缺省由实现决定——须覆盖令牌剩余有效期，否则被吊销的令牌会重新可用）
         """
 
     async def is_blacklisted(self, token: str) -> bool:

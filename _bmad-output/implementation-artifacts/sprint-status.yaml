@@ -28,7 +28,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-03-11
-last_updated: 2026-11-28  # 7-2 第四代码审查周期五轮收敛（Round 4 纯验证+Round 5 独立终审——review→done）
+last_updated: 2026-11-29  # 7-2 遗留项清偿两批（DF9/10a/11/12①/16/18/19——done 保持）
 project: sisys
 project_key: NOKEY
 tracking_system: file-system

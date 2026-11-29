@@ -93,7 +93,7 @@ class CreateRoleRequest(BaseModel):
         name: 角色名称
         description: 角色描述
         permissions: 权限列表
-        is_system_reserved: 兼容字段——服务端恒置 False（系统保留角色不可删除且该位不可撤销，仅经种子数据创建）
+        is_system_reserved: 兼容字段——服务端恒置 False（系统保留角色不可删除且该位不可撤销，不可经 API 创建）
     """
 
     name: str = Field(..., min_length=1, max_length=100)

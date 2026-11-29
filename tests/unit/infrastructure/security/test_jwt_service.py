@@ -7,6 +7,7 @@ TDD Phase 🔴: Tests must fail before implementation.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -174,9 +175,13 @@ class TestJWTExpiresAt:
         assert abs((access_expires - now) - timedelta(hours=24)) < timedelta(minutes=1)
         assert abs((refresh_expires - now) - timedelta(days=7)) < timedelta(minutes=1)
 
-    @pytest.mark.parametrize("token_kind", ["garbage", "expired", "wrong-signature"])
+    @pytest.mark.parametrize("token_kind", ["garbage", "expired", "wrong-signature", "missing-exp"])
     def test_unusable_token_returns_none(self, token_kind):
-        """无效、已过期或签名不符的令牌返回 None（无需吊销）."""
+        """无效、已过期、签名不符或缺少过期声明的令牌返回 None（无需吊销——缺声明不抛内置异常）。"""
+        if token_kind == "missing-exp":
+            with patch("jwt.decode", return_value={"sub": "no-exp-claim"}):
+                assert self.jwt_service.get_expires_at("any") is None
+            return
         if token_kind == "garbage":
             token = "not-a-jwt"
         else:

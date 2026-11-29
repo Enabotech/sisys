@@ -311,6 +311,7 @@ class AuthServiceImpl(AuthServicePort):
             token: 要撤销的 JWT access token
             refresh_token: 要撤销的 refresh token（可选）
         """
+        revoked: set[str] = set()
         if self._token_blacklist:
             # 黑名单条目存活时间取各令牌的剩余有效期——固定时长短于长效 refresh token（7 天）时，
             # 条目先于令牌过期，被吊销的令牌会重新可用
@@ -321,16 +322,20 @@ class AuthServiceImpl(AuthServicePort):
                 expires_at = self._jwt_service.get_expires_at(candidate)
                 if expires_at is None or expires_at <= now:
                     continue  # 无效或已过期——无需吊销
-                # 下限 1 秒：临近过期的令牌剩余有效期可能不足 1 秒，而 Redis 不接受零过期时间
-                await self._token_blacklist.add(candidate, ttl=max(expires_at - now, timedelta(seconds=1)))
+                # 下限 1 秒：临近过期的令牌剩余有效期可能不足 1 秒，而 Redis 不接受零过期时间；
+                # 再加 1 秒裕量：存储侧把存活时间截断为整秒，条目不得早于令牌过期而失效
+                await self._token_blacklist.add(
+                    candidate, ttl=max(expires_at - now, timedelta(seconds=1)) + timedelta(seconds=1)
+                )
+                revoked.add(candidate)
 
         # 发布审计事件 - 登出
         await self._publish_audit_event(
             action_type="authentication:logout",
             actor="system",  # Will be overridden by actual user ID if available
             target_resource="/api/v1/auth/logout",
-            old_value={"token_revoked": True},
-            new_value={"refresh_token_revoked": refresh_token is not None},
+            old_value={"token_revoked": token in revoked},
+            new_value={"refresh_token_revoked": refresh_token is not None and refresh_token in revoked},
         )
 
     async def _revoke_user_token_family(self, user_id: UUID) -> None:

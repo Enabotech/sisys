@@ -281,7 +281,7 @@ class TestLogoutRefreshTokenChannel:
 class TestCreateRoleSystemReservedBit:
     """创建角色的系统保留位由服务端恒置 False——不可由客户端声明.
 
-    系统保留角色不可删除，且该位一经设置不可撤销（经 API 铸造即永久占用）；仅经种子数据创建。
+    系统保留角色不可删除，且该位一经设置不可撤销（经 API 铸造即永久占用）。
     """
 
     def test_create_role_forces_system_reserved_false(self):

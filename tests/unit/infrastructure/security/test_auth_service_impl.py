@@ -268,3 +268,30 @@ class TestAuthServiceImpl:
         result = await self.service._get_user_roles(uuid4())
 
         assert result == ["admin", "user"]
+
+    async def test_logout_audit_event_reports_actual_revocation(self):
+        """审计事件如实反映吊销结果：已过期的令牌未被吊销（token_revoked 为 False），有效的
+        refresh token 被吊销（refresh_token_revoked 为 True）——修复前两者恒记 True."""
+        from src.domain.events.audit_events import AuditEvent
+
+        publisher = AsyncMock()
+        service = AuthServiceImpl(
+            jwt_service=self.mock_jwt,
+            encryption_service=self.mock_encryption,
+            user_repository=self.mock_user_repo,
+            user_role_repository=self.mock_user_role_repo,
+            login_attempt_repository=self.mock_login_attempt_repo,
+            token_blacklist=self.mock_token_blacklist,
+            refresh_token_store=self.mock_refresh_token_store,
+            event_publisher=publisher,
+        )
+        self.mock_jwt.get_expires_at.side_effect = lambda token: {
+            "expired_access": datetime.now(UTC) - timedelta(minutes=1),
+            "valid_refresh": datetime.now(UTC) + timedelta(days=6),
+        }[token]
+
+        await service.logout("expired_access", "valid_refresh")
+
+        event = publisher.publish.await_args.args[0]
+        assert isinstance(event, AuditEvent)
+        assert (event.old_value["token_revoked"], event.new_value["refresh_token_revoked"]) == (False, True)

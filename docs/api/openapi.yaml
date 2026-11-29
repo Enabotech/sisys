@@ -223,7 +223,7 @@ paths:
       tags:
         - authentication
       summary: 用户登出
-      description: 登出并吊销当前 access token（吊销后立即失效）；请求体一并提交 refresh token 时同时吊销，该 refresh token 不再能换发新令牌（未提交时 refresh token 在到期前仍有效）。无令牌时静默 204
+      description: 登出并吊销当前 access token（吊销后立即失效）；请求体一并提交 refresh token 时同时吊销，该 refresh token 不再能换发新令牌（未提交时 refresh token 在到期前仍有效）。查询串里的 refresh token 不被采纳（须置于请求体）。无令牌时静默 204
       security:
         - OAuth2: []
       requestBody:
@@ -2277,7 +2277,7 @@ components:
         is_system_reserved:
           type: boolean
           default: false
-          description: 兼容字段——服务端恒置 false；系统保留角色仅经种子数据创建（不可删除且该位不可撤销）
+          description: 兼容字段——服务端恒置 false；系统保留角色不可删除且该位不可撤销，不可经 API 创建
 
     UpdateRoleRequest:
       type: object

@@ -181,4 +181,7 @@ class JWTService:
             claims = jwt.decode(token, self._secret_key, algorithms=[self._algorithm])
         except JWTError:
             return None
-        return datetime.fromtimestamp(claims["exp"], tz=UTC)
+        exp = claims.get("exp")
+        if exp is None:
+            return None
+        return datetime.fromtimestamp(exp, tz=UTC)
