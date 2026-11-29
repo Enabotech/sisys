@@ -28,7 +28,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-03-11
-last_updated: 2026-11-29  # 7-2 遗留项清偿两批（DF9/10a/11/12①/16/18/19——done 保持）
+last_updated: 2026-11-29  # Story 91-3 令牌与会话生命周期治理立项（ready-for-dev；Epic 91 重开——来源 1-9 审查留项/1-12 会话超时/7-2 审查留项 DF31~33）
 project: sisys
 project_key: NOKEY
 tracking_system: file-system
@@ -387,31 +387,32 @@ development_status:
   90-3-uni-dual-channel-eventbus: done
   90-4-uni-async-refactor: done
   90-5-uni-storage-refactor: done
-  90-6-port-contracts-refactor: done  # 端口契约测试补全
-  90-7-transaction-subsystem-refactor: done  # 事务子系统重构（Session/UoW/Outbox/Saga）
-  90-8-workflow-agent-integration: done  # 双核引擎集成验证（PrefectEngine事件发布+验收测试）
+  90-6-port-contracts-refactor: done
+  90-7-transaction-subsystem-refactor: done
+  90-8-workflow-agent-integration: done
   epic-90-retrospective: optional
 
   # ===========================================================================
   # Epic 91: 技术债清偿专项 (2026-10-15 立项，来源 5-1 审查周期留项 D8/D11 残余)
   # ===========================================================================
-  epic-91: done  # 2/2 Story done（2026-10-15 技术债清偿）
+  epic-91: in-progress  # 2/3 Story done（2026-10-15 技术债清偿；2026-11-29 重开——91-3 令牌与会话生命周期治理立项）
   91-1-api-auth-unification: done  # API 认证守卫统一化（26 处 HTTPException → auth.py 单点 AuthenticationError；2026-10-15 实施完成）
   91-2-outbox-dead-letter-termination: done  # Outbox archived 终态 + requeue + cleanup 扩展（2026-10-15 实施完成，基于既有 PG 集成测试连 dev 5432）
+  91-3-token-session-lifecycle: ready-for-dev  # 令牌与会话生命周期治理（刷新令牌轮换+重用检测+无操作会话超时+角色撤销生效；来源 1-9 审查留项/1-12 会话超时/7-2 审查留项 DF31~33；2026-11-29 立项）
 
 # =============================================================================
-# Summary: (verified 2026-11-09 by code + tests + story files + retrospectives + Epic 6 收尾核销)
+# Summary: 2026-11-29 Epic 91 重开并立项 91-3，汇总同步更新
 # =============================================================================
 # Total Epics: 25 (Epic 0-22 + Epic 90 + Epic 91; Epic 0 含 Iteration 0 / Iteration 1)
-# Total Stories (excluding retrospectives): 201
+# Total Stories (excluding retrospectives): 202
 #   - Epic 0 Iteration 0: 3 stories (✅ done)
 #   - Epic 0 Iteration 1: 12 stories (✅ 9 done, 📋 3 ready-for-dev)
 #   - Epic 1: 23 stories (✅ done)
 #   - Epic 2: 9 stories (✅ done)
 #   - Epic 3: 14 stories (✅ done)
 #   - Epic 4: 13 stories (✅ done — 4-1 + 4-1a~4-1f 补充 6 + 4-2~4-7；Story 4.8/4.9 已迁移至 Epic 5 为 5.11/5.12)
-#   - Epic 5: 12 stories (✅ done 2026-10-30 + 终局审查五轮收敛 + 遗留项核销 R1~R5 收口 2026-10-31；retro 见 epic-5-retro-2026-10-31.md)
-#   - Epic 6: 12 stories (✅ done 2026-11-09 + 收尾核销例行盘点+授权动账四项划线；retro 见 epic-6-retro-2026-11-09.md)
+#   - Epic 5: 12 stories (✅ done)
+#   - Epic 6: 12 stories (✅ done)
 #   - Epic 7: 8 stories (📋 backlog)
 #   - Epic 8: 6 stories (📋 backlog)
 #   - Epic 9-14: 38 stories (📋 backlog, V1)
@@ -419,18 +420,18 @@ development_status:
 #   - Epic 21: 9 stories (📋 backlog, MVP P0)
 #   - Epic 22: 8 stories (📋 backlog, V1 P1)
 #   - Epic 90: 8 stories (✅ done)
-#   - Epic 91: 2 stories (✅ done)
+#   - Epic 91: 3 stories (✅ 2 done, 📋 1 ready-for-dev — 2026-11-29 重开立项 91-3)
 #
 # Status Summary:
 #   Stories:
 #     - Done: 105  (Epic 0:12 + Epic 1:23 + Epic 2:9 + Epic 3:14 + Epic 4:13 + Epic 5:12 + Epic 6:12 + Epic 90:8 + Epic 91:2)
-#     - Ready for Dev: 3 (0-17, 0-18, 0-30)
+#     - Ready for Dev: 4 (0-17, 0-18, 0-30, 91-3)
 #     - In Progress: 0
 #     - Review: 0
 #     - Backlog: 93 (Epic 7-22)
 #   Epics:
-#     - Done: 8 (Epic 1, Epic 2, Epic 3, Epic 4, Epic 5, Epic 6, Epic 90, Epic 91)
-#     - In Progress: 1 (Epic 0 — Iteration 1 剩余 0-17/0-18/0-30)
+#     - Done: 7 (Epic 1, Epic 2, Epic 3, Epic 4, Epic 5, Epic 6, Epic 90)
+#     - In Progress: 2 (Epic 0 — Iteration 1 剩余 0-17/0-18/0-30；Epic 91 — 2026-11-29 重开，91-3 ready-for-dev)
 #     - Backlog: 16 (Epic 7-20, Epic 21, Epic 22)
 #   Retrospectives:
 #     - Done: 6 (Epic 1, Epic 2, Epic 3, Epic 4, Epic 5, Epic 6)
