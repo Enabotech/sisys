@@ -93,7 +93,7 @@ class CreateRoleRequest(BaseModel):
         name: 角色名称
         description: 角色描述
         permissions: 权限列表
-        is_system_reserved: 是否为系统保留角色
+        is_system_reserved: 兼容字段——服务端恒置 False（系统保留角色不可删除且该位不可撤销，仅经种子数据创建）
     """
 
     name: str = Field(..., min_length=1, max_length=100)
@@ -376,7 +376,8 @@ def create_auth_router(
             name=request.name,
             permissions=request.permissions,
             description=request.description,
-            is_system_reserved=request.is_system_reserved,
+            # 系统保留位不可由客户端声明——经 API 创建的角色恒为非保留（保留角色不可删除且该位不可撤销）
+            is_system_reserved=False,
         )
         return RoleResponse(
             id=str(role.id) if role.id else "",

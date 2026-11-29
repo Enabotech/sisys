@@ -223,15 +223,13 @@ def fake_service(fake_repo: FakeAuditRepository) -> FakeAuditService:
     return FakeAuditService(fake_repo)
 
 
-def _make_app(repo: FakeAuditRepository, service: Any) -> FastAPI:
-    """装配仅含 audit 路由的应用（service 可为 Fake 或其包装探针）."""
+def _make_app(repo: FakeAuditRepository, service: Any, current_user: Any = _auth_override) -> FastAPI:
+    """装配仅含 audit 路由的应用（service 可为 Fake 或其包装探针；current_user 为认证用户来源）。"""
     application = FastAPI()
     application.add_middleware(ExceptionContextMiddleware)
     register_exception_handlers(application)
     application.include_router(
-        create_audit_router(
-            get_audit_service=lambda: service, get_audit_repository=lambda: repo, get_current_user=_auth_override
-        )
+        create_audit_router(get_audit_service=lambda: service, get_audit_repository=lambda: repo, get_current_user=current_user)
     )
     return application
 
@@ -380,16 +378,17 @@ class TestSearchAuditLogs:
     def test_search_pagination_bounds_reject_out_of_range(self, client: TestClient) -> None:
         """分页参数加界：负值/零 limit/超上限 → 400+EXCEPTION_201，仓储未被触达
         （加界前负值直达仓储触发数据库错误 500）。"""
-        for params in ({"limit": -1}, {"offset": -5}, {"limit": 0}, {"limit": 201}):
+        for params in ({"limit": -1}, {"offset": -5}, {"limit": 0}, {"limit": 201}, {"offset": 10001}):
             response = client.get("/api/v1/audit/logs", params=params)
             assert response.status_code == 400, params
             assert response.json()["error"]["code"] == "EXCEPTION_201", params
 
-    def test_search_pagination_bounds_accept_edges(self, client: TestClient) -> None:
-        """分页边界值可接受：offset=0 与 limit 上限 200 均走正常检索 200。"""
+        """分页边界值可接受：offset=0 与 limit 上限 200 均走正常检索 200；offset 上界 10000 恰过
+        （加界前 offset 无上界——深翻页代价随偏移量线性增长）。"""
         response = client.get("/api/v1/audit/logs", params={"offset": 0, "limit": 200})
         assert response.status_code == 200
         assert response.json()["limit"] == 200
+        assert client.get("/api/v1/audit/logs", params={"offset": 10000, "limit": 1}).status_code == 200
 
 
 class TestGetAuditLog:
@@ -676,3 +675,56 @@ class TestAuditRouterPrefix:
         """Test router has /audit prefix."""
         audit_paths = [r.path for r in app.routes if hasattr(r, "path") and r.path.startswith("/api/v1/audit")]
         assert len(audit_paths) == 5  # 5 audit endpoints
+
+
+def _non_admin_override() -> TokenPayload:
+    """非 admin 的认证用户（已认证、无管理角色）."""
+    return TokenPayload(
+        user_id=uuid4(),
+        username="audit-viewer",
+        roles=("viewer",),
+        exp=datetime(2099, 1, 1, tzinfo=timezone.utc),
+    )
+
+
+class TestAuditEndpointsRequireAdmin:
+    """审计管理面仅 admin 可用——任意认证用户不可全量检索审计日志、触发归档、批量校验."""
+
+    @pytest.mark.parametrize(
+        ("method", "path", "request_kwargs"),
+        [
+            ("GET", "/api/v1/audit/logs", {}),
+            ("GET", "/api/v1/audit/logs/11111111-1111-1111-1111-111111111111", {}),
+            ("POST", "/api/v1/audit/verify", {"json": {}}),
+            ("GET", "/api/v1/audit/archive/status", {"params": {"log_id": "11111111-1111-1111-1111-111111111111"}}),
+            ("POST", "/api/v1/audit/archive", {"json": {}}),
+        ],
+    )
+    def test_non_admin_is_rejected_on_every_endpoint(self, method: str, path: str, request_kwargs: dict[str, Any]) -> None:
+        """非 admin 认证用户访问任一审计端点 → 403+EXCEPTION_204，管理用例未被触达.
+
+        修复前五个端点仅挂认证——任意认证用户可读全部审计日志（含登录事件与变更前后值）、
+        触发不可逆的归档、批量校验。
+        """
+        repo = FakeAuditRepository()
+        _seed_log(repo)
+        service_probe = AsyncMock(wraps=FakeAuditService(repo))
+
+        response = TestClient(_make_app(repo, service_probe, _non_admin_override)).request(method, path, **request_kwargs)
+
+        assert response.status_code == 403, response.text
+        assert response.json()["error"]["code"] == "EXCEPTION_204"
+        service_probe.verify_batch.assert_not_awaited()
+        service_probe.archive.assert_not_awaited()
+
+    def test_read_endpoints_do_not_leak_audit_data_to_non_admin(self) -> None:
+        """检索与详情端点对非 admin 只回错误体——不回传审计日志条目（含登录事件与变更前后值）."""
+        repo = FakeAuditRepository()
+        log_id = _seed_log(repo, old_value={"secret": "before"}, new_value={"secret": "after"})
+        client = TestClient(_make_app(repo, FakeAuditService(repo), _non_admin_override))
+
+        list_response = client.get("/api/v1/audit/logs")
+        detail_response = client.get(f"/api/v1/audit/logs/{log_id}")
+
+        assert list_response.status_code == 403 and "items" not in list_response.text
+        assert detail_response.status_code == 403 and "before" not in detail_response.text

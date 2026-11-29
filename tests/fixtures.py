@@ -284,7 +284,10 @@ def cleanup_old_test_resources() -> Generator[None, None, None]:
 def reset_test_environment() -> Generator[None, None, None]:
     """自动重置测试环境
 
-    每个测试函数前后重置全局状态，防止测试间污染
+    每个测试函数前后重置全局状态，防止测试间污染；用例后清空 resolver 的 SCOPED 缓存——
+    进程内新建事件循环的用例在循环关闭后，SCOPED 桶里的实例仍持有绑定该循环的连接，同 worker
+    后续用例会解析到死连接（Event loop is closed）。SINGLETON 桶不动：各用例按需 clear_singleton，
+    且 PG 引擎等单例的连接池释放须在原循环上进行。
     """
     # 测试前：重置环境配置
     reset_test_env()
@@ -297,6 +300,9 @@ def reset_test_environment() -> Generator[None, None, None]:
     # 测试后：再次清理（确保无泄漏）
     reset_test_env()
     TenantContext.clear_current_tenant()
+    from src.domain.ports.resolver import get_resolver
+
+    get_resolver().clear_scoped()
 
 
 # =============================================================================

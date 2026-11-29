@@ -24,6 +24,14 @@ from src.infrastructure.storage.postgresql.session_context import get_session, s
 
 logger = logging.getLogger(__name__)
 
+# LIKE 转义符：不能取 /（目标资源是 URL 路径）或 :（动作类型形如 authentication:login）
+_LIKE_ESCAPE = "\\"
+
+
+def _escape_like(value: str) -> str:
+    """转义 LIKE 通配符（包含匹配按字面进行——检索值里的 % 与 _ 不作通配）."""
+    return value.replace(_LIKE_ESCAPE, _LIKE_ESCAPE * 2).replace("%", f"{_LIKE_ESCAPE}%").replace("_", f"{_LIKE_ESCAPE}_")
+
 
 class AuditRepository(AuditRepositoryPort):
     """审计仓储实现，基于 SQLAlchemy 异步持久化审计日志
@@ -171,9 +179,11 @@ class AuditRepository(AuditRepositoryPort):
         if criteria.actor:
             conditions.append(AuditLogModel.actor == criteria.actor)
         if criteria.action_type:
-            conditions.append(AuditLogModel.action_type.like(f"%{criteria.action_type}%"))
+            conditions.append(AuditLogModel.action_type.like(f"%{_escape_like(criteria.action_type)}%", escape=_LIKE_ESCAPE))
         if criteria.target_resource:
-            conditions.append(AuditLogModel.target_resource.like(f"%{criteria.target_resource}%"))
+            conditions.append(
+                AuditLogModel.target_resource.like(f"%{_escape_like(criteria.target_resource)}%", escape=_LIKE_ESCAPE)
+            )
 
         # 构建基础查询
         query = select(AuditLogModel)

@@ -276,3 +276,30 @@ class TestLogoutRefreshTokenChannel:
 
         assert response.status_code == 204, response.text
         mock_service.logout.assert_awaited_once_with("access-token", None)
+
+
+class TestCreateRoleSystemReservedBit:
+    """创建角色的系统保留位由服务端恒置 False——不可由客户端声明.
+
+    系统保留角色不可删除，且该位一经设置不可撤销（经 API 铸造即永久占用）；仅经种子数据创建。
+    """
+
+    def test_create_role_forces_system_reserved_false(self):
+        """admin 以 is_system_reserved=true 创建角色：下传用例的值与响应回显均为 False."""
+        from src.domain.entities.role import Role
+
+        role_service = MagicMock(spec=RoleService)
+
+        async def _faithful_create(**kwargs):
+            return Role(
+                name=kwargs["name"], permissions=tuple(kwargs["permissions"]), is_system_reserved=kwargs["is_system_reserved"]
+            )
+
+        role_service.create_role = AsyncMock(side_effect=_faithful_create)
+        _, client = create_test_app(MagicMock(spec=AuthServicePort), role_service)
+
+        response = client.post("/api/v1/roles", json={"name": "ops", "permissions": [], "is_system_reserved": True})
+
+        assert response.status_code == 201, response.text
+        assert role_service.create_role.await_args.kwargs["is_system_reserved"] is False
+        assert response.json()["is_system_reserved"] is False

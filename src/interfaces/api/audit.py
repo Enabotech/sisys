@@ -13,7 +13,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
-from src.domain.exceptions import NotFoundError, ValidationError
+from src.domain.exceptions import NotFoundError, PermissionDeniedError, ValidationError
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency, oauth2_scheme
 
@@ -119,6 +119,22 @@ class ArchiveResponse(BaseModel):
     archived_count: int
 
 
+def _require_admin(current_user: TokenPayload) -> None:
+    """审计管理面仅 admin 角色可用.
+
+    任意认证用户不可全量检索审计日志（含登录事件与变更前后值）、触发不可逆的归档、批量校验——
+    与角色管理端点的管理员门同形态。
+
+    Args:
+        current_user: 当前认证用户
+
+    Raises:
+        PermissionDeniedError: 非 admin 角色
+    """
+    if not current_user.has_any_role("admin"):
+        raise PermissionDeniedError("Admin role required")
+
+
 # =============================================================================
 # Router Factory
 # =============================================================================
@@ -160,7 +176,7 @@ def create_audit_router(
         actor: str | None = None,
         action_type: str | None = None,
         target_resource: str | None = None,
-        offset: int = Query(0, ge=0),
+        offset: int = Query(0, ge=0, le=10000),
         limit: int = Query(20, ge=1, le=200),
         match_any: bool = False,
         current_user: TokenPayload = Depends(get_current_user),
@@ -170,6 +186,7 @@ def create_audit_router(
         支持多维检索（时间/actor/action_type/target_resource）；分页参数
         加界（负值直达仓储会触发数据库错误 500，上限防全量拉取）
         """
+        _require_admin(current_user)
         from src.domain.ports.audit_repository import AuditSearchCriteria
 
         audit_repository = get_audit_repository()
@@ -211,6 +228,7 @@ def create_audit_router(
     @router.get("/logs/{log_id}", response_model=AuditLogResponse)
     async def get_audit_log(log_id: str, current_user: TokenPayload = Depends(get_current_user)):
         """获取审计日志详情."""
+        _require_admin(current_user)
         audit_repository = get_audit_repository()
         try:
             log_uuid = UUID(log_id)
@@ -242,6 +260,7 @@ def create_audit_router(
 
         SHA256 校验和验证，支持指定 log_ids 或全部
         """
+        _require_admin(current_user)
         audit_service = get_audit_service()
 
         log_ids = None
@@ -270,6 +289,7 @@ def create_audit_router(
     @router.get("/archive/status", response_model=ArchiveStatusResponse)
     async def get_archive_status(log_id: str, current_user: TokenPayload = Depends(get_current_user)):
         """查询归档状态."""
+        _require_admin(current_user)
         audit_repository = get_audit_repository()
         try:
             log_uuid = UUID(log_id)
@@ -293,6 +313,7 @@ def create_audit_router(
 
         归档超过指定天数的审计日志到 WORM 存储
         """
+        _require_admin(current_user)
         audit_service = get_audit_service()
 
         count = await audit_service.archive(older_than_days=request.older_than_days)

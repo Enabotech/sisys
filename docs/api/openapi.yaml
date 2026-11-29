@@ -605,8 +605,9 @@ paths:
           schema:
             type: integer
             minimum: 0
+            maximum: 10000
             default: 0
-          description: 分页偏移
+          description: 分页偏移（上界 10000——深翻页代价随偏移量线性增长）
         - name: limit
           in: query
           required: false
@@ -642,6 +643,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        "403":
+          description: 非 admin 角色——审计管理面仅 admin 可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /audit/logs/{log_id}:
     get:
@@ -668,6 +675,12 @@ paths:
                 $ref: '#/components/schemas/AuditLogResponse'
         "401":
           description: 未认证
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "403":
+          description: 非 admin 角色——审计管理面仅 admin 可用
           content:
             application/json:
               schema:
@@ -706,6 +719,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        "403":
+          description: 非 admin 角色——审计管理面仅 admin 可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /audit/archive/status:
     get:
@@ -732,6 +751,12 @@ paths:
                 $ref: '#/components/schemas/ArchiveStatusResponse'
         "401":
           description: 未认证
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "403":
+          description: 非 admin 角色——审计管理面仅 admin 可用
           content:
             application/json:
               schema:
@@ -767,6 +792,18 @@ paths:
                   archived_count:
                     type: integer
                     description: 已归档的日志数量
+        "401":
+          description: 未认证
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "403":
+          description: 非 admin 角色——审计管理面仅 admin 可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   # ============================================================================
   # 安全监控端点 (Security Monitoring) — 等保2.0三级
@@ -2240,7 +2277,7 @@ components:
         is_system_reserved:
           type: boolean
           default: false
-          description: 是否为系统保留角色
+          description: 兼容字段——服务端恒置 false；系统保留角色仅经种子数据创建（不可删除且该位不可撤销）
 
     UpdateRoleRequest:
       type: object

@@ -270,8 +270,8 @@ def _teardown_side_effects(state: dict[str, Any]) -> None:
         raise AssertionError(f"登记面副产物清理失效（测试自包含被破坏）: {failures}")
 
 
-async def _create_test_user(state: dict[str, Any], username: str, password: str) -> None:
-    """测试用户直创（UserModel+EncryptionService bcrypt——RBAC 验收先例）."""
+async def _create_test_user(state: dict[str, Any], username: str, password: str) -> uuid_module.UUID:
+    """测试用户直创（UserModel+EncryptionService bcrypt——RBAC 验收先例），返回用户 ID。"""
     from src.domain.ports.resolver import resolve
     from src.infrastructure.security.encryption_service import EncryptionService
     from src.infrastructure.storage.postgresql.models import UserModel
@@ -289,6 +289,7 @@ async def _create_test_user(state: dict[str, Any], username: str, password: str)
         session.add(user)
         await session.commit()
     state["usernames"].append(username)
+    return user.id
 
 
 async def _login_headers(state: dict[str, Any]) -> dict[str, str]:
@@ -300,6 +301,22 @@ async def _login_headers(state: dict[str, Any]) -> dict[str, str]:
         resp = await client.post("/api/v1/auth/login", json={"username": username, "password": password})
         assert resp.status_code == 200, resp.text
         return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
+async def _admin_headers(state: dict[str, Any]) -> dict[str, str]:
+    """管理员凭证头：真实用户 + 经真实 JWT 服务签发的 admin 角色令牌.
+
+    审计管理面仅 admin 可用。共享库无预置 admin 角色行（角色名全库唯一——并行用例各自自建并
+    清理同名角色会互相干扰），故不落角色行与关联行；令牌的角色在签发时声明，校验链（验签/
+    过期/黑名单/admin 门）全为真实路径。用户行经 rest_env 登记清理。
+    """
+    from src.infrastructure.config.auth import AuthConfig
+    from src.infrastructure.security.jwt_service import JWTService
+
+    username = f"rest_intg_admin_{uuid_module.uuid4().hex[:8]}"
+    user_id = await _create_test_user(state, username, "Integration#2026")  # pragma: allowlist secret
+    token = JWTService(AuthConfig.from_env()).create_access_token(user_id=user_id, username=username, roles=["admin"])
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _ensure_raw_documents_bucket() -> None:
@@ -466,7 +483,7 @@ class TestAuditReadRealChain:
         async def _scenario() -> None:
             probe = _audit_probe("rest-integration-audit", "integration:audit_probe")
             await _save_audit_probe(rest_env, probe)
-            auth = await _login_headers(rest_env)
+            auth = await _admin_headers(rest_env)
             missing_id = uuid_module.uuid4()
             probe_window = {
                 "actor": "rest-integration-audit",
@@ -498,7 +515,7 @@ class TestAuditReadRealChain:
                 assert resp_bad_uuid.status_code == 400
                 assert resp_bad_uuid.json()["error"]["code"] == "EXCEPTION_201"
 
-                for params in ({"limit": -1}, {"offset": -5}, {"limit": 201}):
+                for params in ({"limit": -1}, {"offset": -5}, {"limit": 201}, {"offset": 10001}):
                     resp_bounds = await client.get("/api/v1/audit/logs", params=params, headers=auth)
                     assert resp_bounds.status_code == 400, params
                     assert resp_bounds.json()["error"]["code"] == "EXCEPTION_201", params
@@ -523,7 +540,7 @@ class TestAuditReadRealChain:
                 (f"{shared_actor}-other", f"integration:{marker}:login"),
             ):
                 await _save_audit_probe(rest_env, _audit_probe(probe_actor, action_type))
-            auth = await _login_headers(rest_env)
+            auth = await _admin_headers(rest_env)
             async with _client_for(create_app()) as client:
                 resp = await client.get(
                     "/api/v1/audit/logs",
@@ -535,6 +552,59 @@ class TestAuditReadRealChain:
             assert len(body["items"]) == 3, body
             assert body["total"] == 3, f"match_any 下 total 须与 items 同口径（任一条件命中）: {body['total']}"
             assert {item["actor"] for item in body["items"]} == {shared_actor, f"{shared_actor}-other"}
+
+        asyncio.new_event_loop().run_until_complete(_scenario())
+
+    def test_audit_management_plane_rejects_non_admin(self, rest_env: dict[str, Any]) -> None:
+        """非 admin 的真实登录用户访问审计管理面 → 403+EXCEPTION_204（五个端点全覆盖）.
+
+        修复前五个端点仅挂认证——任意认证用户可全量检索审计日志、触发不可逆的归档、批量校验。
+        """
+        _require_services()
+
+        async def _scenario() -> None:
+            auth = await _login_headers(rest_env)
+            probe_requests: tuple[tuple[str, str, dict[str, Any]], ...] = (
+                ("GET", "/api/v1/audit/logs", {}),
+                ("GET", f"/api/v1/audit/logs/{uuid_module.uuid4()}", {}),
+                ("POST", "/api/v1/audit/verify", {"json": {}}),
+                ("GET", "/api/v1/audit/archive/status", {"params": {"log_id": str(uuid_module.uuid4())}}),
+                ("POST", "/api/v1/audit/archive", {"json": {}}),
+            )
+            async with _client_for(create_app()) as client:
+                responses = [
+                    (method, path, await client.request(method, path, headers=auth, **kwargs))
+                    for method, path, kwargs in probe_requests
+                ]
+            for method, path, response in responses:
+                assert response.status_code == 403, f"{method} {path}: {response.status_code} {response.text[:120]}"
+                assert response.json()["error"]["code"] == "EXCEPTION_204"
+
+        asyncio.new_event_loop().run_until_complete(_scenario())
+
+
+class TestAuditLikeLiteralMatchRealChain:
+    """audit 检索包含匹配的字面语义（真实 PostgreSQL）."""
+
+    def test_search_like_filters_match_literal_wildcards(self, rest_env: dict[str, Any]) -> None:
+        """检索值里的下划线按字面匹配，不作单字符通配.
+
+        两行探针的动作类型分别是 …:aXb 与 …:a_b；按字面检索 a_b 只命中后者——未转义时 _
+        匹配任意单字符、两行都命中（检索值来自请求查询参数，匹配范围与扫描代价由调用方控制）。
+        """
+        _require_services()
+
+        async def _scenario() -> None:
+            marker = f"like_{uuid_module.uuid4().hex[:10]}"
+            for action_type in (f"integration:{marker}:aXb", f"integration:{marker}:a_b"):
+                await _save_audit_probe(rest_env, _audit_probe(f"rest_intg_like_{uuid_module.uuid4().hex[:6]}", action_type))
+            auth = await _admin_headers(rest_env)
+            async with _client_for(create_app()) as client:
+                resp = await client.get("/api/v1/audit/logs", params={"action_type": f"{marker}:a_b"}, headers=auth)
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            assert body["total"] == 1, body
+            assert [item["action_type"] for item in body["items"]] == [f"integration:{marker}:a_b"]
 
         asyncio.new_event_loop().run_until_complete(_scenario())
 

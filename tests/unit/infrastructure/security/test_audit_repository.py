@@ -186,6 +186,31 @@ class TestAuditRepository:
         assert len(where_clauses) == 2
         assert all(" AND " in sql and " OR " not in sql for sql in where_clauses), where_clauses
 
+    async def test_search_like_conditions_match_literal_wildcards(
+        self,
+        repo: AuditRepository,
+        mock_session: mock.AsyncMock,
+    ) -> None:
+        """包含匹配按字面进行：检索值里的反斜杠、% 与 _ 被转义.
+
+        不转义时「a_b」会命中「aXb」，且检索值里的 % 会让匹配范围与扫描代价脱离调用方预期
+        （检索值来自请求查询参数）。转义符取反斜杠——不能取 /（目标资源是 URL 路径）或 :
+        （动作类型形如 authentication:login）。
+        """
+        mock_result = mock.Mock()
+        mock_result.scalar_one.return_value = 0
+        mock_result.scalars.return_value.all.return_value = []
+        mock_session.execute.return_value = mock_result
+
+        await repo.search(AuditSearchCriteria(actor="user-123", action_type="a_b%c", target_resource="/x\\y"))
+
+        compiled = [call.args[0].compile() for call in mock_session.execute.call_args_list]
+        assert len(compiled) == 2
+        for statement in compiled:
+            assert " LIKE " in str(statement) and " ESCAPE " in str(statement), str(statement)
+            assert statement.params["action_type_1"] == "%a\\_b\\%c%"
+            assert statement.params["target_resource_1"] == "%/x\\\\y%"
+
     async def test_search_counts_by_aggregate_without_materializing_rows(
         self,
         repo: AuditRepository,
