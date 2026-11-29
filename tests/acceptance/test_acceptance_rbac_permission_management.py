@@ -783,6 +783,21 @@ def verify_token_rejected(context, auth_service, event_loop):
         event_loop.run_until_complete(auth_service.verify_token(context["logged_in_token"]))
 
 
+@then("该 token 的非规范编码变体同样被拒绝")
+def verify_token_encoding_variants_rejected(context, auth_service, event_loop):
+    """已登出令牌的非规范编码变体再校验被拒（因规范编码校验，而非命中黑名单）.
+
+    黑名单按令牌字节取哈希，而 JWT 库容忍同一个令牌的多种非规范写法——只拦规范写法时，
+    被吊销的令牌换个写法即可复活。
+    """
+    from src.domain.exceptions import AuthenticationError
+    from tests.utils.token_variants import non_canonical_variants
+
+    for variant in non_canonical_variants(context["logged_in_token"]).values():
+        with pytest.raises(AuthenticationError, match="canonical encoding"):
+            event_loop.run_until_complete(auth_service.verify_token(variant))
+
+
 # ===================================================================
 # AC-2: Role Management - Given Steps
 # ===================================================================

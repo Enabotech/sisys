@@ -5,13 +5,24 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 from jose import JWTError, jwt
 
 from src.domain.value_objects.token_payload import TokenPayload
 from src.infrastructure.config.auth import AuthConfig
+
+
+def _is_canonical_segment(segment: str) -> bool:
+    """判断一段是否为规范的 base64url 编码（无填充、尾位为零——解码再编码须与原文逐字节相同）."""
+    try:
+        decoded = base64.b64decode(segment + "=" * (-len(segment) % 4), altchars="-_", validate=True)
+    except ValueError:
+        return False
+    return base64.urlsafe_b64encode(decoded).rstrip(b"=").decode("ascii") == segment
 
 
 class JWTService:
@@ -32,6 +43,30 @@ class JWTService:
         self._config = config
         self._algorithm = config.jwt_algorithm
         self._secret_key = config.jwt_secret_key
+
+    def _decode(self, token: str) -> dict[str, Any]:
+        """校验令牌为规范编码后解码
+
+        只接受 JWS 紧凑序列的唯一规范形式：三段均为无填充、尾位为零的 base64url。python-jose 容忍
+        补填充、夹带杂质、尾位非零等非规范变体——同一个令牌因此有多种通过验签的字节表示，而黑名单
+        按令牌字节取哈希，变体即可绕过吊销。
+
+        Args:
+            token: JWT token 字符串
+
+        Returns:
+            解码后的声明字典
+
+        Raises:
+            AuthenticationError: 令牌不是规范编码
+            JWTError: 未通过验签
+        """
+        from src.domain.ports.auth_service import AuthenticationError
+
+        segments = token.split(".")
+        if len(segments) != 3 or not all(_is_canonical_segment(segment) for segment in segments):
+            raise AuthenticationError("Invalid token: Token is not in canonical encoding")
+        return jwt.decode(token, self._secret_key, algorithms=[self._algorithm])
 
     def create_access_token(
         self,
@@ -112,7 +147,7 @@ class JWTService:
         from src.domain.ports.auth_service import AuthenticationError
 
         try:
-            claims = jwt.decode(token, self._secret_key, algorithms=[self._algorithm])
+            claims = self._decode(token)
 
             # 检查 token 类型（如果是 refresh token，拒绝用于 access）
             if claims.get("type") == "refresh":
@@ -138,7 +173,7 @@ class JWTService:
         from src.domain.ports.auth_service import AuthenticationError
 
         try:
-            claims = jwt.decode(token, self._secret_key, algorithms=[self._algorithm])
+            claims = self._decode(token)
 
             # 检查 token 类型
             if claims.get("type") != "refresh":
@@ -162,10 +197,12 @@ class JWTService:
         Returns:
             jti 字符串，如果不存在返回 None
         """
+        from src.domain.ports.auth_service import AuthenticationError
+
         try:
-            claims = jwt.decode(token, self._secret_key, algorithms=[self._algorithm])
+            claims = self._decode(token)
             return claims.get("jti")
-        except JWTError:
+        except (JWTError, AuthenticationError):
             return None
 
     def get_expires_at(self, token: str) -> datetime | None:
@@ -175,11 +212,13 @@ class JWTService:
             token: JWT token 字符串
 
         Returns:
-            过期时间（UTC）；签名无效或已过期的令牌返回 None（已过期令牌无需吊销）
+            过期时间（UTC）；签名无效、已过期或非规范编码的令牌返回 None（此类令牌无需吊销）
         """
+        from src.domain.ports.auth_service import AuthenticationError
+
         try:
-            claims = jwt.decode(token, self._secret_key, algorithms=[self._algorithm])
-        except JWTError:
+            claims = self._decode(token)
+        except (JWTError, AuthenticationError):
             return None
         exp = claims.get("exp")
         if exp is None:

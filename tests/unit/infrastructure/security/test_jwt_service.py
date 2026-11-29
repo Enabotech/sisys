@@ -15,6 +15,7 @@ import pytest
 from src.domain.ports.auth_service import AuthenticationError
 from src.infrastructure.config.auth import AuthConfig
 from src.infrastructure.security.jwt_service import JWTService
+from tests.utils.token_variants import non_canonical_variants
 
 
 class TestJWTServiceCreation:
@@ -179,8 +180,9 @@ class TestJWTExpiresAt:
     def test_unusable_token_returns_none(self, token_kind):
         """无效、已过期、签名不符或缺少过期声明的令牌返回 None（无需吊销——缺声明不抛内置异常）。"""
         if token_kind == "missing-exp":
-            with patch("jwt.decode", return_value={"sub": "no-exp-claim"}):
-                assert self.jwt_service.get_expires_at("any") is None
+            with patch("src.infrastructure.security.jwt_service.jwt.decode", return_value={"sub": "no-exp-claim"}) as decode:
+                assert self.jwt_service.get_expires_at("YWJj.YWJj.YWJj") is None
+                decode.assert_called_once()
             return
         if token_kind == "garbage":
             token = "not-a-jwt"
@@ -201,6 +203,51 @@ class TestJWTExpiresAt:
             )
 
         assert self.jwt_service.get_expires_at(token) is None
+
+
+class TestJWTCanonicalEncoding:
+    """令牌只认 JWS 紧凑序列的规范编码.
+
+    python-jose 容忍补填充、夹带杂质、尾位非零等非规范变体——同一个令牌有多种通过验签的字节表示；
+    黑名单按令牌字节取哈希，被吊销的令牌换个写法即可绕过吊销。
+    """
+
+    _VARIANT_NAMES = ["签名段补填充", "签名段夹带杂质", "签名段尾位变体"]
+
+    def setup_method(self):
+        """构造规范编码的 access 与 refresh 令牌."""
+        self.jwt_service = JWTService(
+            AuthConfig(
+                jwt_secret_key="test-secret-key-at-least-32-characters-long!",  # pragma: allowlist secret
+                jwt_algorithm="HS256",
+                jwt_expiration_hours=24,
+                jwt_refresh_expiration_days=7,
+            )
+        )
+        self.access_token = self.jwt_service.create_access_token(user_id=uuid4(), username="testuser", roles=["admin"])
+        self.refresh_token = self.jwt_service.create_refresh_token(user_id=uuid4())
+
+    @pytest.mark.parametrize("variant_name", _VARIANT_NAMES)
+    def test_non_canonical_access_token_variant_is_rejected(self, variant_name):
+        """非规范 access token 变体验签不通过、取不到过期时间（规范令牌本身照常可用）."""
+        assert self.jwt_service.verify_token(self.access_token).username == "testuser"
+        variant = non_canonical_variants(self.access_token)[variant_name]
+
+        with pytest.raises(AuthenticationError):
+            self.jwt_service.verify_token(variant)
+        assert self.jwt_service.get_expires_at(variant) is None
+
+    @pytest.mark.parametrize("variant_name", _VARIANT_NAMES)
+    def test_non_canonical_refresh_token_variant_is_rejected(self, variant_name):
+        """非规范 refresh token 变体验签不通过、取不到 jti 与过期时间（规范令牌本身照常可用）."""
+        assert self.jwt_service.verify_refresh_token(self.refresh_token)
+        assert self.jwt_service.get_refresh_token_jti(self.refresh_token)
+        variant = non_canonical_variants(self.refresh_token)[variant_name]
+
+        with pytest.raises(AuthenticationError):
+            self.jwt_service.verify_refresh_token(variant)
+        assert self.jwt_service.get_refresh_token_jti(variant) is None
+        assert self.jwt_service.get_expires_at(variant) is None
 
 
 class TestTokenPayloadMethods:

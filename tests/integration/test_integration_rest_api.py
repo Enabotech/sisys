@@ -38,6 +38,7 @@ from httpx import ASGITransport, AsyncClient
 
 from src.domain.entities.audit_log import AuditLog
 from src.entrypoints.api_app import create_app
+from tests.utils.token_variants import non_canonical_variants
 
 # 组串行纪律（并入 blm-planning-perf 组——验收文件同款注记）：Fake LLM 化后全场景真跑，loadgroup 分散
 # 多 worker 并行曾推过 PG 连接峰值——同组串行收敛单池峰值。
@@ -366,6 +367,13 @@ def _client_for(app: FastAPI) -> AsyncClient:
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://integration-test")
 
 
+async def _assert_access_token_rejected(client: AsyncClient, variants: dict[str, str], state_label: str) -> None:
+    """以各非规范编码变体访问受保护端点，逐一断言 401（仅报告变体名，不回显令牌）."""
+    for label, variant in variants.items():
+        resp_variant = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {variant}"})
+        assert resp_variant.status_code == 401, f"{state_label} access token 经非规范编码被接受: {label}"
+
+
 class TestLoginTokenRealChain:
     """Subtask 7.1 — login→token→受保护端点真实链."""
 
@@ -420,6 +428,9 @@ class TestLoginTokenRealChain:
         登出后 access token 立即失效（401）；登出时一并提交的 refresh token 不能再换发新令牌；
         黑名单条目存活时间覆盖令牌剩余有效期——修复前组合根未向 auth_service 注入黑名单、
         refresh_token() 不查黑名单、条目固定存活 24 小时（短于 refresh token 的 7 天有效期）。
+
+        非规范编码的令牌一律被拒：黑名单按令牌字节取哈希，而 JWT 库容忍同一个令牌的多种非规范写法——
+        修复前已登出的 access / refresh token 换个写法即可分别复活访问、继续换发令牌。
         """
         _require_services()
 
@@ -446,6 +457,7 @@ class TestLoginTokenRealChain:
                     headers = {"Authorization": f"Bearer {access_token}"}
                     resp_before = await client.get("/api/v1/auth/me", headers=headers)
                     assert resp_before.status_code == 200, resp_before.text
+                    await _assert_access_token_rejected(client, non_canonical_variants(access_token), "未吊销的")
 
                     resp_logout = await client.post(
                         "/api/v1/auth/logout", json={"refresh_token": refresh_token}, headers=headers
@@ -458,6 +470,11 @@ class TestLoginTokenRealChain:
 
                     resp_refresh = await client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_token})
                     assert resp_refresh.status_code == 401, f"登出时吊销的 refresh token 仍可换发令牌: {resp_refresh.text}"
+                    await _assert_access_token_rejected(client, non_canonical_variants(access_token), "已登出的")
+
+                    for label, variant in non_canonical_variants(refresh_token).items():
+                        resp_variant = await client.post("/api/v1/auth/refresh", json={"refresh_token": variant})
+                        assert resp_variant.status_code == 401, f"登出时吊销的 refresh token 经非规范编码仍可换发令牌: {label}"
 
                 access_ttl, refresh_ttl = [await redis.ttl(key) for key in keys]
                 assert 23 * 3600 < access_ttl <= 24 * 3600, f"access token 黑名单存活时间异常: {access_ttl}"
