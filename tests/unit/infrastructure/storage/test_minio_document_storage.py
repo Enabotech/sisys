@@ -6,10 +6,19 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
+from src.infrastructure.storage.minio import minio_document_storage
 from src.infrastructure.storage.minio.minio_document_storage import MinIODocumentStorage
+from tests.utils.frozen_clock import frozen_datetime
+
+#: 同一秒碰撞测试的冻结时刻：两次调用须落在同一秒，键的差异只能来自与入参无关的成分
+_FROZEN_AT = datetime(2026, 11, 30, 8, 0, 0, tzinfo=UTC)
+_FROZEN_SECOND = _FROZEN_AT.strftime("%Y%m%d%H%M%S")
 
 
 class TestMinIODocumentStorageInterface:
@@ -115,8 +124,9 @@ class TestMinIODocumentStorageDelegation:
 class TestStoreDocument:
     """store_document 方法验证（特有行为）"""
 
-    async def test_auto_generates_path_with_correct_format(self):
-        """验证自动生成路径格式: documents/{user_id}/{doc_type}/{YYYY-MM}/{timestamp}"""
+    async def test_auto_generates_path_with_correct_format(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """验证自动生成路径格式: documents/{user_id}/{doc_type}/{YYYY-MM}/{timestamp}-{uuid}"""
+        monkeypatch.setattr(minio_document_storage, "datetime", frozen_datetime(_FROZEN_AT))
         mock_adapter = AsyncMock()
         mock_adapter.store = AsyncMock(return_value="etag-001")
 
@@ -133,8 +143,28 @@ class TestStoreDocument:
         assert parts[0] == "documents"
         assert parts[1] == "user-123"
         assert parts[2] == "invoice"
-        now = datetime.now(UTC)
-        assert parts[3] == now.strftime("%Y-%m")
+        assert parts[3] == _FROZEN_AT.strftime("%Y-%m")
+        # 末段 = 秒级时间戳 + 唯一后缀：同一用户同一秒内的多次上传靠后缀区分
+        assert re.fullmatch(r"\d{14}-[0-9a-f]{32}", parts[4]), object_key
+
+    async def test_keys_are_unique_within_same_second(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """同一用户同一秒内的两次上传须得到不同的对象键。
+
+        对象键若只由秒级时间戳区分，两个文档会指向同一个对象：后一次上传覆盖前一次，
+        删除其一另一个即不可读。两次调用的入参完全相同——键的差异只能来自与入参无关的成分。
+        """
+        monkeypatch.setattr(minio_document_storage, "datetime", frozen_datetime(_FROZEN_AT))
+        mock_adapter = AsyncMock()
+        mock_adapter.store = AsyncMock(return_value="etag-007")
+
+        storage = MinIODocumentStorage(mock_adapter)
+        keys = [
+            await storage.store_document(user_id="user-123", doc_type="invoice", file_path="/tmp/invoice.pdf") for _ in range(2)
+        ]
+
+        same_second_prefix = f"documents/user-123/invoice/{_FROZEN_AT.strftime('%Y-%m')}/{_FROZEN_SECOND}"
+        assert all(key.startswith(same_second_prefix) for key in keys), f"两次上传应落在同一秒（时钟冻结未生效）: {keys}"
+        assert len(set(keys)) == 2, f"同一秒内的两次上传得到相同对象键: {keys}"
 
     async def test_uses_raw_documents_bucket(self):
         """验证使用 raw-documents bucket 类型"""
@@ -333,6 +363,27 @@ class TestInitMultipartUpload:
         assert object_key.startswith("documents/user-123/report/")
         parts = object_key.split("/")
         assert len(parts) == 5
+        # 末段 = 秒级时间戳 + 唯一后缀（与 store_document 同一契约）
+        assert re.fullmatch(r"\d{14}-[0-9a-f]{32}", parts[4]), object_key
+
+    async def test_object_keys_are_unique_within_same_second(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """同一用户同一秒内发起的两次分片上传须得到不同的对象键——同一键的分片上传会相互覆盖。
+
+        两次调用的入参完全相同——键的差异只能来自与入参无关的成分。
+        """
+        monkeypatch.setattr(minio_document_storage, "datetime", frozen_datetime(_FROZEN_AT))
+        mock_adapter = AsyncMock()
+        mock_adapter.init_multipart_upload = AsyncMock(return_value="minio-upload-123")
+
+        storage = MinIODocumentStorage(mock_adapter)
+        keys = [
+            (await storage.init_multipart_upload(user_id="user-123", doc_type="report", filename="big.pdf"))[1]
+            for _ in range(2)
+        ]
+
+        same_second_prefix = f"documents/user-123/report/{_FROZEN_AT.strftime('%Y-%m')}/{_FROZEN_SECOND}"
+        assert all(key.startswith(same_second_prefix) for key in keys), f"两次分片上传应落在同一秒（时钟冻结未生效）: {keys}"
+        assert len(set(keys)) == 2, f"同一秒内的两次分片上传得到相同对象键: {keys}"
 
     async def test_calls_adapter_init_multipart(self):
         """验证委托给适配器的 init_multipart_upload"""

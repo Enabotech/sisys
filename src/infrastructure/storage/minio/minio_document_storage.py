@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -13,6 +14,24 @@ from src.application.ports.document_storage_port import DocumentStoragePort
 
 if TYPE_CHECKING:
     from src.infrastructure.storage.minio.minio_adapter import MinIOAdapter
+
+
+def _build_document_key(user_id: str, doc_type: str, now: datetime) -> str:
+    """生成文档对象键：documents/{user_id}/{doc_type}/{YYYY-MM}/{秒级时间戳}-{uuid}。
+
+    末段必须带唯一后缀：同一用户同一秒内的多次上传若只靠秒级时间戳区分，会指向同一个对象
+    （后一次覆盖前一次，删除其一另一个即不可读）。
+
+    Args:
+        user_id: 用户 ID
+        doc_type: 文档类型
+        now: 生成时刻
+
+    Returns:
+        对象键
+    """
+    timestamp = now.strftime("%Y%m%d%H%M%S")
+    return f"documents/{user_id}/{doc_type}/{now.strftime('%Y-%m')}/{timestamp}-{uuid.uuid4().hex}"
 
 
 class MinIODocumentStorage(DocumentStoragePort):
@@ -158,7 +177,7 @@ class MinIODocumentStorage(DocumentStoragePort):
     ) -> str:
         """存储文档并自动生成对象路径
 
-        路径格式: documents/{user_id}/{doc_type}/{YYYY-MM}/{timestamp}
+        路径格式: documents/{user_id}/{doc_type}/{YYYY-MM}/{timestamp}-{uuid}
 
         Args:
             user_id: 用户 ID
@@ -168,11 +187,9 @@ class MinIODocumentStorage(DocumentStoragePort):
             metadata: 附加元数据（将作为对象标签存储）
 
         Returns:
-            生成的对象键
+            生成的对象键（同一用户同一秒内的多次调用也互不相同）
         """
-        now = datetime.now(UTC)
-        month_key = now.strftime("%Y-%m")
-        object_key = f"documents/{user_id}/{doc_type}/{month_key}/{now.strftime('%Y%m%d%H%M%S')}"
+        object_key = _build_document_key(user_id, doc_type, datetime.now(UTC))
 
         tags = {"user_id": user_id, "doc_type": doc_type}
         if metadata:
@@ -239,11 +256,9 @@ class MinIODocumentStorage(DocumentStoragePort):
             content_type: MIME 类型
 
         Returns:
-            (minio_upload_id, object_key) 元组
+            (minio_upload_id, object_key) 元组（object_key 同一用户同一秒内的多次调用也互不相同）
         """
-        now = datetime.now(UTC)
-        month_key = now.strftime("%Y-%m")
-        object_key = f"documents/{user_id}/{doc_type}/{month_key}/{now.strftime('%Y%m%d%H%M%S')}"
+        object_key = _build_document_key(user_id, doc_type, datetime.now(UTC))
 
         minio_upload_id = await self._adapter.init_multipart_upload(
             "raw-documents",
