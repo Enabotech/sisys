@@ -27,10 +27,10 @@
 # Robot Account 名称：robot$sisys+argocd-pull
 # 权限：Pull（只读）
 # 有效期：永不过期
-# Token: mMbDaASmDi2fE1CIIFYMyZWorAQYLQ1j（已存储到 Kubernetes Secret）
+# Token: xxx（已存储到 Kubernetes Secret）
 #
 # 验证命令:
-#   docker login harbor.sisys.local -u 'robot$sisys+argocd-pull' -p 'mMbDaASmDi2fE1CIIFYMyZWorAQYLQ1j'
+#   docker login harbor.sisys.local -u 'robot$sisys+argocd-pull' -p 'xxx'
 #
 # =============================================================================
 
