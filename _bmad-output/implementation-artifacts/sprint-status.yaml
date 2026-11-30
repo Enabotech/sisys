@@ -28,7 +28,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-03-11
-last_updated: 2026-11-29  # Story 91-3 令牌与会话生命周期治理立项（ready-for-dev；Epic 91 重开——来源 1-9 审查留项/1-12 会话超时/7-2 审查留项 DF31~33）
+last_updated: 2026-11-30  # Story 7-3 API Gateway 统一入口立项（ready-for-dev；来源 FR-UI-03/ADR-010、Story 1-12 阻塞项、7-2 审查留项归宿项）
 project: sisys
 project_key: NOKEY
 tracking_system: file-system
@@ -195,7 +195,7 @@ development_status:
   epic-7: in-progress
   7-1-cli-command-interface: done
   7-2-rest-api-interface: done
-  7-3-api-gateway-unified-entry: backlog
+  7-3-api-gateway-unified-entry: ready-for-dev  # API Gateway 统一入口（进程内网关：默认拒绝路由/经认证服务单点的统一认证/三层令牌桶限流/请求校验与注入检测；整改 api_security_service 幽灵端口；2026-11-30 立项；同日 v1.1.0 并入镜像入口（显式占位开关）、令牌与密钥加固、Linux 安装包收口与 k3s 清单口径——用户裁定）
   7-4-health-dashboard: backlog
   7-5-accessibility-design-wcag: backlog
   7-6-api-contract-testing-openapi: backlog
@@ -401,7 +401,7 @@ development_status:
   91-3-token-session-lifecycle: ready-for-dev  # 令牌与会话生命周期治理（刷新令牌轮换+重用检测+无操作会话超时+角色撤销生效；来源 1-9 审查留项/1-12 会话超时/7-2 审查留项 DF31~33；2026-11-29 立项）
 
 # =============================================================================
-# Summary: 2026-11-29 Epic 91 重开并立项 91-3，汇总同步更新
+# Summary: 2026-11-30 Story 7-3 API Gateway 统一入口立项（ready-for-dev），汇总同步更新
 # =============================================================================
 # Total Epics: 25 (Epic 0-22 + Epic 90 + Epic 91; Epic 0 含 Iteration 0 / Iteration 1)
 # Total Stories (excluding retrospectives): 202
@@ -413,7 +413,7 @@ development_status:
 #   - Epic 4: 13 stories (✅ done — 4-1 + 4-1a~4-1f 补充 6 + 4-2~4-7；Story 4.8/4.9 已迁移至 Epic 5 为 5.11/5.12)
 #   - Epic 5: 12 stories (✅ done)
 #   - Epic 6: 12 stories (✅ done)
-#   - Epic 7: 8 stories (📋 backlog)
+#   - Epic 7: 8 stories (✅ 2 done，📋 1 ready-for-dev，5 backlog)
 #   - Epic 8: 6 stories (📋 backlog)
 #   - Epic 9-14: 38 stories (📋 backlog, V1)
 #   - Epic 15-20: 24 stories (📋 backlog, V2)
@@ -425,10 +425,10 @@ development_status:
 # Status Summary:
 #   Stories:
 #     - Done: 105  (Epic 0:12 + Epic 1:23 + Epic 2:9 + Epic 3:14 + Epic 4:13 + Epic 5:12 + Epic 6:12 + Epic 90:8 + Epic 91:2)
-#     - Ready for Dev: 4 (0-17, 0-18, 0-30, 91-3)
+#     - Ready for Dev: 5 (0-17, 0-18, 0-30, 91-3, 7-3)
 #     - In Progress: 0
 #     - Review: 0
-#     - Backlog: 93 (Epic 7-22)
+#     - Backlog: 92 (Epic 7-22)
 #   Epics:
 #     - Done: 7 (Epic 1, Epic 2, Epic 3, Epic 4, Epic 5, Epic 6, Epic 90)
 #     - In Progress: 2 (Epic 0 — Iteration 1 剩余 0-17/0-18/0-30；Epic 91 — 2026-11-29 重开，91-3 ready-for-dev)
