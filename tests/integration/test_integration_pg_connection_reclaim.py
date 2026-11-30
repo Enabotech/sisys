@@ -116,6 +116,10 @@ def test_reclaim_releases_connections_of_abandoned_engines() -> None:
     # 先经公开入口走一次用例边界，把同 worker 此前用例留下的触发下限收敛到当前读数——
     # 高基线模块留下的下限会让本锚随后的超线读数不触发回收
     reclaim_abandoned_connections(config.port)
+    # 再做一次完整回收：本锚以「创建前后连接数之差」度量被丢弃引擎的连接——基线里若还留着此前
+    # 用例遗留的被丢弃引擎（未超水位线时安全网不回收），测试期间的自动分代 GC 会顺手清掉它们，
+    # 差值随之被低估（cr.yaml 交叉并行下实测 15 条新连接只读出 4 条）
+    gc.collect()
     baseline = count_pg_connections(config.port)
     keepers: list[PostgreSQLManager] = []
     try:

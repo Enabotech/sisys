@@ -41,6 +41,8 @@ Run with:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import math
 import statistics
 import time
 import uuid
@@ -190,7 +192,7 @@ def _make_fake_llm(
     return fake
 
 
-def _build_tool_execution_service(fake_llm: Any) -> Any:
+def _build_tool_execution_service(fake_llm: Any, *, tool_duration_budget_sec: float | None = None) -> Any:
     """工具执行面替身边界（隔离约束①）：真实服务链 + Fake llm 注入链内 + 沙箱替身。
 
     e2e 先例形态（test_integration_strategic_tool_e2e.py L319-328）：
@@ -201,6 +203,10 @@ def _build_tool_execution_service(fake_llm: Any) -> Any:
     SandboxSecurity→OutputValidator）依赖 PG session 上下文（SSD 的
     count_active 查询），无 PG 环境不可承载——本链为引擎层真实链，装饰层
     归 4-2/4-7 套件覆盖。
+
+    Args:
+        fake_llm: 注入引擎的 LLM 客户端（替身或真实客户端）
+        tool_duration_budget_sec: 工具步总时长上限（秒）；None 即引擎缺省的 120s 生产口径
     """
     from unittest.mock import AsyncMock
 
@@ -213,10 +219,13 @@ def _build_tool_execution_service(fake_llm: Any) -> Any:
     sandbox.execute_code = AsyncMock(return_value={"status": "ok", "output": '{"P": 0.8, "E": 0.7, "S": 0.6}'})
     sandbox.stop_container = AsyncMock(return_value=None)
 
+    retry_policy = RetryPolicy(max_attempts=1, initial_delay_sec=0.01)
+    if tool_duration_budget_sec is not None:
+        retry_policy = dataclasses.replace(retry_policy, max_total_duration_sec=tool_duration_budget_sec)
     engine = ToolExecutionEngine(
         llm_client=fake_llm,
         sandbox=sandbox,
-        retry_policy=RetryPolicy(max_attempts=1, initial_delay_sec=0.01),
+        retry_policy=retry_policy,
     )
     return ToolExecutionService(registry=_make_registry(), engine=engine)
 
@@ -519,9 +528,13 @@ async def test_scenario_4_real_llm_smoke(real_redis: Any) -> None:
         # Fake 延迟口径，真实冒烟单次链路不设硬阈值但仍禁继承 600s 默认）
         from src.application.services.agent_workflow_service import AgentWorkflowService
 
+        # 工具步总时长不设上限：引擎缺省的 120s 是生产口径的事后预算判定（工具步走完后
+        # 才判，不提供挂起保护），而真实 SaaS 延迟不可控——思考型模型单次调用实测十余秒
+        # 到一分钟，工具步的三次串行调用可在链路走通的前提下超过 120s（cr.yaml 交叉并行下
+        # 已实测触发）
         workflow_service = AgentWorkflowService(
             llm_client=real_llm,
-            tool_execution_service=_build_tool_execution_service(real_llm),
+            tool_execution_service=_build_tool_execution_service(real_llm, tool_duration_budget_sec=math.inf),
             skill_loader=_resolve("skill_loader"),
             tool_registry_service=_make_registry(),
             isolation_guard=_make_guard_mock(),

@@ -14,9 +14,33 @@ import os
 
 import pytest
 
-from src.domain.ports.data_source import DataSourceQuery
+from src.domain.exceptions import DataSourceRateLimitError
+from src.domain.ports.data_source import DataSourcePort, DataSourceQuery
+from src.domain.value_objects.data_source import DataSourceResult
 
 pytestmark = [pytest.mark.integration]  # 纯外网 HTTP 零 Redis 依赖（R2 修正误标）
+
+
+async def _fetch_real_endpoint(adapter: DataSourcePort, query: DataSourceQuery) -> DataSourceResult:
+    """免 key 真实端点请求——限流时动态跳过。
+
+    外部端点按来源 IP 限流（HTTP 429）：cr.yaml 交叉并行下两进程同时请求即触发。限流响应里
+    没有可校验的内容，本轮无从判定适配器行为，跳过留痕而非判失败；其余错误照常失败。
+
+    Args:
+        adapter: 数据源适配器
+        query: 检索请求
+
+    Returns:
+        检索结果
+
+    Raises:
+        Skipped: 外部端点限流时——pytest 以跳过结束当前用例
+    """
+    try:
+        return await adapter.fetch(query)
+    except DataSourceRateLimitError as error:
+        pytest.skip(f"{query.source_name} 真实端点限流（HTTP 429），本轮无法校验: {error}")
 
 
 @pytest.fixture
@@ -45,7 +69,9 @@ class TestSecEdgarRealEndpoint:
 
         adapter = SecEdgarAdapter()
         try:
-            result = await adapter.fetch(DataSourceQuery(source_name="sec-edgar", query='"market share" forms=10-K'))
+            result = await _fetch_real_endpoint(
+                adapter, DataSourceQuery(source_name="sec-edgar", query='"market share" forms=10-K')
+            )
             payload = json.loads(result.payload)
             assert isinstance(payload.get("filings"), list) and payload["filings"], "真实端点应返回非空 filings"
             assert {"company", "form", "filed_at"} <= set(payload["filings"][0])
@@ -62,7 +88,9 @@ class TestSecEdgarRealEndpoint:
 
         adapter = SecEdgarAdapter()
         try:
-            result = await adapter.fetch(DataSourceQuery(source_name="sec-edgar", query="xbrl:CIK0001318605:Revenues"))
+            result = await _fetch_real_endpoint(
+                adapter, DataSourceQuery(source_name="sec-edgar", query="xbrl:CIK0001318605:Revenues")
+            )
             payload = json.loads(result.payload)
             assert payload.get("concept") == "Revenues", "companyconcept 应返回概念名"
             assert isinstance(payload.get("values"), list) and payload["values"], "营收时序应非空"
@@ -82,8 +110,8 @@ class TestCninfoRealEndpoint:
 
         adapter = CninfoAdapter()
         try:
-            result = await adapter.fetch(
-                DataSourceQuery(source_name="cninfo", query="keyword=宁德时代|category=category_ndbg_szsh")
+            result = await _fetch_real_endpoint(
+                adapter, DataSourceQuery(source_name="cninfo", query="keyword=宁德时代|category=category_ndbg_szsh")
             )
             payload = json.loads(result.payload)
             assert payload.get("company") == "宁德时代", f"topSearch 应匹配宁德时代，实际: {payload.get('company')!r}"
@@ -106,7 +134,9 @@ class TestCninfoRealEndpoint:
 
         adapter = CninfoAdapter()
         try:
-            result = await adapter.fetch(DataSourceQuery(source_name="cninfo", query="keyword=不存在公司zzz9x8y7"))
+            result = await _fetch_real_endpoint(
+                adapter, DataSourceQuery(source_name="cninfo", query="keyword=不存在公司zzz9x8y7")
+            )
             payload = json.loads(result.payload)
             assert payload.get("announcements") == []
         finally:
@@ -125,8 +155,8 @@ class TestComtradeRealEndpoint:
 
         adapter = ComtradeAdapter()
         try:
-            result = await adapter.fetch(
-                DataSourceQuery(source_name="comtrade", query="reporter=156|cmd=8703|flow=X|period=2024")
+            result = await _fetch_real_endpoint(
+                adapter, DataSourceQuery(source_name="comtrade", query="reporter=156|cmd=8703|flow=X|period=2024")
             )
             payload = json.loads(result.payload)
             assert isinstance(payload.get("records"), list), "preview 端点应返回 records 结构"

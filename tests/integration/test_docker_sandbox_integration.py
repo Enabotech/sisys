@@ -13,8 +13,11 @@ Docker daemon / PG 不可用时动态 pytest.skip(禁止写死 @pytest.mark.skip
 from __future__ import annotations
 
 import asyncio
+import fcntl
+import tempfile
 import uuid
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -74,6 +77,26 @@ async def _list_session_containers(session_id: str) -> list:
         return list(containers)
     finally:
         await client.close()
+
+
+async def _list_managed_containers() -> list:
+    """列出宿主机上全部带归属 label(managed-by)的沙箱容器"""
+    import aiodocker
+    from aiodocker.utils import clean_filters
+
+    client = aiodocker.Docker()
+    try:
+        return list(await client.containers.list(all=True, filters=clean_filters({"label": ["managed-by=sisys-sandbox"]})))
+    finally:
+        await client.close()
+
+
+@asynccontextmanager
+async def _file_lock(name: str) -> AsyncGenerator[None, None]:
+    """跨进程互斥(文件锁: 同一临时目录下的进程共用, 持锁进程退出即由内核释放), 等锁期间不阻塞事件循环"""
+    with open(f"{tempfile.gettempdir()}/{name}", "w") as handle:
+        await asyncio.to_thread(fcntl.flock, handle.fileno(), fcntl.LOCK_EX)
+        yield
 
 
 class TestLifecycleDaemonConsistency:
@@ -148,6 +171,17 @@ class TestOrphanReap:
     """孤儿容器回收(label 归属校验)"""
 
     async def test_reap_orphan_containers(self, docker_daemon_or_skip: None) -> None:
+        """带归属 label 的孤儿被回收, 无归属 label 的对照容器不受影响.
+
+        回收接口的作用域是整个 daemon: cr.yaml 交叉并行下另一进程同时执行本用例时, 两份回收会
+        互相删掉对方的孤儿——用文件锁让同一临时目录下各进程的同名用例串行执行.
+        """
+        async with _file_lock("sisys-sandbox-orphan-reap.lock"):
+            await self._assert_orphan_reaped()
+
+    @staticmethod
+    async def _assert_orphan_reaped() -> None:
+        """用例主体(调用方负责跨进程互斥): 制造孤儿与对照容器各一, 回收后断言孤儿已删、对照存活."""
         import aiodocker
         from aiodocker.utils import clean_filters
 
@@ -172,7 +206,14 @@ class TestOrphanReap:
 
             adapter = AioDockerSandboxAdapter()
             try:
-                reaped = await adapter.reap_orphan_containers(set())
+                # 只回收本用例制造的孤儿: 回收接口按「带归属 label 且不在已知会话集合」判孤儿,
+                # 已知集合取宿主机上现存的其他沙箱容器——cr.yaml 交叉并行下另一进程在途测试的
+                # 沙箱容器亦在其列(传空集合会把它们一并回收)
+                managed_session_ids = {
+                    (container._container.get("Labels") or {}).get("sisys.session-id", "")
+                    for container in await _list_managed_containers()
+                }
+                reaped = await adapter.reap_orphan_containers(managed_session_ids - {orphan_id})
             finally:
                 await adapter.aclose()
 

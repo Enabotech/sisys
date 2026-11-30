@@ -366,24 +366,81 @@ async def _query_window_total() -> int:
     return int(result.total)
 
 
+#: 测量的总次数上限：首次测量加至多两次重测（每次重测从头执行同一测量）
+_MEASUREMENT_ATTEMPTS = 3
+
+#: 重测前的退避——错开并发用例集中写入或清理窗内行的那一小段时间
+_RETRY_BACKOFF_SECONDS = 0.1
+
+
+async def _build_view_with_window_delta(plan_id: str, *, own_rows: int, audit_log_ids: list[str]) -> Any:
+    """测量并断言「视图审计窗总数 − 基线 == 本用例写入的窗内行数」且审计段未降级，返回通过断言的视图。
+
+    每次测量：取全局窗基线 → 写入 own_rows 条窗内审计行（登记清理）→ 构建视图 → 差值须恰为
+    own_rows 且审计段未降级（降级的审计段读数归零，不是有效测量——零新增场景下恰与差值 0 同形）。
+    全局窗总数可被并发运行的其他用例合法改写（cr.yaml 交叉并行与四目录全量回归下，经
+    audit_service.record 提交窗内审计行的用例在写、其 teardown 在清理），测量窗口内撞上即
+    不精确——退避后从头重测，连续 _MEASUREMENT_ATTEMPTS 次不精确才判失败（并发写入持续，或
+    视图计数确有缺陷）。本用例写入的行只在本用例的事务内可见（随 fixture 回滚），不扰动他人。
+
+    Args:
+        plan_id: 视图所属 plan
+        own_rows: 本用例写入的窗内行数（0 即不写入）
+        audit_log_ids: 写入行的登记簿
+
+    Returns:
+        审计窗差值通过断言的视图
+    """
+    from src.domain.ports.resolver import resolve
+
+    samples: list[str] = []
+    causes: list[str] = []
+    degraded_attempts = 0
+    for attempt in range(_MEASUREMENT_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(_RETRY_BACKOFF_SECONDS)
+        baseline = await _query_window_total()
+        for row in _make_audit_rows(own_rows):
+            await resolve("audit_repo").save(row)
+            audit_log_ids.append(row["log_id"])
+        view = await _build_service().build_executive_view(plan_id=plan_id)
+        delta = view.audit.total_events - baseline
+        if delta == own_rows and not view.audit.degraded:
+            return view
+        after = await _query_window_total()
+        degraded_attempts += int(view.audit.degraded)
+        if view.audit.degraded:
+            samples.append(f"第 {attempt + 1} 次：基线 {baseline}，视图审计段降级（读数归零，不可用），事后仓储 {after}")
+        else:
+            samples.append(
+                f"第 {attempt + 1} 次：基线 {baseline} → 视图 {view.audit.total_events}（差值 {delta}），"
+                f"事后仓储 {after}（视图之后 {after - view.audit.total_events:+d}）"
+            )
+    if degraded_attempts:
+        causes.append(f"{degraded_attempts} 次视图审计段降级（同次仓储计数查询成功；降级原因见日志「高管视图审计摘要段降级」）")
+    if degraded_attempts < _MEASUREMENT_ATTEMPTS:
+        causes.append(
+            f"差值不精确：事后仓储 ≠ 基线 + {own_rows} 说明测量窗口内另有并发写入；相等亦可能是先写后清的净零扰动或视图计数缺陷"
+        )
+    raise AssertionError(
+        f"连续 {_MEASUREMENT_ATTEMPTS} 次测量，均未得到「视图审计窗总数 − 基线 == {own_rows} 且审计段未降级」："
+        f"{'；'.join(samples)}（{'；'.join(causes)}）"
+    )
+
+
 async def test_scenario_1_full_data_round_trip(repo_session: Any) -> None:
     """场景①：全数据四段 round-trip（A 面——真实链值级+get_latest_by_plan 首消费激活+差值）."""
     from src.domain.ports.resolver import resolve
 
     plan_id = str(uuid_module.uuid4())
     report = _make_report(plan_id, degraded_sections=2)
-    audit_rows = _make_audit_rows(6)
     ctx: dict[str, Any] = {"_snapshot_keys": [], "_audit_log_ids": [], "_report_ids": []}
     try:
         await _preset_redis(ctx, plan_id, completed=3, degraded_steps=[_STEP_SEQUENCE[0]])
-        baseline = await _query_window_total()
-        for row in audit_rows:
-            await resolve("audit_repo").save(row)
-            ctx["_audit_log_ids"].append(row["log_id"])
         saved_report = await resolve("report_repository").save(report)
         ctx["_report_ids"].append(str(saved_report.report_id))
 
-        view = await _build_service().build_executive_view(plan_id=plan_id)
+        view = await _build_view_with_window_delta(plan_id, own_rows=6, audit_log_ids=ctx["_audit_log_ids"])
 
         # 四段值级断言（真实链 round-trip）
         assert view.plan_id == plan_id
@@ -410,9 +467,10 @@ async def test_scenario_1_full_data_round_trip(repo_session: Any) -> None:
         assert report_section.degraded_section_count == 2
         audit_section = view.audit
         assert audit_section.degraded is False
-        assert audit_section.total_events - baseline == 6, "预置 6 窗内行差值（全局窗背景行不进断言）"
         assert audit_section.window_days == _WINDOW_DAYS
-        assert audit_section.recent_events[0].actor == "integration-actor-1", "递减微秒占头（同组串行前提）"
+        assert audit_section.recent_events[0].actor == "integration-actor-1", (
+            "递减微秒占头（best-effort：差值通过的视图上窗口内无他人净变化）"
+        )
     finally:
         await _teardown_redis(ctx)
 
@@ -421,10 +479,9 @@ async def test_scenario_2_empty_plan_idempotent(repo_session: Any) -> None:
     """场景②：空数据 plan 幂等读（A 面——8 键+build_degraded False+health AMBER+审计差值==0）."""
     ctx: dict[str, Any] = {"_snapshot_keys": [], "_audit_log_ids": [], "_report_ids": []}
     try:
-        baseline = await _query_window_total()
         empty_plan = str(uuid_module.uuid4())
 
-        view = await _build_service().build_executive_view(plan_id=empty_plan)
+        view = await _build_view_with_window_delta(empty_plan, own_rows=0, audit_log_ids=ctx["_audit_log_ids"])
 
         assert view.plan_id == empty_plan
         assert view.build_degraded is False, "「没有数据」非「拿不到数据」"
@@ -433,7 +490,6 @@ async def test_scenario_2_empty_plan_idempotent(repo_session: Any) -> None:
         assert view.approval.available is False
         assert view.report.available is False
         assert view.audit.degraded is False
-        assert view.audit.total_events - baseline == 0, "零新增差值（绝对空断言不可写——R1-F6）"
     finally:
         await _teardown_redis(ctx)
 

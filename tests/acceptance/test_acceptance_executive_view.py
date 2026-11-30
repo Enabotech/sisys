@@ -84,6 +84,12 @@ _WARMUP_ROUNDS: int = 2
 _CONCURRENCY: int = 20
 _WINDOW_DAYS: int = 7
 
+#: 测量的总次数上限：首次测量加至多两次重测（每次重测从头执行同一测量）
+_MEASUREMENT_ATTEMPTS = 3
+
+#: 重测前的退避——错开并发 worker 集中写入或清理窗内行的那一小段时间
+_RETRY_BACKOFF_SECONDS = 0.1
+
 # 并发对照排除集六键（R1-F5/R2-F4——OD-7 ②口径；**不可收缩注记（代码审查 R2-F2）**：
 # 单锚派生后 window 键与 generated_at 同路恒等（同一 now——service 单锚），但 20 路各路
 # 入口 now 互异（µs 分辨率）——同路恒等≠跨路可比，收缩为只排 generated_at 会使两两相等假红）
@@ -628,11 +634,8 @@ def test_full_view_four_sections() -> None:
     pass
 
 
-@given("审计窗口基线已查询")
-def audit_baseline_queried(context: dict[str, Any], pg_session: Any) -> None:
-    """A 面进入 + 全局窗基线 total（差值断言锚——R1-F6：全局窗无 plan 维度）."""
-    _a_mode_enter(context, pg_session)
-
+def _audit_window_total(context: dict[str, Any]) -> int:
+    """全局审计窗总数（仓储口径——在场景事件循环上查询）."""
     from src.domain.ports.audit_repository import AuditSearchCriteria
     from src.domain.ports.resolver import resolve
 
@@ -642,7 +645,71 @@ def audit_baseline_queried(context: dict[str, Any], pg_session: Any) -> None:
             AuditSearchCriteria(start_time=now - timedelta(days=_WINDOW_DAYS), end_time=now, limit=1)
         )
 
-    context["audit_baseline_total"] = _run_async(_query(), context["_loop"]).total
+    return int(_run_async(_query(), context["_loop"]).total)
+
+
+def _assert_audit_delta(context: dict[str, Any], *, own_rows: int, plan_key: str, n_outside: int = 0) -> None:
+    """断言视图审计窗总数的差值语义（R1-F6）.
+
+    首次测量即 When 步骤生成的视图：视图读数 − 基线 == 本场景写入的窗内行数。全局窗总数可被
+    并发 worker 的写入与清理合法改写（四目录全量回归下，经提交通道写入窗内审计行的用例在写、
+    其 teardown 在清理），测量窗口内撞上即不精确——退避后从头重测：取新基线 → 再写入 own_rows
+    条窗内行与 n_outside 条窗外行（登记清理）→ 重建视图 → 差值须恰为 own_rows 且审计段未降级
+    （降级的审计段读数归零，不是有效测量——零新增场景下恰与差值 0 同形）；连续 _MEASUREMENT_ATTEMPTS
+    次不精确才判失败（并发写入持续，或视图计数确有缺陷）。重测用的视图不回写 context["view"]——后续
+    步骤仍断言 When 步骤生成的同一份视图；只记入 context["audit_delta_view"]，供依赖审计段读数的后续
+    步骤（recent_events 占头断言、last_event_at 一致性、键集）断言——When 视图一旦被并发行挤占头部或
+    审计段瞬态降级，其审计段已不可用于这些断言.
+
+    Args:
+        context: 场景上下文
+        own_rows: 本场景写入的窗内行数（0 即不写入）
+        plan_key: 本场景视图所属 plan 在上下文中的键
+        n_outside: 与窗内行一并写入、不应被计入的窗外行数（重测时同样重建）
+    """
+    samples: list[str] = []
+    causes: list[str] = []
+    degraded_attempts = 0
+    for attempt in range(_MEASUREMENT_ATTEMPTS):
+        if attempt:
+            time.sleep(_RETRY_BACKOFF_SECONDS)
+            baseline = _audit_window_total(context)
+            _run_async(_save_audit_rows(context, _make_audit_rows(n_window=own_rows, n_outside=n_outside)), context["_loop"])
+            view = _run_async(_build_view_service().build_executive_view(plan_id=context[plan_key]), context["_loop"])
+        else:
+            baseline = int(context["audit_baseline_total"])
+            view = context["view"]
+        audit = view.audit
+        delta = audit.total_events - baseline
+        if delta == own_rows and not audit.degraded:
+            context["audit_delta_view"] = view
+            return
+        after = _audit_window_total(context)
+        degraded_attempts += int(audit.degraded)
+        if audit.degraded:
+            samples.append(f"第 {attempt + 1} 次：基线 {baseline}，视图审计段降级（读数归零，不可用），事后仓储 {after}")
+        else:
+            samples.append(
+                f"第 {attempt + 1} 次：基线 {baseline} → 视图 {audit.total_events}（差值 {delta}），"
+                f"事后仓储 {after}（视图之后 {after - audit.total_events:+d}）"
+            )
+    if degraded_attempts:
+        causes.append(f"{degraded_attempts} 次视图审计段降级（同次仓储计数查询成功；降级原因见日志「高管视图审计摘要段降级」）")
+    if degraded_attempts < _MEASUREMENT_ATTEMPTS:
+        causes.append(
+            f"差值不精确：事后仓储 ≠ 基线 + {own_rows} 说明测量窗口内另有并发写入；相等亦可能是先写后清的净零扰动或视图计数缺陷"
+        )
+    raise AssertionError(
+        f"连续 {_MEASUREMENT_ATTEMPTS} 次测量，均未得到「视图审计窗总数 − 基线 == {own_rows} 且审计段未降级」："
+        f"{'；'.join(samples)}（{'；'.join(causes)}）"
+    )
+
+
+@given("审计窗口基线已查询")
+def audit_baseline_queried(context: dict[str, Any], pg_session: Any) -> None:
+    """A 面进入 + 全局窗基线 total（差值断言锚——R1-F6：全局窗无 plan 维度）."""
+    _a_mode_enter(context, pg_session)
+    context["audit_baseline_total"] = _audit_window_total(context)
 
 
 @given("预置全数据形态的 plan（快照 3/8 与 checkpoint 混合与恢复记录与报告与审计窗内行）")
@@ -786,12 +853,8 @@ def verify_section_counts(context: dict[str, Any]) -> None:
 
 @then("total_events 差值等于 6")
 def verify_audit_delta_s1(context: dict[str, Any]) -> None:
-    """S1：total_events 差值==6（预置 6 窗内行——全局窗背景行不进断言，R1-F6）."""
-    delta = context["view"].audit.total_events - context["audit_baseline_total"]
-    assert delta == 6, (
-        f"预置 6 条窗内行差值应 ==6，实际 {delta}"
-        f"（基线 {context['audit_baseline_total']} → {context['view'].audit.total_events}）"
-    )
+    """S1：total_events 差值==6（预置 6 窗内行——全局窗背景行不进断言，R1-F6；基线被并发改写时重测）."""
+    _assert_audit_delta(context, own_rows=6, plan_key="_active_plan")
 
 
 @then("progress_percent 为整数口径 37")
@@ -1021,18 +1084,22 @@ def build_zero_audit_plan_view(context: dict[str, Any]) -> None:
 
 @then("total_events 差值等于 6 且窗外行不进差值")
 def verify_audit_delta_s4(context: dict[str, Any]) -> None:
-    """S4：差值==6（窗外行 now−8d 不进差值——内外行数可判别）."""
-    delta = context["view"].audit.total_events - context["audit_baseline_total"]
-    assert delta == 6, f"预置 6 窗内行差值应 ==6（窗外 1 行不进），实际 {delta}"
+    """S4：差值==6（窗外行 now−8d 不进差值——内外行数可判别；基线被并发改写时重测）."""
+    _assert_audit_delta(context, own_rows=6, plan_key="_active_plan", n_outside=1)
 
 
 @then("recent_events 恰 5 条 4 键且降序")
 def verify_recent_events(context: dict[str, Any]) -> None:
-    """S4：recent_events 5 条上限+4 键 exact set+降序+值级（断言序列=预置 i=1..5 行——R2-F7）."""
-    audit = context["view"].audit
+    """S4：recent_events 5 条上限+4 键 exact set+降序+值级（断言序列=预置 i=1..5 行——R2-F7）.
+
+    占头值级断言落在差值语义通过的那份视图上（差值不精确或审计段降级时即重测视图）.
+    差值通过不保证头部未被挤占——净零扰动（他人在基线后提交新行又清理等量旧行）下差值精确而头部已非
+    预置行，属既有 best-effort 占头前提.
+    """
+    audit = context["audit_delta_view"].audit
     events = audit.recent_events
     assert isinstance(events, tuple), "recent_events 恒元组（frozen 纪律）"
-    assert len(events) == 5, "6 条预置取 5（丢弃最旧 i=6 行）"
+    assert len(events) == 5, "审计样本上限 5 条（本场景预置行多于 5 条时只取最新 5 条）"
     for event in events:
         assert _field_names(event) == {"action_type", "actor", "target_resource", "timestamp"}, (
             "投影白名单四键（审计行 15 键禁入高管视图——安全面）"
@@ -1045,19 +1112,17 @@ def verify_recent_events(context: dict[str, Any]) -> None:
 
 @then("last_event_at 与最近事件一致")
 def verify_last_event_at(context: dict[str, Any]) -> None:
-    """S4：last_event_at == recent_events[0].timestamp（同源一致性——占头前提下恒可写）."""
-    audit = context["view"].audit
+    """S4：last_event_at == recent_events[0].timestamp（同源一致性——与上一步同一份差值语义通过的视图）."""
+    audit = context["audit_delta_view"].audit
     assert audit.last_event_at == audit.recent_events[0].timestamp
 
 
 @then("审计段差值为 0 且不降级且键恒在")
 def verify_zero_delta(context: dict[str, Any]) -> None:
-    """S5：零新增空态（差值==0+不降级+7 键恒在——绝对空断言不可写改差值语义，R1-F6）."""
-    view = context["view"]
-    delta = view.audit.total_events - context["audit_baseline_total"]
-    assert delta == 0, f"零新增 plan 差值应 ==0，实际 {delta}"
-    assert view.audit.degraded is False
-    assert _field_names(view.audit) == {
+    """S5：零新增空态（差值==0+不降级+7 键恒在——绝对空断言不可写改差值语义，R1-F6；基线被并发改写时重测）."""
+    # 「不降级」由助手的通过条件承载(降级的审计段读数归零, 不会被当作差值 0 放行)
+    _assert_audit_delta(context, own_rows=0, plan_key="_active_plan")
+    assert _field_names(context["audit_delta_view"].audit) == {
         "degraded",
         "window_days",
         "window_start",
@@ -1157,8 +1222,12 @@ def verify_planning_normal(context: dict[str, Any]) -> None:
 
 @then("视图 8 键恒在且 build_degraded 为 False")
 def verify_empty_plan_idempotent(context: dict[str, Any]) -> None:
-    """S7 腿1：空 plan 幂等读三断言之首（8 键+build_degraded False+审计腿差值==0）."""
-    view = context["view"]
+    """S7 腿1：空 plan 幂等读三断言之首（8 键+build_degraded False+审计腿差值==0——基线被并发改写时重测）.
+
+    三条断言落在同一份视图上：差值语义通过的那份（When 视图的审计段被并发行改写或瞬态降级时即重测视图）.
+    """
+    _assert_audit_delta(context, own_rows=0, plan_key="_empty_plan")
+    view = context["audit_delta_view"]
     assert _field_names(view) == {
         "plan_id",
         "generated_at",
@@ -1170,8 +1239,6 @@ def verify_empty_plan_idempotent(context: dict[str, Any]) -> None:
         "report",
     }
     assert view.build_degraded is False, "「没有数据」非「拿不到数据」（6-7 空树分立语义延续）"
-    delta = view.audit.total_events - context["audit_baseline_total"]
-    assert delta == 0, f"空 plan 零新增差值应 ==0，实际 {delta}"
 
 
 @when("以畸形 plan_id 请求简化视图")
