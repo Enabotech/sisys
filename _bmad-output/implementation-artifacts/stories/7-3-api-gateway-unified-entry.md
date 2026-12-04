@@ -5,7 +5,7 @@
 > **Note:** 本 Story 严格遵循 **SDD 规范驱动 + TDD 测试驱动** 融合模式。
 > 每个 Task 必须独立完成完整的 TDD 红→绿→重构循环，禁止将测试编写与代码实现分离。
 > 运行 `validate-create-story` 进行质量检查后再执行 `dev-story`。
-> 来源：`epics_v1.0.md:2693-2733`（Story 7.3，FR-UI-03——`prd.md:1933`）、ADR-010（`docs/architecture/architecture.md:545-553`）、Story 1-12 阻塞项 Subtask 5.24/5.25（`stories/1-12-equilibrium-level-3-compliance.md:714-715`）、Story 7-2 代码审查留项中归宿为 7-3 的条目（`deferred-work.md:461`、`:467`、`:479`）与「7-3 立项前置清单」（`deferred-work.md:515`）。用户裁定（2026-11-30）：交付拓扑在 7-3 内收口（范围、镜像入口形态与证书方案见 Dev Notes「用户裁定」），令牌与密钥加固随本 Story 处理。文档审查 Round 1（2026-11-30）新增的两项范围扩展（安装包数据库迁移、基础设施端口只绑回环）见 Dev Notes「用户裁定」第 9 条（待用户追认）。
+> 来源：`epics_v1.0.md:2693-2733`（Story 7.3，FR-UI-03——`prd.md:1933`）、ADR-010（`docs/architecture/architecture.md:545-553`）、Story 1-12 阻塞项 Subtask 5.24/5.25（`stories/1-12-equilibrium-level-3-compliance.md:714-715`）、Story 7-2 代码审查留项中与 7-3 相关的条目（`deferred-work.md:461`、`:467`、`:479`——仅 `:467` 的归宿为 7-3，另两条各含与 7-3 交叠的子项）与「7-3 立项前置清单」（`deferred-work.md:515`）。用户裁定（2026-11-30）：交付拓扑在 7-3 内收口（范围、镜像入口形态与证书方案见 Dev Notes「用户裁定」），令牌与密钥加固随本 Story 处理。文档审查 Round 1（2026-11-30）新增的两项范围扩展（安装包数据库迁移、基础设施端口只绑回环）见 Dev Notes「用户裁定」第 9 条（待用户追认）。
 
 ---
 
@@ -38,26 +38,26 @@
 9. **接管关系**：Story 1-12 把接口安全实现列为「Subtask 5.24/5.25 BLOCKED，依赖 Epic 13」（`stories/1-12-equilibrium-level-3-compliance.md:714-715`、`:904`、`:912`）。
 10. **既有入侵检测不能当阻断控制**：`IntrusionDetectionServiceImpl` 的 SQL 与命令注入正则含 `--`、`#`、反引号（`src/infrastructure/security/intrusion_detection_service_impl.py:34-66`）——实测 `# 2026年战略规划`、`` `npm run build` ``、`SWOT--优势` 均被判注入，而 `cat /etc/passwd | grep root` 漏报；状态为进程内 dict（`:99-101`）。
 11. **入站限流、安全头、请求体上限零实现**：仓内只有出站数据源限速（`src/infrastructure/external_services/datasources/sec_edgar_adapter.py:78` 滑动窗口）与告警型请求计数（`intrusion_detection_service_impl.py:83-84`）；`src/` 内 `X-Content-Type-Options`、`Strict-Transport-Security`、`X-Frame-Options`、`CORSMiddleware`、请求体大小限制全部零命中。PRD（`prd.md:1050`、`:1579`）与 `interface-design.md:1510` 要求令牌桶与分层限流，但无任何速率/突发数值；NFR-IF-05「API 速率限制准确率 100%」（`prd.md:2557`）无定义口径。
-12. **原子原语只有 Lua**：`L1CachePort.eval(script, keys, args)`（`src/domain/ports/l1_cache.py:100-110`）是端口上唯一的原子执行原语（无 `incr`/`pipeline`/`WATCH`）；实现 `redis_adapter` 为 SINGLETON（`composition_root.py:277-286`）；键须走 `build_key`（`src/infrastructure/storage/redis/key_builder.py:11-22`）。
+12. **原子原语只有 Lua**：`L1CachePort.eval(script, keys, args)`（`src/domain/ports/l1_cache.py:100-110`）是端口上唯一的原子「读-改-写」原语（`set_nx` 只覆盖单键 SET NX；无 `incr`/`pipeline`/`WATCH`）；实现 `redis_adapter` 为 SINGLETON（`composition_root.py:277-286`）；键须走 `build_key`（`src/infrastructure/storage/redis/key_builder.py:11-22`）。
 13. **中间件内抛领域异常会落 500**：异常处理器注册在 FastAPI 应用上（`src/interfaces/api/exception_handlers.py:372-377`），位于用户中间件内层——用户中间件内 `raise` 领域异常由兜底处理器接住，返回 500 `EXCEPTION_999`。网关的拒绝响应必须显式构造。
-14. **异常码段**：已占用至 `EXCEPTION_495`，`CODE_RANGES` 的最大业务段为 `"report": (490, 499)`（`src/domain/exceptions/_code_ranges.py:219`，其后只有 `:221` 的 `"fallback": (999, 999)`），`5xx` 段全空；429 只映射了出站语义的 `DataSourceRateLimitError`（`exception_handlers.py:280`），无 411、413 映射；`ServiceUnavailableError → 503` 已存在（`external_exceptions.py:48`、`exception_handlers.py:223`）。`Retry-After` 与 `X-RateLimit-*` 全仓零命中。
+14. **异常码段**：已占用至 `EXCEPTION_495`，`CODE_RANGES` 的最大业务段为 `"report": (490, 499)`（`src/domain/exceptions/_code_ranges.py:219`，其后只有 `:221` 的 `"fallback": (999, 999)`），`5xx` 段全空；429 只映射了出站语义的 `DataSourceRateLimitError`（`exception_handlers.py:280`），无 411、413 映射；`ServiceUnavailableError → 503` 已存在（`external_exceptions.py:48`、`exception_handlers.py:223`）。`Retry-After` 与 `X-RateLimit-*` 在 `src/`、`tests/`、`deploy/`、`delivery/`、`docs/api/` 零命中。
 15. **交付面现状（存量，台账未登记）**：生产镜像入口判断 `/app/src/app` 不存在后启动 8080 占位服务（`scripts/entrypoint.sh:43-60`，镜像入口 `deploy/docker/dockerfile.app:58`、`:72`）——没有任何交付形态启动 REST 进程；安装包的 Traefik（v3.6）对 sisys 只有一条绑定在会被重定向的 `web` 入口的路由，且应用端口 8080 直接映射到宿主（`delivery/sisys-linux-installer/linux/docker-compose.yml:178`、`:209-210`、`:254-259`，`delivery/sisys-linux-installer/linux/configs/traefik/traefik.yml:8-15`）；k3s 侧应用只有 ClusterIP、无 Ingress，探针路径 `/health`、`/ready`、`/metrics` 与实际端点 `/api/v1/system/health`、`/api/v1/system/metrics` 不一致（`deploy/kubernetes/apps/sisys/base/deployment.yaml:39`、`:47`、`service.yaml:14`）。Kong 零落地。
 16. **租户头是纯信任形态**：8 个文档族端点必填直读客户端 `X-Tenant-ID`（`document_upload.py:174`、`:220`、`:266`、`:297`、`:329`、`:384`，`documents.py:130`、`:162`）；JWT 无租户声明——PT-03（`arch-appendix.md:2264`）要求的「网关从 JWT 提取租户再注入」当前无来源可提取。
 17. **台账四条前置约束**（`deferred-work.md:515`）：①签发在应用侧，网关只做验签；②登录/刷新/登出透传到应用；③网关验签不替代应用侧吊销校验；④密钥形态与 ADR-010 的签发/验签分层须在本 Story 或 91-3 落档——91-3 已认领分层文本（`91-3:133`、`:464`），密钥形态无人承接。
 18. **测试隔离现实**：既有 7 个测试文件调用 `create_app()`（`tests/integration/test_integration_rest_api.py` 17 处、`tests/unit/interfaces/api/test_app.py` 15 处等）；httpx ASGI 传输下网关看到的对端地址恒为 `127.0.0.1`——IP 层限流桶在全量并行下必然互撞；`tests/integration/test_session_middleware_wiring.py:37-56` 用 `/openapi.json` 穿中间件链且不依赖 Redis。
 19. **业界现状**：OSS Traefik 的 `rateLimit` 基于令牌桶，但来源判据只能是 IP 或请求头；OSS 无角色路由、注入检测与 JWT 插件（属商业版）；Kong OSS 限流只有滑动/固定窗口（来源见 Dev Notes「最新技术要点」）。
 20. **交付形态从未运行过真实应用（安装包）**：Linux 安装包 compose 给应用的环境变量名应用零引用（`DATABASE_URL`、`REDIS_URL`、`QDRANT_URL`、`MINIO_ACCESS_KEY`、`NEO4J_URI`、`SISYS_ADMIN_PASSWORD` 等——除 `NEO4J_PASSWORD`（已被应用读取，`neo4j.py:97`）外，`delivery/sisys-linux-installer/linux/docker-compose.yml:211-228` 的键逐名对 `src/infrastructure/config/` grep 零命中；应用读的是 `POSTGRES_HOST`、`REDIS_HOST`、`QDRANT_HOST`、`MINIO_HOST`、`NEO4J_HOST` 等，键清单见 `.env.example`）；compose 没有 RabbitMQ 服务，而应用启动期无保护地连接它（`src/entrypoints/api_app.py:36-37`、`src/infrastructure/messaging/rabbitmq_publisher.py` 的 `connect`）。三个安装包（Linux、Windows、macOS）是互不复用的独立副本，只有 Linux 版带 Traefik。
-21. **镜像本身有三处不一致**：`deploy/docker/dockerfile.app:16` 把运行用户设为 `appuser`，而镜像里只有 `sisys`（`deploy/docker/dockerfile.l1:176-177`）——直接 `docker run` 报 `unable to find user appuser`，k3s 靠 Deployment 的 `runAsUser: 1000` 才起得来；`EXPOSE 8000`（`:65`）与交付面统一使用的 8080 不一致；`HEALTHCHECK` 恒退出 0（`:68-69`）。镜像内 `/app/.venv/bin/uvicorn` 在位，但 `src` 未装入虚拟环境——`import src…` 依赖工作目录 `/app`，启动必须用 `python -m`。
+21. **镜像本身有三处不一致**：`deploy/docker/dockerfile.app:16` 把运行用户设为 `appuser`，而镜像里只有 `sisys`（`deploy/docker/dockerfile.l1:176-177`）——直接 `docker run` 报 `unable to find user appuser`，k3s 靠 Deployment 的 `runAsUser: 1000` 才起得来；`EXPOSE 8000`（`dockerfile.app:65`）与交付面统一使用的 8080 不一致；`HEALTHCHECK` 恒退出 0（`dockerfile.app:68-69`）。镜像内 `/app/.venv/bin/uvicorn` 在位，但 `src` 未装入虚拟环境——`import src…` 依赖工作目录 `/app`，启动必须用 `python -m`。
 22. **k3s 运行态**（只读查询核实）：default、dev、test、prod 四处的应用 Pod 都在跑占位镜像；全集群没有任何供应用使用的 PostgreSQL/RabbitMQ/Qdrant/MinIO/Neo4j，`sisys-dev` 命名空间没有 Secret，Deployment 只注入 5 个环境变量（`deploy/kubernetes/apps/sisys/base/deployment.yaml:67-77`）；dev 自动同步并自愈——push main 到 Pod 滚动约 15–20 分钟。探针打 `/health`、`/ready`，抓取路径写 `/metrics`（`base/service.yaml:14`、`base/prometheus-servicemonitor.yaml:37`）。
-23. **Linux 安装包的入口配置**：Traefik 的应用路由绑定在会被重定向的 `web` 入口，`websecure` 无路由无证书，Dashboard 无路由，容器健康检查打的 `/ping` 未启用（`delivery/sisys-linux-installer/linux/configs/traefik/traefik.yml:2-18`、`docker-compose.yml:192`、`:254-259`）；应用端口直接映射到宿主（`:210`）；安装脚本打印直连地址（`install.sh:577`、`:605`），验证脚本探的是应用不存在的根路径（`tests/verify_install.sh:131`）；`docs/delivery/QUICK_SETUP.md` 是开发者环境搭建指南、`LINUX_INSTALLER.md` 是 DEB/RPM/AppImage 原生打包指南，都不含 compose 安装包的访问地址说明；仓内没有任何测试覆盖 `delivery/`。
+23. **Linux 安装包的入口配置**：Traefik 的应用路由绑定在会被重定向的 `web` 入口，`websecure` 无路由无证书，Dashboard 无路由，容器健康检查打的 `/ping` 未启用（`delivery/sisys-linux-installer/linux/configs/traefik/traefik.yml:2-18`、`docker-compose.yml:192`、`:254-259`）；应用端口直接映射到宿主（`:210`）；应用容器健康检查探 `/health`（`docker-compose.yml:245`），应用没有该路由；安装脚本打印直连地址（`install.sh:577`、`:605`），验证脚本探的是应用不存在的根路径（`tests/verify_install.sh:131`）；`docs/delivery/QUICK_SETUP.md` 是开发者环境搭建指南、`LINUX_INSTALLER.md` 是 DEB/RPM/AppImage 原生打包指南，都不含 compose 安装包的访问地址说明；仓内没有任何测试覆盖 `delivery/`。
 24. **认证配置从未被强制**：`AuthConfig.validate()`（`src/infrastructure/config/auth.py:84-103`）在 `src/` 内零调用——`AuthConfig.from_env()` 只在组合根 `auth_service` 工厂被调用一次（`src/composition_root.py:519-520`），不校验即构造 `JWTService`；`JWT_SECRET_KEY` 缺省空串；两种交付形态都不注入该变量。
 25. **访问令牌声明不满足 RFC 9068 / RFC 8725**：访问令牌只有 `sub/username/roles/iat/exp`，头是 python-jose 缺省的 `typ: JWT`；校验不检查 `iss`、`aud`、`typ`（`jwt_service.py:47-69`、`:95-103`）；仓内没有第二个令牌生产者或校验者。python-jose 3.5.0 的 `decode(audience=…)` 在令牌缺 `aud` 时放行，且不校验 `typ`。
 26. **认证改造的回归面很小**：`tests/unit/infrastructure/security/test_jwt_service.py` 没有对 claims 的精确相等断言或头断言；集成与验收中直签令牌都经真实 `JWTService`；测试环境密钥 80 字符（CI 使用检出的 `.env`）——接线后没有既有用例因密钥长度变红。
 27. **同族遗留（不在本 Story 修复，登记 OD-17）**：dev 与 prod 两个 overlay 的 `kustomization.yaml` 各有重复的 `patches:` 键，后者覆盖前者（`dev/kustomization.yaml:38`、`:70`，`prod:38`、`:70`；test 只有一个键，其 Deployment 补丁生效）；ServiceMonitor 不在 kustomization 资源列表且 `matchNames` 与实际命名空间不符（`base/kustomization.yaml:15-20`、`prometheus-servicemonitor.yaml:27-29`）；`deploy/kubernetes/argocd/image-updater-config.yaml:30` 的注释里原有明文镜像拉取令牌（2026-11-30 已由用户删除并改存 Kubernetes Secret，不再列入遗留）；`dockerfile.app:43` 构建期类型检查用了 `--ignore-missing-imports` 并以 `|| echo` 吞掉结果；应用没有首个管理员账号的初始化路径（`SISYS_ADMIN_PASSWORD` 零引用，而安装脚本打印 admin 凭据）；`deploy/kubernetes/k8s/` 下另有两份旧清单（探针 `/health/live`、`/ready`、`/startup`，注解 `/metrics`）同样不在本 Story 范围。
 28. **内网客户端地址坍缩（文档审查 Round 1 发现）**：Traefik 缺省不信任客户端发来的转发头（`forwardedHeaders.insecure` 缺省 false；官方文档未写明对不受信的转发头是丢弃还是覆盖），到达应用的 `X-Forwarded-For` 含内网客户端的真实地址；若应用的可信代理列表含全部内网段，该地址会被当作可信代理跳过、解析回退为 Traefik 容器地址——所有内网用户共享一个 IP 桶与一个登录桶。uvicorn 0.24 自带的代理头处理缺省只信 `127.0.0.1`、`FORWARDED_ALLOW_IPS=*` 时取最左地址（`uvicorn/middleware/proxy_headers.py`），与网关解析不得叠加。
-29. **安装脚本与镜像的缺口（文档审查 Round 1 发现）**：`install.sh:476-520` 的 `pull_images()` 硬编码拉取 `sisys/app:latest` 且失败即硬退出（`:510-511`），与 `.env` 的仓库和标签无关；安装包与镜像都没有 schema 迁移步骤——REST 启动不建表（`ensure_alembic_migration` 只在 `tests/integration/conftest.py:503`），镜像 `/app` 下没有 `deploy/`（`dockerfile.app` 只 COPY `src`、`configs` 与入口脚本）；alembic 全新库链已修复（`deferred-work.md:65`，2026-10-15），镜像内 `.venv/bin/alembic` 在位。`entrypoint.sh:22` 的 `log_error` 写 stdout，占位端口硬编码 8080（`:59`）。
+29. **安装脚本与镜像的缺口（文档审查 Round 1 发现）**：`install.sh:476-520` 的 `pull_images()` 硬编码拉取 `sisys/app:latest` 且失败即硬退出（`:510-511`），与 `.env` 的仓库和标签无关；安装包与镜像都没有 schema 迁移步骤——REST 启动不建表（`ensure_alembic_migration` 只存在于测试基建——`tests/integration/conftest.py:503` 与三个验收文件的同名夹具），镜像 `/app` 下没有 `deploy/`（`dockerfile.app` 只 COPY `src`、`configs` 与入口脚本）；alembic 全新库链已修复（`deferred-work.md:65`，2026-10-15），镜像内 `.venv/bin/alembic` 在位。`entrypoint.sh:22` 的 `log_error` 写 stdout，占位端口硬编码 8080（`:59`）。
 30. **REST 启动的硬依赖与安装包的端口暴露**：`create_app()` 返回前即解析 `auth_service`（`api_app.py:119`，本 Story 后 fail-fast）与 `exception_metrics`（`:112`）等 6 个端口；lifespan 启动期连接 RabbitMQ，首连失败即退出（`:36-37`、`rabbitmq_publisher.py:45`）；PG、Redis、Qdrant、MinIO、Neo4j 为懒连接。应用只有一条健康路由（`system.py:43-51`）。安装包基础设施服务（Redis、PostgreSQL、Qdrant、MinIO 及 Console、Neo4j）的端口全部发布在宿主全部网卡上（`delivery/sisys-linux-installer/linux/docker-compose.yml:49-50`、`:71-72`、`:98-99`、`:120-122`、`:150-151`），Redis 无密码。
-31. **请求体相关的既有契约**：单文件上限 20 GB、分片最大 100 MB（`src/domain/value_objects/upload_limits.py:10`、`:26`）、批量上限 20 GB（`:13`）；分片端点以 multipart 接收 `UploadFile` 并整片读入内存（`document_upload.py:288-320`）；归档写操作的 `evidence_blob` 上限 10485760 字符（`strategic_archive.py:59`，`POST /api/v1/archive/archive` 在 `:360`）。
+31. **请求体相关的既有契约**：单文件上限 20 GB、分片最大 100 MB（`src/domain/value_objects/upload_limits.py:10`、`:26`）、批量上限 20 GB（`:13`）；分片端点以 multipart 接收 `UploadFile` 并整片读入内存（`document_upload.py:288-320`）；归档写操作的 `evidence_blob` 上限 10485760 字符（`src/interfaces/api/strategic_archive.py:59`，`POST /api/v1/archive/archive` 在 `:360`）。
 32. **解析器与契约工具的能力边界**：`uvicorn[standard]` 带 httptools 0.8.0（`pyproject.toml:17`），对请求行与请求头没有长度上限；`ContractGate.check_compatibility` 只在接口类对象不同时才比对方法集（`contract_gate.py:63`）——原位改写 Protocol 必判兼容，且没有快照或命令行入口；`sisys_exception_total` 由 `ExceptionMetricsImpl` 产生，但 `metrics` 端口工厂不聚合它，`/api/v1/system/metrics` 端点不暴露该指标。
 33. **测试载体的形态约束**：Starlette 0.37.2 的 `TestClient` 没有 `client` 参数、对端恒为非 IP 的 `"testclient"`，其 `raw_path` 含查询串；httpx 0.27.2 的 `ASGITransport` 缺省对端 `127.0.0.1`、支持 `client=` 参数，`raw_path` 不含查询串；`RoleModel.name` 全库唯一（`src/infrastructure/storage/postgresql/models/role.py:38`），共享库无预置 admin 角色行；pytest marker 只注册到 `AC-9`。
 34. **业界口径（一手原文，来源见 Dev Notes「最新技术要点」）**：安全用途的客户端地址只能取可信代理添加的值（MDN `X-Forwarded-For`），「默认信任全部内网段」没有出处；分块传输的长度只能边读边得出（RFC 9112 §6.3），411 是「拒绝无 `Content-Length` 请求」的准确语义（RFC 9110 §15.5.12）；OWASP 的对象级授权是 API1:2023（API3:2023 是对象属性级）。
@@ -107,7 +107,7 @@
 **验证标准/Validation Criteria:**
 - [ ] 对账用例（AST + 运行时路由表；对账域限定 `/api/v1`）：admin 门所辖操作集合——`auth.py` 的 5 个端点函数（函数体内 `has_any_role("admin")`）与经模块级辅助函数 `_require_admin`（`audit.py:122`）把门的 5 个审计端点——== 网关路由表中要求 `admin` 的规则覆盖的操作集合（双向相等）
 - [ ] 真实链：普通用户访问 5 个审计操作与 5 个角色写操作全部 403 + `EXCEPTION_204` + `context.stage == "role_routing"`；admin 用户访问审计读端点与角色读端点 2xx
-- [ ] 变异实证：移除网关角色路由 → 应用侧门仍返回 403（纵深防御独立成立），但对账用例必红
+- [ ] 变异实证：移除网关角色路由 → 应用侧门仍返回 403（纵深防御独立成立），网关单测与对账用例必红——承载位：Task 2B 与 6A 的变异格（去掉规则的角色要求、跳过角色路由判定）；Task 11.4 的 admin 门对账在去掉规则的 `admin` 要求时必红（随 11.4 手工实证）
 - [ ] 范围说明：对象级授权（OWASP API1:2023）与对象属性级授权（API3:2023）不在网关，属应用层；50 个「仅认证」端点的角色治理不在本 AC
 
 ### AC-4: 分层令牌桶限流
@@ -123,7 +123,7 @@
 - [ ] 验收：配额为 N 时百次并发请求恰 N 个 2xx、`100 − N` 个 429（epics 验收条目的「限流测试通过」）；紧配额场景同时把该层的补充速率钉为每分钟 1 个令牌——否则请求执行期间的补充会使「恰 N」随耗时漂移。`Retry-After` 只断言 ≥ 1 且与 `context.retry_after` 逐响应相等，不断言单一具体值——它是「到下一个令牌的秒数」，随拒绝时刻在 1 到令牌间隔秒数之间漂移
 - [ ] 令牌桶语义：余量不足一个令牌即拒，拒绝不扣减、余量不为负；桶满后连续放行不超过「容量」次；静置后按速率补充且不超过容量；时钟经构造参数注入，不依赖真实等待；时钟回拨时补充量不出现负数
 - [ ] 数值定义：`remaining` = 本次判定之后桶内令牌数向下取整（拒绝时恒为 0，`X-RateLimit-Remaining` 随之为 0）；`retry_after_seconds = ceil((1 − 当前令牌数) ÷ 补充速率)`，下限 1（到下一个令牌可用所需的秒数）——`Retry-After` 取该值，因而恒不超过桶回满所需秒数；`reset_at` 为桶回满时刻
-- [ ] 浮点边界鲁棒：令牌比较与取整不得因二进制浮点误差出错——容量 5、每 49 秒 1 个令牌的空桶前推 49 秒后恰可再放行 1 次（朴素实现把余量算成 0.999… 而拒绝；取「每分钟 1 个令牌、前推 60 秒」没有判别力——60 × (1/60) 精确等于 1）；每分钟 1 个令牌的桶前推 20 秒时 `retry_after_seconds` 恰为 40（朴素 `ceil` 会算成 41）。以整数微秒域计算或带 `1e-9` 容差实现
+- [ ] 浮点边界鲁棒：令牌比较与取整不得因二进制浮点误差出错——容量 5、每 49 秒 1 个令牌（补充速率按 `refill_tokens_per_second=1 / 49` 构造——写成 `(60 / 49) / 60` 时 `49 ×` 该值精确等于 1.0，朴素实现也能通过）的空桶前推 49 秒后恰可再放行 1 次（朴素实现把余量算成 0.999… 而拒绝；取「每分钟 1 个令牌、前推 60 秒」没有判别力——60 × (1/60) 精确等于 1）；每分钟 1 个令牌的桶前推 20 秒时 `retry_after_seconds` 恰为 40（朴素 `ceil` 会算成 41）。以整数微秒域计算或带 `1e-9` 容差实现
 - [ ] 同一键被不同策略的调用方使用时互不放大：余量以调用方容量封顶、按调用方速率补充（单测：同一键先以大容量写入，再以小容量获取，放行数不超过小容量）
 - [ ] 分层隔离：轮换 `X-Tenant-ID`、`User-Agent`、来源地址等客户端可控头不改变用户层限流桶（PT-15）；同一用户自两个来源地址请求，用户层桶键相同；同一用户访问标准路由与分片上传路由各用各的桶
 - [ ] 健康检查 `GET /api/v1/system/health` 与指标端点 `GET /api/v1/system/metrics` 豁免限流
@@ -136,7 +136,7 @@
 **Then** 网关在限流与认证之前拒绝，同一请求以第一个命中的阶段定码（按下列顺序）：
 - 请求行（路径 + 查询串）或请求头体量超过模块常量上限 → 400，`EXCEPTION_502`，`context.stage = "request_size"`——在中间件适配层、调用网关服务之前判定，先于其余一切阶段
 - 路径不规范（含空字节或控制字符、点段穿越、非法百分号编码，或长度超过上限）→ 400，`EXCEPTION_502`，`context.stage = "path_validation"`
-- 带 `Transfer-Encoding` 头（分块发送请求体——不论是否同时声明 `Content-Length`：`Transfer-Encoding` 生效时声明长度不可信）→ 411，`EXCEPTION_505`，`context.stage = "body_size_limit"`（不读取请求体）
+- 带 `Transfer-Encoding` 头（分块发送请求体——不论是否同时声明 `Content-Length`：`Transfer-Encoding` 生效时声明长度不可信），或 `Content-Length` 存在但无法解析为非负整数（按分块请求同等处理）→ 411，`EXCEPTION_505`，`context.stage = "body_size_limit"`（不读取请求体）
 - `Content-Length` 超过路由层级的请求体上限 → 413，`EXCEPTION_504`，`context.stage = "body_size_limit"`、`limit`（不读取请求体）
 - 路径、查询串或请求头的值命中高置信注入特征 → 403，`EXCEPTION_503`，`context.stage = "injection_detection"`
 
@@ -146,22 +146,22 @@
 - [ ] 注入特征集为四类高置信形态：SQL 恒真式与联合查询、脚本标签与事件属性及 `javascript:` 伪协议、命令替换 `$(`…`)`、路径穿越。**反引号不是特征**——Markdown 行内代码在本产品的规划文档与检索词中高频出现（立项事实第 10 条），正则无法区分反引号包裹的是命令还是代码片段
 - [ ] 待检目标范围：原始路径（不含查询串）、解码路径、查询串的原始形态与解码形态、除 `Authorization` 与 `Cookie` 外全部请求头的值（同名重复的头逐个取值，经 `Headers.items()` 之类保留重复项的接口——不能先转字典）；查询串按表单规则解码（`+` 视为空格），至多连续解码 2 层；`Cookie` 豁免的依据是应用不从 Cookie 读取业务输入（认证走 Bearer）
 - [ ] 体量上限（模块常量，不设环境变量）：请求行 ≤ 8 KiB、请求头 ≤ 100 个且合计 ≤ 16 KiB（「合计」= `scope["headers"]` 全部各项头名与头值的字节长度之和，含不参与注入检测的 `Authorization` 与 `Cookie`；头名已由服务器小写化，同名头各自成项；「100 个」按 `scope["headers"]` 的项数计——httpx 客户端自带 5 个头）——在适配器层做 O(1) 判定，对全部经网关的请求生效（含健康检查与指标端点），正则只在通过上限的目标上运行。该上限保护的是限流之前的正则检测与下游，不保护 ASGI 服务器的解析内存（uvicorn 的 httptools 与 h11 两种实现都接受 60 KiB 的头值、20 KiB 的请求行与 300 余个请求头——解析层上限归边缘反向代理，OD-1）
-- [ ] 线性性行为锁：单目标上限取 16 KiB；对抗串（全引号、全空格、全百分号、`$(` 重复、`<script` 重复各一）每个尺寸重复 15 次，取**最小值**再比：16 KiB 的最小耗时 < 50 ms，且 16 KiB 与 4 KiB 的最小耗时之比 < 6（比值接近 16 即二次复杂度）。不得用中位数——并行测试的抢占尖峰抬高的是分子，线性实现也会随机红（实测：取中位数空载约一成、满载约八成五的失败率；取最小值后零越阈）
+- [ ] 线性性行为锁：单目标上限取 16 KiB；对抗串（全引号、全空格、全百分号、`$(` 重复、`<script` 重复各一）每个尺寸重复 15 次，取**最小值**再比：16 KiB 的最小耗时 < 50 ms，且 16 KiB 与 4 KiB 的最小耗时之比 < 8（线性实现约 4~6、二次实现接近 16；阈值取 6 时满载余量偏薄——实测最小值比最高到 5.7）。不得用中位数——并行测试的抢占尖峰抬高的是分子，线性实现也会随机红（实测：取中位数空载约一成、满载约八成五的失败率；取最小值后零越阈）
 - [ ] 请求体上限三层：标准路由 2 MiB；上传路由缺省为 `SINGLE_UPLOAD_THRESHOLD`（100 MiB）+ 1 MiB 多部分封装开销——非分片的单文件上传本就以 100 MiB 为界（更大的文件走分片接口），分片最大 `XLARGE_PART_SIZE`（100 MiB），归档写操作的请求体含最大 10485760 字符的 `evidence_blob`；批量上传缺省 512 MiB——应用层的批量总量上限是 20 GB（`MAX_BATCH_SIZE`），但批量端点把每个文件整体读入内存（`document_upload.py:230`），容器内存上限 4 GiB，网关按应用实际可处理的量收口（登记 OD-21）。三层上限都是**单请求**上限：不约束并发，也不约束解析后的堆内存（见下一条）。跨层断言见 Task 11；超限 413 且下游应用未被调用
-- [ ] 上传与批量端点的 `metadata` 表单字段长度上限 65536 字符（`Form(max_length=65536)`，越限 400 + `EXCEPTION_201`，处理器不被调用——Task 7 循环 E）：该字段原先没有长度上限，请求体的字节上限挡不住它解析后的内存放大（实测 32 MiB 的 JSON 列表放大到 413 MiB）；跨层断言 `GATEWAY_MAX_BODY_BYTES_UPLOAD ≥ SINGLE_UPLOAD_THRESHOLD + 2 × 65536 + 封装开销`
-- [ ] 411 的判定只看 `Transfer-Encoding` 头是否存在，不解析其取值、不依赖 ASGI 服务器代为拒绝——实测：两头并存时 uvicorn 的 httptools 实现在解析层回 400，h11 实现却把请求连同两个头放行到应用。`Content-Length` 存在但无法解析为非负整数（按 `int(值.strip())` 解析）→ 按分块请求同等处理（411）；该形态多数在 uvicorn 解析层即被拒绝，少数会到达应用（带尾随空白的声明长度在 httptools 实现下原样送达，剥离空白后可解析）——网关只保证不因其放行
+- [ ] 上传与批量端点的 `metadata` 表单字段长度上限 65536 字符（`Form(max_length=65536)`，越限 400 + `EXCEPTION_201`，处理器不被调用——Task 7 循环 E）：该字段原先没有长度上限，请求体的字节上限挡不住它解析后的内存放大（实测 32 MiB 的 JSON 列表放大到 413 MiB）；跨层断言 `GATEWAY_MAX_BODY_BYTES_UPLOAD ≥ SINGLE_UPLOAD_THRESHOLD + 4 × 65536 + 64 KiB`（`max_length` 按字符计，UTF-8 下一个字符最多 4 字节；64 KiB 为多部分封装余量——缺省的 1 MiB 余量足以容纳）
+- [ ] 411 的判定只看 `Transfer-Encoding` 头是否存在，不解析其取值、不依赖 ASGI 服务器代为拒绝——实测：两头并存时 uvicorn 的 httptools 实现在解析层回 400，h11 实现却把请求连同两个头放行到应用。`Content-Length` 存在但无法解析为非负整数（按 `int(值.strip())` 解析，解析失败或结果为负）→ 按分块请求同等处理（411）——这是不依赖解析器行为的兜底分支（`int('-1')` 解析成功，负值不触发超限判定，须显式置位）；不可解析的声明长度基本在 uvicorn 解析层即被拒绝，实测能到达应用的只有带尾随空白的形态（httptools 实现下原样送达，剥离空白后可解析），网关只保证不因其放行
 - [ ] 良性语料零误拦：合法路径形态（UUID、ISO 时间、中文与 Markdown 符号 `#`/`--`/反引号/下划线、base64url 片段、JWT 样式的 `Authorization`、含撇号的自然语言查询串）全部不被判注入
 - [ ] 恶意语料必拦：四类特征各至少 3 个样本，含 URL 编码与双重编码变体、`+` 空格变体、大小写混淆
-- [ ] 既有 `IntrusionDetectionServicePort` 及其实现零改动，不作为网关的阻断控制
+- [ ] 既有 `IntrusionDetectionServicePort` 及其实现零改动，不作为网关的阻断控制——由架构守护锁定（Task 11.2：网关链路新增的三处模块零该端口引用）
 - [ ] 注入拦截属纵深防御：应用层参数化查询与 Schema 校验不因本 Story 改变
 
 ### AC-6: 客户端身份可信与安全响应头
 
 **Given** 请求经网关
 **When** 网关解析客户端地址并返回响应
-**Then** 客户端地址按以下规则解析：直连对端不在可信代理列表 → 取直连对端并忽略 `X-Forwarded-For`；在列表内 → 以 `Headers.getlist("X-Forwarded-For")` 取全部头值、用逗号拼接后切分，自右向左取第一个非可信地址；每项先剥离首尾的空格与制表符再解析（多级链的常见形态是「逗号 + 空格」——不剥离则每项都不可解析、整链回退，全部经代理的客户端坍缩）；剥离后为空串的项按不可解析处理；任一项无法解析为 IP 地址 → 整链视为不可信。地址项只接受裸地址形态（IPv4 点分十进制或 IPv6 冒分十六进制）——带端口或方括号的形态、`unknown` 占位一律按不可解析处理，RFC 7239 的 `Forwarded` 头不解析；IPv4 映射的 IPv6 地址（`::ffff:a.b.c.d`）先归一为 IPv4 再判定；IPv6 客户端按 /64 前缀入限流键（`2001:db8:1:2:abcd::1` → `2001:db8:1:2::`）
-**And** 回退分两种：可信对端没有带 `X-Forwarded-For` 或头为空 → 静默取直连对端，不告警（这是未经转发的普通直连形态）；头非空但整链不可信（含不可解析项，或链上无非可信地址）→ 客户端地址按 `0.0.0.0` 处理并记 WARNING（含直连对端地址，按直连对端限频，每对端每分钟至多一条）。不取直连对端：对端是代理地址，落在外部不可达的内网段里，会让指标端点被此类请求读取；`0.0.0.0` 不在任何白名单内，且让全部此类请求共用 `ip:0.0.0.0` 一个桶。非 IP 对端（含 `scope["client"]` 为 None）同按 `0.0.0.0` 处理，且不信任转发头
-**And** 可信代理缺省只含回环地址（`127.0.0.0/8,::1`）——不默认信任任何内网网段。经反向代理到达的部署必须显式配置代理地址：不配置时转发头被整体忽略、全部客户端坍缩为代理地址（Linux 安装包见 AC-12）；缺省可信回环的前提是回环对端是会清理客户端转发头的反向代理——同机进程直连应用端口、rootless 容器端口转发等会让不可信来源以回环身份到达的形态，须把 `GATEWAY_TRUSTED_PROXIES` 置空；可信代理列表含 `0.0.0.0/0`、`::/0` 或其它等价于全信任的写法（如 `0.0.0.0/1` 与 `128.0.0.0/1` 并列）属非法配置
+**Then** 客户端地址按以下规则解析：直连对端不在可信代理列表 → 取直连对端并忽略 `X-Forwarded-For`；在列表内 → 以 `Headers.getlist("X-Forwarded-For")` 取全部头值、用逗号拼接后切分，先对全部项解析（任一项不可解析即整链不可信），再自右向左取第一个非可信地址；每项先剥离首尾的空格与制表符再解析（多级链的常见形态是「逗号 + 空格」——不剥离则每项都不可解析、整链回退，全部经代理的客户端坍缩）；剥离后为空串的项按不可解析处理；任一项无法解析为 IP 地址 → 整链视为不可信。地址项只接受裸地址形态（IPv4 点分十进制或 IPv6 冒分十六进制）——带端口或方括号的形态、`unknown` 占位一律按不可解析处理，RFC 7239 的 `Forwarded` 头不解析；IPv4 映射的 IPv6 地址（`::ffff:a.b.c.d`）先归一为 IPv4 再判定；IPv6 客户端按 /64 前缀入限流键（`2001:db8:1:2:abcd::1` → `2001:db8:1:2::`）
+**And** 回退分两种：可信对端没有带 `X-Forwarded-For`，或头值全部剥离首尾空白后为空串（「为空」的判定口径——仅含空白的头值视同缺失）→ 静默取直连对端，不告警（这是未经转发的普通直连形态）；头非空但整链不可信（含不可解析项，或链上无非可信地址）→ 客户端地址按 `0.0.0.0` 处理并记 WARNING（含直连对端地址，按直连对端限频，每对端每分钟至多一条）。不取直连对端：对端是代理地址，落在外部不可达的内网段里，会让指标端点被此类请求读取；`0.0.0.0` 不在任何白名单内，且让全部此类请求共用 `ip:0.0.0.0` 一个桶。非 IP 对端（含 `scope["client"]` 为 None）同按 `0.0.0.0` 处理，且不信任转发头
+**And** 可信代理缺省只含回环地址（`127.0.0.0/8,::1`）——不默认信任任何内网网段。经反向代理到达的部署必须显式配置代理地址：不配置时转发头被整体忽略、全部客户端坍缩为代理地址（Linux 安装包见 AC-12）；缺省可信回环的前提是回环对端是会清理客户端转发头的反向代理——同机进程直连应用端口、rootless 容器端口转发等会让不可信来源以回环身份到达的形态，须把 `GATEWAY_TRUSTED_PROXIES` 置空；可信代理列表含前缀长度小于 8（IPv4）或 16（IPv6）的网段属非法配置——`0.0.0.0/0`、`::/0`，以及 `0.0.0.0/1` 与 `128.0.0.0/1` 并列这类等价于全信任的写法一并拒绝
 **And** 每个经网关的响应（含网关自身拒绝的响应）携带 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`；经网关的 `/api/v1/**` 响应（含拒绝响应）未自带 `Cache-Control` 时带 `Cache-Control: no-store`（文档端点除外）；API 响应另带 `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`（文档端点豁免 CSP）；HSTS 仅在开关开启时下发；`X-Request-ID` 由外层 `ExceptionContextMiddleware` 统一追加（请求自带该头时原样回显——`exception_context.py:18`），网关不自加。例外：未被应用捕获的下游 500 由最外层的 `ServerErrorMiddleware` 渲染，既不经网关也不经 `ExceptionContextMiddleware`，因此不带这些头（既有行为；安全头的边缘兜底归交付加固专项，OD-1）
 **And** 指标端点 `GET /api/v1/system/metrics` 透传但限来源网络（回环与内网地址段，可配置），其余来源 403（`EXCEPTION_204`，`context.stage = "metrics_source_network"`）——解析为 `0.0.0.0` 的请求（非 IP 对端、整链不可信）恒 403；网段判定按配置的 CIDR 列表逐项包含判断，不使用 `ipaddress` 的聚合属性
 **And** 文档端点随开关（`GATEWAY_DOCS_ENABLED`）启停：应用在文档开启时注册四条文档路由——`/docs`、`/docs/oauth2-redirect`（FastAPI 为 Swagger UI 的 OAuth2 回调页缺省注册）、`/redoc`、`/openapi.json`；网关透传其中三条（`docs` 规则），`/docs/oauth2-redirect` 不列入透传、落入缺省规则（需认证；本仓未实现授权码流程，用不到该回调页）。关闭时应用工厂不注册任何文档路由（`openapi_url=None` 即一并移除四条）：三条 `docs` 规则路径由网关直接 404（在认证之前），`/docs/oauth2-redirect` 走缺省规则——未认证 401、带有效令牌 404（应用未注册该路由）。网关与应用两层同时生效
@@ -170,7 +170,7 @@
 - [ ] 可信代理解析单测（解析函数直测 + `ASGITransport(client=…)` 直设对端）：不可信对端伪造 `X-Forwarded-For` 不生效；可信对端多级链取值正确（样本含 `198.51.100.7, 203.0.113.9, 10.0.0.1` 形态的三级链，以及把同一链拆成两个头行发送——两者解析结果一致）；每项带首尾空白的链正常解析；链上全部可信 → `0.0.0.0` 并告警；链中含不可解析项则整链不可信 → `0.0.0.0`；头缺失或为空时静默取对端、不告警；畸形头按 `0.0.0.0` 处理；非 IP 对端按 `0.0.0.0` 处理且不信任转发头；`::ffff:127.0.0.1` 归一后落在回环网段；解析为 `0.0.0.0` 的请求访问指标端点得 403
 - [ ] 伪造 `X-Forwarded-For` 不能产生新的限流桶（不可信对端场景）
 - [ ] 安全头断言覆盖放行响应与全部拒绝出口（裸应用单测不断言 `X-Request-ID`）
-- [ ] 指标端点：内网来源 200、基准测试保留段（`198.18.0.0/15`）来源 403 + `EXCEPTION_204`；`METRICS_AUTH_ENABLED` 既有配置项零消费的现状不扩大
+- [ ] 指标端点：内网来源 200、基准测试保留段（`198.18.0.0/15`）来源 403 + `EXCEPTION_204`；`METRICS_AUTH_ENABLED` 既有配置项零消费的现状不扩大（`MetricsConfig.auth_enabled` 除定义与装配外无读取点——由架构守护锁定，Task 11.2）
 - [ ] 网关日志与错误响应不含令牌明文、Cookie 与 `Authorization` 值；拒绝日志中的路径与地址截断（路径 ≤ 512 字符）并转义控制字符
 - [ ] 文档开关：关闭时三条文档路径未认证即 404、`/docs/oauth2-redirect` 未认证 401 而已认证 404，四条文档路由都不在 `create_app().routes` 中；开启时三条透传路由可达，`/docs/oauth2-redirect` 未认证得 401
 - [ ] 覆盖面说明：可信代理解析的全部规则由单测承载（Task 7 循环 B）；验收场景只覆盖「独立计数」与「不可信对端忽略转发头」两条；日志断言只在单测
@@ -257,11 +257,11 @@
 **And** 经 Traefik 访问时网关的能力端到端生效（未认证 401、超配额 429 各验证一次）
 
 **验证标准/Validation Criteria:**
-- [ ] 运行契约对齐：compose 的应用环境变量逐项使用应用实际读取的键名（映射表见 Dev Notes「设计要点」），取值映射到 compose 内的服务主机名；旧键名（`DATABASE_URL`、`REDIS_URL`、`QDRANT_URL`、`MINIO_ENDPOINT`、`MINIO_ACCESS_KEY`、`MINIO_SECRET_KEY`、`NEO4J_URI`、`NEO4J_USER`、`SISYS_ADMIN_PASSWORD`）零残留
+- [ ] 运行契约对齐：compose 的应用环境变量逐项使用应用实际读取的键名（映射表见 Dev Notes「Linux 安装包运行契约」），取值映射到 compose 内的服务主机名；旧键名（`DATABASE_URL`、`REDIS_URL`、`QDRANT_URL`、`MINIO_ENDPOINT`、`MINIO_ACCESS_KEY`、`MINIO_SECRET_KEY`、`NEO4J_URI`、`NEO4J_USER`、`SISYS_ADMIN_PASSWORD`）零残留
 - [ ] 数据库迁移：镜像含 `deploy/postgresql/alembic`；compose 的一次性迁移服务以 `/app/.venv/bin/python -m alembic -c deploy/postgresql/alembic/alembic.ini upgrade head` 执行（必须 `python -m`——镜像依赖以 `--no-root` 安装、`PYTHONPATH` 是 `/app/src`，直接调 `alembic` 可执行文件会 `No module named 'src'`），应用服务在其成功结束后启动；安装脚本等迁移容器退出后以退出码 0 为通过，非 0 则打印其日志并以非零码退出
 - [ ] RabbitMQ 服务与应用读取的 `RABBITMQ_HOST`/`PORT`/`USERNAME`/`PASSWORD` 就位；其镜像名与标签、健康检查参数、容器内挂载点与开发 compose 一致；应用 `depends_on` 其健康
 - [ ] Traefik：应用路由绑定 `websecure` 并启用 TLS；启用 `ping` 且容器健康检查命令为 `traefik healthcheck --ping`；对外端口绑定 IPv4（安装包只提供 IPv4 入口）；生产安装包关闭 Dashboard；主机名经 `SISYS_HOST` 可配（缺省 `sisys.local`）
-- [ ] 客户端地址：compose 为 `sisys-network` 固定网段（`SISYS_NETWORK_SUBNET`，可配）、Traefik 取静态地址（`SISYS_TRAEFIK_IP`）、网络保持 IPv4；应用环境变量 `GATEWAY_TRUSTED_PROXIES` 恰为该地址；安装脚本在预检阶段核对该地址落在网段内，且网段与宿主现有路由不重叠
+- [ ] 客户端地址：compose 为 `sisys-network` 固定网段（`SISYS_NETWORK_SUBNET`，可配）、Traefik 取静态地址（`SISYS_TRAEFIK_IP`）、网络保持 IPv4；应用环境变量 `GATEWAY_TRUSTED_PROXIES` 恰为该地址；安装脚本在 `.env` 的值解析之后、`up -d` 之前核对该地址落在网段内，且网段与宿主现有路由不重叠
 - [ ] 探针：应用容器健康检查打 `/api/v1/system/health`；安装脚本与验证脚本改探经 Traefik 的健康端点（`curl -k --resolve` 指向宿主地址——`sisys.local` 在多数环境不可解析）；应用健康等待总时长不短于应用容器 `start_period` 加一个 `interval`
 - [ ] 镜像拉取：`pull_images()` 的应用镜像名由 `.env` 的 `SISYS_REGISTRY`/`SISYS_IMAGE_PREFIX`/`SISYS_IMAGE_TAG` 组装，清单含 RabbitMQ 镜像；应用镜像拉取失败仍然硬退出。`.env` 已存在时 `setup_env_file()` 只补缺失键、不覆盖既有值——失败后重跑 `install.sh` 不改变既有密码
 - [ ] 端口暴露：除 Traefik 的 80/443 外，compose 中没有绑定 `0.0.0.0` 的端口映射；`SISYS_APP_PORT` 自安装脚本、compose、`.env.example`、验证脚本全部移除
@@ -290,7 +290,7 @@
 
 | 值对象 | 位置 | 字段与校验 |
 |--------|------|------------|
-| `GatewayRequest` | `src/domain/value_objects/gateway_request.py` | 必填：`method`、`raw_path`（未解码，不含查询串）、`path`（已解码，不含查询串）、`client_ip`。可选字段一律带缺省并置于必填字段之后（dataclass 不允许无缺省字段跟在有缺省字段后）：`content_length: int \| None = None`、`chunked: bool = False`（请求带 `Transfer-Encoding` 头——不论是否同时带 `Content-Length`；或声明长度存在但无法解析为非负整数——适配器以 `int(值.strip())` 解析，失败即置本位）、`token: str \| None = None`、`inspection_targets: tuple[str, ...] = ()`（注入检测目标——由接口层适配器构造并受体量上限约束：原始路径、解码路径、查询串的原始形态与按表单规则解码至多两层的形态、除 `Authorization` 与 `Cookie` 外全部请求头的值）。校验：`client_ip` 为合法 IP 地址，违例抛 `EntityValidationError`（242）；`method` 不设白名单——不在路由表方法域内的请求（含小写等异常方法）由缺省规则接住（需认证），不让外部输入触发值对象异常 |
+| `GatewayRequest` | `src/domain/value_objects/gateway_request.py` | 必填：`method`、`raw_path`（未解码，不含查询串）、`path`（已解码，不含查询串）、`client_ip`。可选字段一律带缺省并置于必填字段之后（dataclass 不允许无缺省字段跟在有缺省字段后）：`content_length: int \| None = None`、`chunked: bool = False`（请求带 `Transfer-Encoding` 头——不论是否同时带 `Content-Length`；或声明长度存在但无法解析为非负整数——适配器以 `int(值.strip())` 解析，失败或结果为负即置本位）、`token: str \| None = None`、`inspection_targets: tuple[str, ...] = ()`（注入检测目标——由接口层适配器构造并受体量上限约束：原始路径、解码路径、查询串的原始形态与按表单规则解码至多两层的形态、除 `Authorization` 与 `Cookie` 外全部请求头的值）。校验：`client_ip` 为合法 IP 地址，违例抛 `EntityValidationError`（242）；`method` 不设白名单——不在路由表方法域内的请求（含小写等异常方法）由缺省规则接住（需认证），不让外部输入触发值对象异常 |
 | `GatewayDecision` | `src/domain/value_objects/gateway_decision.py` | `rule_id`、`principal: TokenPayload \| None`、`rate: RateLimitResult \| None`（已认证取用户层结果，未认证取匿名层结果——不存在「取更紧一层」的第二种读法；豁免路由为 None，此时不下发 `X-RateLimit-*`） |
 | `TokenBucketPolicy` | `src/domain/value_objects/rate_limit_policy.py` | `refill_tokens_per_second: float`、`capacity: int`；两者必须为正；违例抛 `EntityValidationError` |
 | `RateLimitResult`、`InjectionDetectionResult`（既有） | `src/domain/value_objects/api_security_result.py` | 保留并补单测；检出时 `InjectionDetectionResult.severity` 取 `"high"`（既有缺省 `"medium"` 不动）；`AuthValidationResult` 随 `validate_api_auth` 退场而移除（零消费方；移除时点在端口声明改写的同一循环——Task 2 循环 C） |
@@ -310,7 +310,7 @@
 | `auth-logout` | `POST /api/v1/auth/logout` | 透传 | — | IP 层 | 标准 |
 | `health` | `GET /api/v1/system/health` | 透传并豁免全部检查 | — | 豁免 | 豁免 |
 | `metrics` | `GET /api/v1/system/metrics` | 透传 + 限来源网络 | — | 豁免（存储故障期间可观测性仍可用） | 豁免 |
-| `docs` | `GET /docs`、`/redoc`、`/openapi.json`（第四条文档路由 `/docs/oauth2-redirect` 不在其中，落入缺省规则） | 文档开关开启时透传，关闭时 404 | — | IP 层 | 豁免 |
+| `docs` | `GET /docs`、`/redoc`、`/openapi.json`（第四条文档路由 `/docs/oauth2-redirect` 不在其中，落入缺省规则） | 文档开关开启时透传，关闭时 404 | — | IP 层 | 标准 |
 | `admin-audit` | `/api/v1/audit/**`（全部方法） | 需认证 | `admin` | IP 层 + 用户层 | 标准 |
 | `admin-roles` | `POST`/`PUT`/`DELETE` 前缀 `/api/v1/roles`（含其自身与子路径，以路径段为界） | 需认证 | `admin` | IP 层 + 用户层 | 标准 |
 | `document-upload` | `POST /api/v1/documents`（非分片单文件上传）、`POST /api/v1/archive/archive`（请求体含最大 10485760 字符的 `evidence_blob`） | 需认证 | — | IP 层 + 用户层（标准档——单请求操作） | 上传 |
@@ -334,14 +334,14 @@
 | `GATEWAY_METRICS_ALLOWED_NETWORKS` | `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 指标端点允许的来源网络 |
 | `GATEWAY_MAX_BODY_BYTES` | `2097152` | 标准路由请求体上限（2 MiB） |
 | `GATEWAY_MAX_BODY_BYTES_UPLOAD` | `105906176` | 上传路由请求体上限（`SINGLE_UPLOAD_THRESHOLD` 100 MiB + 1 MiB 多部分封装开销） |
-| `GATEWAY_MAX_BODY_BYTES_BATCH` | `536870912` | 批量上传请求体上限（512 MiB——应用名义上限 20 GB，但批量端点把每个文件整体读入内存、临时文件还要落盘，容器内存上限 4 GiB；OD-21） |
+| `GATEWAY_MAX_BODY_BYTES_BATCH` | `536870912` | 批量上传请求体上限（512 MiB——应用名义上限 20 GB，但批量端点把每个文件整体读入内存（内存峰值约为最大的单个文件）、每个文件另写一份临时文件（`/tmp` 占用约为请求体的两倍），容器内存上限 4 GiB；OD-21） |
 | `GATEWAY_MAX_PATH_LENGTH` | `2048` | 路径长度上限（按未解码的原始路径计） |
 | `GATEWAY_HSTS_ENABLED` | `false` | 是否下发 HSTS（TLS 在边缘终止，由部署方显式开启） |
 | `GATEWAY_DOCS_ENABLED` | `true` | 文档端点开关（应用工厂与网关两层同时生效） |
 
 - [ ] 配置解析口径：整数须为正整数（两侧空白容忍，不接受小数）；布尔只接受 `true`/`1`/`yes` 与 `false`/`0`/`no`（大小写不敏感）——其余取值即非法，不静默当作假；CIDR 列表以逗号分隔、每项解析前先剥离首尾空白、空项忽略，每项须是主机位为零的合法网段（`ipaddress.ip_network(…)` 严格模式，IPv4 与 IPv6 皆可）；`GATEWAY_TRUSTED_PROXIES` 含前缀长度小于 8（IPv4）或 16（IPv6）的网段即非法——`/0`，以及 `0.0.0.0/1` 与 `128.0.0.0/1` 并列这类等价于全信任的写法一并拒绝（等价于无条件采信转发头）
 - [ ] 认证配置新增两个键（`AuthConfig`）：`JWT_ISSUER`（缺省 `sisys`）、`JWT_AUDIENCE`（缺省 `sisys-api`），空串即校验失败；`.env.example` 认证段同步。新增受校验的加载函数 `load_auth_config()`（`from_env()` → `validate()` → 有错误即抛 `ConfigurationError`），组合根 `auth_service` 工厂改调它
-- [ ] 交付面新增运行时变量：`SISYS_ENTRYPOINT_MODE`（镜像入口：缺省启动 REST，`placeholder` 启动占位服务）、`SISYS_APP_LISTEN_PORT`（镜像内 REST 与占位服务的监听端口，缺省 `8080`——不沿用安装包既有的宿主映射端口变量名 `SISYS_APP_PORT`，两者语义不同）、`SISYS_HOST`（Linux 安装包的路由主机名，缺省 `sisys.local`）、`JWT_SECRET_KEY`（安装脚本生成，不少于 32 字符）；安装包另增 `SISYS_NETWORK_SUBNET`、`SISYS_TRAEFIK_IP`（见 Dev Notes「设计要点」）
+- [ ] 交付面新增运行时变量：`SISYS_ENTRYPOINT_MODE`（镜像入口：缺省启动 REST，`placeholder` 启动占位服务）、`SISYS_APP_LISTEN_PORT`（镜像内 REST 与占位服务的监听端口，缺省 `8080`——不沿用安装包既有的宿主映射端口变量名 `SISYS_APP_PORT`，两者语义不同）、`SISYS_HOST`（Linux 安装包的路由主机名，缺省 `sisys.local`）、`JWT_SECRET_KEY`（安装脚本生成，不少于 32 字符）；安装包另增 `SISYS_NETWORK_SUBNET`、`SISYS_TRAEFIK_IP`（见 Dev Notes「安装包网络与端口形态」）
 
 #### 统一端口定义注册与管理 (Port Contract)
 - [ ] 端口契约定义位于 `src/domain/ports` 与 `src/application/ports`
@@ -382,14 +382,14 @@
 | `async def evaluate(request: GatewayRequest, authenticate: TokenAuthenticator) -> GatewayDecision` | 对一个入口请求做完整准入判定 | `TokenAuthenticator = Callable[[str], Awaitable[TokenPayload]]`——由 `api_gateway_wiring()` 构造：`authenticate(token)` ≡ 以显式实参调用共享认证依赖的闭包 `await get_current_user(token=token)`（`get_current_user_dependency(auth_service)` 的返回值；显式传参即绕过其 `Depends(oauth2_scheme)` 缺省值，闭包体零改动）。仅当路由策略要求认证时调用，且每个请求至多一次；`authenticate` 抛出的领域异常原样上抛（不包装、不吞）；拒绝一律 `raise` 领域异常（见「领域异常契约」）；全部通过返回 `GatewayDecision` |
 
 - 阶段顺序是实现契约（Task 6 以调用顺序断言锁定）：路由策略判定 → 路径规范性 → 请求体上限（带 `Transfer-Encoding` 或声明长度不可解析 → 411，先于声明长度超限的 413 判定）→ 注入检测 → 匿名层限流（按路由层级取认证端点层、IP 层或分片上传档的匿名桶）→ 认证 → 用户层限流（标准档或分片上传档）→ 角色路由。纯计算的校验与检测先于任何存储往返；匿名层限流先于认证（身份不明的洪峰在认证之前被卸载）。请求行与请求头的体量判定不在这条链上——它在接口层适配器构造 `GatewayRequest` 之前完成，对全部请求生效
-- 「透传」只表示路由不要求认证：登录、刷新、登出与文档路由照常经过路径规范性、请求体上限、注入检测与匿名层限流；只有 `health` 与 `metrics` 两条规则豁免除「路由策略判定」外的全部阶段（指标端点另做来源网络判定）——依据是这两个处理器不消费查询串与请求头（`system.py:43-51`、`monitoring.py:36-59`）。指标端点豁免限流后内网可无节制抓取（每次请求全量渲染指标），属已知取舍，来源限制保留
+- 「透传」只表示路由不要求认证：登录、刷新、登出与文档路由照常经过路径规范性、请求体上限、注入检测与匿名层限流；只有 `health` 与 `metrics` 两条规则豁免除「路由策略判定」外的全部阶段（指标端点另做来源网络判定）——依据是这两个处理器不消费查询串与请求头（`system.py:43-51`、`monitoring.py:36-62`）。指标端点豁免限流后内网可无节制抓取（每次请求全量渲染指标），属已知取舍，来源限制保留
 - 文档开关关闭 → 路由策略判定之后抛 `NotFoundError`（404），不进入认证；该判定只覆盖 `docs` 规则的三条路径，第四条文档路由 `/docs/oauth2-redirect` 走缺省规则
 
 **`RateLimiterPort` 方法契约**
 
 | 方法 | 语义 | 原子性要求 |
 |------|------|------------|
-| `async def acquire(bucket_key: str, policy: TokenBucketPolicy) -> RateLimitResult` | 从桶中消费一个令牌并返回剩余与重置信息；`bucket_key` 原样作为 Redis 键的一部分使用，不改写、不附加前缀（键的层级前缀由网关服务拼装） | **单次 Redis 往返**（Lua 脚本：读状态 → 按流逝时间补充 → 判定 → 扣减 → 写回，不可分割；禁止 Python 侧先读后写） |
+| `async def acquire(bucket_key: str, policy: TokenBucketPolicy) -> RateLimitResult` | 从桶中消费一个令牌并返回剩余与重置信息；`bucket_key` 原样作为 Redis 键使用，不改写、不附加任何前缀（命名空间与层级前缀都由网关服务经 `build_key` 拼装后传入——形态见下方「键」） | **单次 Redis 往返**（Lua 脚本：读状态 → 按流逝时间补充 → 判定 → 扣减 → 写回，不可分割；禁止 Python 侧先读后写） |
 
 - 返回值：`allowed`、`remaining`（= 本次判定之后余量向下取整；拒绝时恒为 0）、`limit`（=容量）、`reset_at`（桶回满时刻，ISO 8601 UTC）、`retry_after_seconds`（AC-4 的定义式；放行时 0）
 - 数值表示：Redis 把脚本以 Lua number 回复的值转成整数回复（小数部分被丢弃）——脚本只回复整数与字符串，小数不回传。桶内的小数状态（令牌余量、上次补充时刻）以显式格式化的十进制字符串保存与读回（`string.format('%.17g', …)`——不用 Lua 的 `tostring`，它只保留 14 位有效数字，带微秒的时间戳会丢精度），不依赖隐式转换。令牌与「一个令牌」的比较、`retry_after` 的取整须对浮点边界鲁棒（以整数微秒域计算或带 `1e-9` 容差——朴素实现下 `ceil((1 − 20/60) ÷ (1/60))` 会得 41 而非 40）。拒绝当且仅当余量不足一个令牌，拒绝不扣减、余量不为负——`retry_after ≥ 1` 且不超过桶回满秒数据此成立
@@ -445,7 +445,7 @@
 - [ ] 遵循 OpenAPI 标准的 API 契约定义位于 `docs/api/openapi.yaml`
 - [ ] API 契约测试通过（`tests/contracts/test_api_contract_api_gateway.py`——只做 yaml 与进程内可构造响应的断言，不依赖任何真实服务：`tests/contracts/` 既有的 `test_api_contract_*.py` 全部是 yaml 消费型或隔离应用行为型，本 Story 不在该目录引入真实 Redis/PG 依赖）
 - [ ] API 版本管理正确（`/api/v1/[resource]`）
-- [ ] 不新增 path/operation（遵守 7-2 的约束性声明「7-3 Gateway 不扩契约」，`stories/7-2-rest-api-interface.md:260`）；新增 `components.responses`：`RateLimited`（429）、`PayloadTooLarge`（413）、`LengthRequired`（411）、`GatewayForbidden`（403，注入拦截）、`GatewayBadRequest`（400，路径不规范或请求体量超限），响应体均引用**新增的** `components.schemas.DomainErrorResponse`。该 schema 对应统一异常体系实际输出的错误体（`exception_handlers.py:443-446`、`base_exceptions.py:90-105`）：`required: [error, request_id]`；`error` 恒含 `code`、`message`、`context` 三键——`context` 无上下文时为 `null`（`to_dict()` 总是输出该键，故类型写 `[object, "null"]`）；`error` 可带 `cause`（嵌套的领域异常是同形对象，其它异常是 `{type, message}`——以递归的 `oneOf` 声明或保持 `additionalProperties` 开放）。契约测试的样本须含无 `context` 的 `AuthenticationError` 与带 `cause` 的异常，否则 schema 写窄即红。既有的 `ErrorResponse`（`openapi.yaml:2752-2759`，`required: [detail]`）保持不动：它被约 30 处既有操作引用，并被 `tests/contracts/test_api_contract_rbac.py:110-113` 硬锁——它与运行时错误体之间的存量漂移归契约治理专项（OD-5）。`info.description` 增「网关统一入口」说明段（四项能力、透传面、请求体三层上限与分块拒绝、429 与 `Retry-After`、`X-RateLimit-*` 的含义）
+- [ ] 不新增 path/operation（遵守 7-2 的约束性声明「7-3 Gateway 不扩契约」，`stories/7-2-rest-api-interface.md:260`）；新增 `components.responses`：`RateLimited`（429）、`PayloadTooLarge`（413）、`LengthRequired`（411）、`GatewayForbidden`（403，注入拦截）、`GatewayBadRequest`（400，路径不规范或请求体量超限），响应体均引用**新增的** `components.schemas.DomainErrorResponse`。该 schema 对应统一异常体系实际输出的错误体（`exception_handlers.py:443-446`、`base_exceptions.py:73`、`:90-105`）：`required: [error, request_id]`；`error` 恒含 `code`、`message`、`context` 三键——`context` 恒为对象，无上下文时为 `{}`（`__init__` 把缺省归一为空字典，`base_exceptions.py:73`；`to_dict()` 总是输出该键），类型写 `object`；`error` 可带 `cause`（嵌套的领域异常是同形对象，其它异常是 `{type, message}`——以递归的 `oneOf` 声明或保持 `additionalProperties` 开放）。契约测试的样本须含无 `context` 的 `AuthenticationError`（渲染为 `"context": {}`）与带 `cause` 的异常——后者保证 schema 不把可选的 `cause` 写窄。既有的 `ErrorResponse`（`openapi.yaml:2752-2759`，`required: [detail]`）保持不动：它被约 30 处既有操作引用，并被 `tests/contracts/test_api_contract_rbac.py:110-113` 硬锁——它与运行时错误体之间的存量漂移归契约治理专项（OD-5）。`info.description` 增「网关统一入口」说明段（四项能力、透传面、请求体三层上限与分块拒绝、429 与 `Retry-After`、`X-RateLimit-*` 的含义）
 - [ ] 不逐操作挂 429/413/411 响应引用——60 个受保护操作逐一改写收益低且扰动既有对账用例，登记 OD-5
 - [ ] `Bearer` 安全方案（`openapi.yaml:3454-3458`）的描述补充令牌形态（访问令牌 `typ=at+jwt`，携带并校验签发者与受众）；`OAuth2` 方案不动（授权码流程未实现，归宿 OD-5）
 - [ ] 向后兼容（epics「接口兼容性测试」的承载位）：不新增 path/operation，既有 `TestRuntimeOpenApiReconciliation` 的对账域不变；`api_security_service` 以冻结的 v1 Protocol 夹具经 `ContractGate` 判定为不兼容并递增主版本（Task 2）
@@ -494,7 +494,7 @@
 | 伪造与过期令牌被网关拒绝 | Edge | AC-2 | 以另一密钥签发的令牌、过期令牌各一次 → 401（只翻改字符的样本会先被规范编码校验拦下，测不到验签） |
 | 登出后令牌经网关同样失效 | Edge | AC-2 | 登出 → 同一令牌 401（应用侧吊销经认证服务生效） |
 | 透传端点携带无效令牌仍交由应用处理 | Edge | AC-2 | 登录端点带伪造 Bearer → 仍 200 |
-| 普通用户访问管理面被网关拒绝 | Happy Path | AC-3 | 5 个审计操作 + 5 个角色写操作 → 403 + `EXCEPTION_204` + `context.stage == "role_routing"`（应用侧的 admin 门同样给 403 + 204 但不带 `stage`——只有带 `stage` 才证明是网关出口）；10 个请求都在网关被拒、不触达应用，无副作用 |
+| 普通用户访问管理面被网关拒绝 | Happy Path | AC-3 | 5 个审计操作 + 5 个角色写操作 → 403 + `EXCEPTION_204` + `context.stage == "role_routing"`（应用侧的 admin 门同样给 403 + 204 但不带 `stage`——只有带 `stage` 才证明是网关出口）；10 个请求都在网关被拒、无副作用（操作前后角色表与审计条目数不变——「不触达应用」由 Task 7 循环 C 单测承载，验收层以无副作用为可观测判据） |
 | 管理员用户访问管理面被放行 | Happy Path | AC-3 | 审计读端点与角色读端点 2xx |
 | 超出配额的请求被限流并返回重试信息 | Happy Path | AC-4 | 用户层容量 5、每分钟补充 1 个令牌：8 次请求，5 次 2xx、3 次 429；放行响应的 `X-RateLimit-Remaining` 依次为 4、3、2、1、0；429 带 `Retry-After` 与 `X-RateLimit-*`——`Retry-After` 逐响应等于 `context.retry_after`、取值在 1~60 之间（它随拒绝时刻漂移，不断言单一值） |
 | 并发百次请求恰放行配额数 | Edge | AC-4 | 用户层容量 20、每分钟补充 1 个令牌：`asyncio.gather` 100 路并发，恰 20 个 2xx、80 个 429；`Retry-After` 逐响应等于 `context.retry_after` |
@@ -505,7 +505,7 @@
 | 合法业务请求不被注入检测误拦 | Happy Path | AC-5 | 含中文、Markdown 符号（含反引号）、UUID 的查询串与路径正常到达应用 |
 | 不规范路径被网关拒绝 | Edge | AC-5 | 编码点段、空字节、超长路径 → 400 + `EXCEPTION_502` |
 | 超过上限的请求体被网关拒绝 | Edge | AC-5 | 标准路由 3 MiB 请求体 → 413 + `EXCEPTION_504`（「下游未被调用」由 Task 7 循环 C 单测承载） |
-| 以分块方式发送的请求体被网关拒绝 | Edge | AC-5 | 带 `Transfer-Encoding` 的请求（并另构造一条同时带 `Content-Length` 的）→ 411 + `EXCEPTION_505`（「下游未被调用」由 Task 7 循环 B/C 单测承载——验收禁替身，全量装配下不可观测） |
+| 以分块方式发送的请求体被网关拒绝 | Edge | AC-5 | 带 `Transfer-Encoding` 的请求（并另构造一条同时带 `Content-Length` 的）→ 411 + `EXCEPTION_505`（「下游未被调用」由 Task 7 循环 C 单测承载——验收禁替身，全量装配下不可观测） |
 | 可信代理解析决定客户端身份 | Edge | AC-6 | IP 层容量 2、每分钟补充 1 个令牌：回环对端 + `X-Forwarded-For: A` 连发 3 次（第 3 次 429），换 `X-Forwarded-For: B` 再发 2 次（均 2xx）——两地址分属两桶；不可信对端（直设来源地址）带转发头连发 → 落在对端地址的桶（第 3 次 429） |
 | 响应携带安全头与请求标识 | Happy Path | AC-6 | 放行响应与各拒绝响应的安全头逐项断言；请求不自带 `X-Request-ID`，断言响应头等于错误体的 `request_id` |
 | 指标端点仅限内网来源 | Edge | AC-6 | 内网来源 200；基准测试保留段来源 403 |
@@ -513,7 +513,7 @@
 | 限流存储不可达时除存活探测与指标端点外一律拒绝 | Edge | AC-7 | Redis 指向本机未监听端口后重建应用：受保护路径 503 + `EXCEPTION_303`，健康检查 200，指标端点 200（来源取内网段地址；端口取 `socket.bind(("127.0.0.1", 0))` 得到的空闲端口——「恢复后自动放行」由集成用例承载） |
 | 百并发已认证请求全部成功 | Happy Path | AC-8 | 用户层配额不低于 100：100 路并发全部 200 |
 | 访问令牌携带签发者与受众且被校验 | Happy Path | AC-10 | 真实登录后读取访问令牌的 claims 与头（`jose.jwt.get_unverified_claims` / `get_unverified_header`——带 `aud` 的令牌不能经不带 `audience` 的 `jwt.decode` 读取）：`iss`、`aud`、`typ=at+jwt` 逐一断言；以另一受众签发的令牌访问受保护端点 → 401（「另一受众签发」以真实 `JWTService` 直构——`AuthConfig` 的 `jwt_audience` 字段到 Task 8 才存在，构造写在步骤函数内，Task 0 的红因是该字段缺失） |
-| 认证配置不完整时应用拒绝启动 | Edge | AC-10 | 以 `monkeypatch.delenv` 清空 `JWT_SECRET_KEY` 并清 resolver 缓存后 `create_app()` 抛 `ConfigurationError`（`EXCEPTION_101`）；还原并清缓存后正常（「再次清缓存」在夹具 teardown、环境变量自动还原之后执行） |
+| 认证配置不完整时应用拒绝启动 | Edge | AC-10 | 以 `monkeypatch.delenv` 清空 `JWT_SECRET_KEY` 并清 resolver 缓存后 `create_app()` 抛 `ConfigurationError`（`EXCEPTION_101`）；还原并清缓存后正常（「再次清缓存」在夹具 teardown、环境变量自动还原之后执行——结构性保证：清缓存的夹具请求 `monkeypatch` 并在其 teardown 开头显式 `monkeypatch.undo()`，依赖关系使 `monkeypatch` 更晚拆除，清缓存必然发生在环境变量还原之后） |
 | 源码交付完成清单确认 | 收尾 | 全部 | 新增（Task 12） |
 | 测试交付完成清单确认 | 收尾 | 全部 | 新增（Task 12） |
 
@@ -523,7 +523,7 @@
 - 步骤实现：所有步骤写真实断言，禁止 `pass` 占位、禁止只把条件字符串写进上下文；状态码写成独立步骤（如 `@then("响应状态码为 429")`），错误体断言 `error` 下的 `code`/`message`/`context` 三字段与 `request_id`
 - 事件循环与清理：沿用 7-2 REST 验收的纪律——文件级共享事件循环（`tests/acceptance/test_acceptance_rest_api.py:60-68`）、setup/teardown 双清 resolver 缓存（`:71-89`）、`context` 夹具与「清理登记先于断言」的逆序清理链（`:92-138`）。这些是模块私有函数，照写最小必要子集，不改 7-2 既有文件
 - 并发与分组：文件级 `pytestmark = pytest.mark.xdist_group("blm-planning-perf")`（与 7-2 REST 验收同组——该文件 `:50` 的组串行纪律及其 `:45-49` 的入组原因同样适用于本文件：每场景全量重建 `create_app()` 并真实登录）；需要 Redis 的场景挂 `redis` marker（「限流存储不可达」「认证配置不完整」两个场景除外）；Redis 不可达的动态跳过先例见 `tests/acceptance/test_acceptance_pdf_report.py:498`
-- 缓存与连接池：setup/teardown 双清 resolver 缓存之前，先在共享事件循环上对 `redis_connection_manager` 单例 `await close()`——被 `clear_singleton()` 驱逐的连接池不会自动关闭，每场景重建应用都会泄漏一个池（PG 引擎的 `dispose` 照 7-2 先例）
+- 缓存与连接池：setup/teardown 双清 resolver 缓存之前，先在共享事件循环上对 `redis_connection_manager` 单例 `await close()`——被 `clear_singleton()` 驱逐的连接池不会随驱逐显式关闭——只靠垃圾回收兜底，每次发一条 `ResourceWarning: unclosed Connection`（实测套接字不累积，但告警随场景数增长）（PG 引擎的 `dispose` 照 7-2 先例）
 - 调用计数类断言的载体：验收文件不使用任何间谍——「下游未被调用」「认证恰一次」「会话工厂未被调用」一类断言全部由单测与集成承载（见「测试隔离约束」）
 - HTTP 调用：`httpx.AsyncClient` + `ASGITransport`（`:435-457` 的 `_http` 先例，增加可选的 `client` 参数），不使用 `TestClient`
 - 真实服务：应用经 `create_app()` 全量装配（`:460` 的 `_real_app` 先例）；令牌经真实登录取得（直建用户行 → `POST /api/v1/auth/login`）；Redis、PG 不可达时 `pytest.skip()` 动态跳过；全程不使用替身
@@ -550,7 +550,7 @@
 | 网关中间件 | `api_app.py` 在 `:66` 与 `:67` 之间挂载；`app.user_middleware` 层序 ExceptionContext → ApiGateway → Session；接线函数返回时不触发 resolve（`create_app()` 在 bootstrap 之前可调用——`tests/unit/interfaces/api/test_app_lifespan.py:163-174` 以封闭字典替换 `resolve`，是惰性的现成哨兵） |
 | 认证结果复用 | `auth.py` 的 `get_current_user` 复用分支（`auth.py:194-195` 之后）；`authenticate` 以该闭包显式传参构造；Bearer 提取复用 `get_authorization_scheme_param`；`test_auth_dependency.py` 既有用例零改动 |
 | 文档开关 | `create_app()` 在 `GATEWAY_DOCS_ENABLED=false` 时不注册四条文档路由（`openapi_url=None`），开启时注册且 `/docs/oauth2-redirect` 落入缺省规则 |
-| 错误响应构造 | `build_domain_error_response` 被 `ExceptionHandlers._handle_exception` 与网关中间件共同使用（处理器自身的 `_record` 随之迁入共享函数，不双计） |
+| 错误响应构造 | `build_domain_error_response` 被 `ExceptionHandlers._handle_exception` 与网关中间件共同使用（处理器自身的 `_record` 随之迁入共享函数，不双计；网关中间件对拒绝出口以关键字实参传入 `metrics`——`get_metrics()` 的返回值，未提供时为 None；500 兜底形态自构响应、直接经 `get_metrics()` 计数） |
 | 拒绝指标 | 网关拒绝经 `exception_metrics.record_exception` 计数（以 `Mock(spec=ExceptionMetricsPort)` 做行为断言——该方法是同步方法） |
 | 测试环境缺省 | pytest 进程内 `GatewayConfig.from_env()` 的各档配额为宽松值（回归锁） |
 | `auth_service` 配置校验 | 组合根工厂经 `load_auth_config()` 构造（不再直接 `AuthConfig.from_env()`）；清空密钥后解析即抛 `ConfigurationError`（Task 8、Task 11） |
@@ -587,12 +587,12 @@
 | **TDD 单元测试** | 网关异常族 | 构造/默认消息/`context`/`to_dict()`；HTTP 映射（含 411）；`Retry-After` 通用规则；共享错误响应构造对既有异常逐字段零变化 | `tests/unit/domain/exceptions/test_gateway_exceptions.py`、`tests/unit/interfaces/api/test_exception_handlers.py` | Task 1 |
 | **TDD 单元测试** | 值对象与路由策略 | `GatewayRequest`/`TokenBucketPolicy` 校验；既有两个结果值对象；规则优先级、解码路径匹配、段边界、缺省规则、构造期校验 | `tests/unit/domain/value_objects/test_gateway_request.py`、`test_token_bucket_policy.py`、`test_api_security_result.py`、`tests/unit/domain/services/test_gateway_route_policy.py` | Task 2 |
 | **TDD 契约测试** | 端口契约变更判定 | 冻结的 v1 夹具经 `ContractGate` 判定为不兼容；v2 方法集；注册表版本 | `tests/contracts/test_port_contract_api_gateway.py` | Task 2 |
-| **TDD 单元测试** | 配置 | 16 个环境变量的解析、缺省值与非法取值（含 `/0` 可信网段的拒绝）；pytest 进程宽松缺省回归锁；入库 `.env` 不含限流键的守护 | `tests/unit/infrastructure/config/test_gateway_config.py` | Task 3 |
-| **TDD 单元测试** | 令牌桶限流器 | 令牌桶语义（容量、补充、拒绝时的 `retry_after` 与 `reset_at`）、跨请求状态读回、浮点边界、存储精度、时钟注入与回拨钳制、键名与过期时间、按调用方容量封顶、存储异常上抛；Lua 经 fakeredis（`lupa` 已在依赖中；`decode_responses=True` 与生产一致）执行——脚本的行为分支以用例枚举覆盖（脚本是字符串常量，coverage 测不到） | `tests/unit/infrastructure/security/test_token_bucket_rate_limiter.py` | Task 4 |
+| **TDD 单元测试** | 配置 | 16 个环境变量的解析、缺省值与非法取值（含前缀长度过短的可信网段拒绝、列表项剥离空白）；pytest 进程宽松缺省回归锁；入库 `.env` 不含限流键的守护 | `tests/unit/infrastructure/config/test_gateway_config.py` | Task 3 |
+| **TDD 单元测试** | 令牌桶限流器 | 令牌桶语义（容量、补充、拒绝时的 `retry_after` 与 `reset_at`）、跨请求状态读回、浮点边界、存储精度、时钟注入与回拨钳制、键原样透传与过期时间、按调用方容量封顶、存储异常上抛；Lua 经 fakeredis（`lupa` 已在依赖中；`decode_responses=True` 与生产一致）执行——脚本的行为分支以用例枚举覆盖（脚本是字符串常量，coverage 测不到） | `tests/unit/infrastructure/security/test_token_bucket_rate_limiter.py` | Task 4 |
 | **TDD 单元测试** | 注入检测器 | 良性语料零误报、恶意语料必检、证据截断、线性性行为锁 | `tests/unit/infrastructure/security/test_injection_detector.py` | Task 5 |
 | **TDD 单元测试** | 网关服务 | 八阶段顺序与各阶段拒绝（含 413/411）、健康与指标端点豁免、透传只免认证、匹配输入取解码路径、`authenticate` 恰一次、领域异常透传、存储不可达转 503、分层键、角色路由（基础端口以 `AsyncMock(spec=...)` 替身） | `tests/unit/infrastructure/security/test_api_security_service.py` | Task 6 |
 | **TDD 单元测试** | 认证上下文与认证依赖 | 发布/复用/令牌一致性/还原；复用分支 | `tests/unit/interfaces/api/test_auth_context.py`、`test_auth_dependency.py` | Task 7 |
-| **TDD 单元测试** | 网关中间件 | Bearer 提取（复用路由级实现）、可信代理解析、检视目标构造、体量上限、11 类出口的响应与头、429 的限流头换算、`call_next` 异常边界、CSP 豁免、HSTS 开关、非领域异常的 500 形态、不读取请求体（载体：解析函数直测 + `httpx.AsyncClient(transport=ASGITransport(app, client=…))`） | `tests/unit/interfaces/api/middleware/test_api_gateway_middleware.py` | Task 7 |
+| **TDD 单元测试** | 网关中间件 | Bearer 提取（复用路由级实现）、可信代理解析、检视目标构造、体量上限、11 类出口的响应与头、拒绝指标计数与拒绝日志字段、429 的限流头换算、`call_next` 异常边界、CSP 豁免、HSTS 开关、非领域异常的 500 形态、不读取请求体（载体：解析函数直测 + `httpx.AsyncClient(transport=ASGITransport(app, client=…))`） | `tests/unit/interfaces/api/middleware/test_api_gateway_middleware.py` | Task 7 |
 | **TDD 单元测试** | 上传端点字段上限 | `POST /api/v1/documents` 与 `POST /api/v1/documents/batch` 的 `metadata` 长度边界（65536 通过；65537 → 400 + `EXCEPTION_201`、处理器未被调用） | `tests/unit/interfaces/api/test_document_upload_routes.py`（扩展） | Task 7 |
 | **TDD 验收测试** | Gherkin 场景 | 业务价值验收 | `test_acceptance_api_gateway.feature` | Task 0 |
 | **TDD 验收测试** | BDD 步骤实现 | 步骤函数实现 | `test_acceptance_api_gateway.py` | Task 0 |
@@ -607,11 +607,11 @@
 | **TDD 单元测试** | 认证配置与令牌声明 | 受校验加载函数、组合根接线 fail-fast、两个新配置键、签发 claims 与头、四类令牌被拒、decode 恰一次与算法集 | `tests/unit/infrastructure/config/test_auth_config.py`、`tests/unit/infrastructure/security/test_jwt_service.py` | Task 8 |
 | **TDD 单元测试** | 镜像入口脚本与 Dockerfile | 三条启动路径的行为断言、`bash -n`、用户/端口/健康检查/迁移脚本目录的文本断言 | `tests/unit/infrastructure/config/test_app_image_entrypoint.py`、`test_app_image_dockerfile.py` | Task 9 |
 | **TDD 单元测试（配置断言）** | k3s 清单口径 | 探针与五处指标路径（同运行时路由表对账）、占位模式环境变量、overlay 无覆盖补丁（保留重复键的节点流解析——`yaml.safe_load` 会丢弃 dev、prod 的第一个 `patches:` 块） | `tests/unit/infrastructure/config/test_k8s_config.py`（扩展） | Task 9 |
-| **TDD 单元测试（配置断言）** | Linux 安装包 | compose 环境变量映射、RabbitMQ、迁移服务、Traefik 标签与静态配置、固定网段与可信代理、端口暴露、安装与验证脚本的文本断言、`bash -n` | `tests/unit/infrastructure/config/test_delivery_linux_installer.py` | Task 10 |
+| **TDD 单元测试（配置断言）** | Linux 安装包 | compose 环境变量映射、RabbitMQ、迁移服务、Traefik 标签与静态配置、固定网段与可信代理、端口暴露、应用容器健康检查路径、安装与验证脚本的文本断言与行为断言、`bash -n` | `tests/unit/infrastructure/config/test_delivery_linux_installer.py` | Task 10 |
 | **实机验收（不在四目录回归内）** | Linux 安装包经 Traefik 可达 | AC-12 的实机验收清单 | 实机留痕记入 Story | Task 10 |
-| **SDD 架构验证** | 六边形架构约束 | 分层与禁 import、认证入口单一、幽灵端口清零、路由策略对账、请求体上限跨层对账、中间件层序 | `tests/unit/architecture/test_arch_api_gateway.py` | Task 11 |
+| **SDD 架构验证** | 六边形架构约束 | 分层与禁 import、认证入口单一、幽灵端口清零、路由策略对账、请求体上限跨层对账、中间件层序、两条「零改动」守护 | `tests/unit/architecture/test_arch_api_gateway.py` | Task 11 |
 | **集成测试** | 令牌桶真实 Redis | 并发原子性（200 路恰 50 放行）、键过期、存储不可达 | `tests/integration/test_integration_api_gateway.py` | Task 4 |
-| **集成测试** | 网关真实链 | `create_app()` 全量装配下的 400/401/403/411/413/429/503 端到端；每请求认证恰一次（全链）；拒绝时不创建数据库会话；恢复后自动放行；入口链时延与百并发 | `tests/integration/test_integration_api_gateway.py` | Task 7、Task 12 |
+| **集成测试** | 网关真实链 | `create_app()` 全量装配下的 400/401/403/411/413/429/503 端到端；每请求认证恰一次（全链）；拒绝时不创建数据库会话；未携带令牌的 401 下认证服务零调用；分片上传档的全量装配对账；恢复后自动放行；入口链时延与百并发 | `tests/integration/test_integration_api_gateway.py` | Task 7、Task 12 |
 | **集成测试** | 中间件接线 | 请求经三层中间件链、层序断言 | `tests/integration/test_session_middleware_wiring.py`（既有文件） | Task 7 |
 
 > epics 名义测试文件 ↔ 实际落位：`tests/unit/interfaces/test_api_gateway.py` → 按组件拆入上表单元测试文件（主要面在 `tests/unit/interfaces/api/middleware/test_api_gateway_middleware.py`）；`tests/integration/test_api_gateway_integration.py` → `tests/integration/test_integration_api_gateway.py`；`tests/e2e/test_api_gateway_e2e.py` → 端到端语义由验收承载（`tests/e2e/` 为预留目录）。文件名一律功能性命名，不含故事编号（登记 OD-2）。
@@ -670,15 +670,15 @@
 **本 Story 专项隔离：**
 - Redis 限流键按测试自产身份精确删除（`sisys:gateway_ratelimit:<层级>:<身份>`，身份为场景唯一的客户端地址或测试用户 ID）；场景 setup 与收尾各删一次；不使用模式删除。紧配额场景把补充速率钉为每分钟 1 个令牌后，键的 TTL 可达数分钟（容量 50 时 3001 秒）——中断未清理的脏桶会滞留，随机取址加 setup 预清是双重保险
 - 测试进程缺省配额宽松（`tests/environments.py`，`os.environ.setdefault`：各档 `*_REQUESTS_PER_MINUTE` 与 `*_BURST` 均为 `1000000`——与生产缺省值明显不同；全量并行与 cr.yaml 双进程下全部既有请求共用 `127.0.0.1` 一个桶也不触发）；入库的根目录 `.env` 不得写入 `GATEWAY_RATE_LIMIT_*` 键（回归锁断言）；网关专项用例以 `monkeypatch.setenv` 设紧配额，重建应用前清 resolver 缓存
-- 客户端地址分两段、都按场景随机取址：不可信或非内网的样本取基准测试保留段 `198.18.0.0/15`（17 位地址空间）；需要「内网来源」的样本（指标端点放行、存活探测场景）取 `10.255.0.0/16`。只有配额敏感的场景需要唯一地址（同段内随机碰撞的概率随之可忽略——两个进程各约 6 个这类场景时，单次运行约千分之一）；不需要唯一身份的场景直接用回环对端、不带转发头（走静默回退，不产生告警日志）。不可信分支经 `ASGITransport(client=("<地址>", 0))` 直设对端，可信代理分支用回环对端并在 `X-Forwarded-For` 里带该地址；不用确定性分配的 `203.0.113.0/24`（cr.yaml 双进程锁步时同一场景在两个进程共用同一地址与 Redis 键）
-- 网关专项的集成与验收文件都在 setup/teardown 双清 resolver 的 SINGLETON 与 SCOPED 缓存（全局复位 `reset_test_environment` 只清 SCOPED 桶）——紧配额与断链用例重建过的单例不污染同 worker 的后续用例。**双清前先关 Redis 池**：`clear_singleton()` 驱逐 `redis_connection_manager` 单例时，它持有的连接池不随驱逐关闭（redis-py 的析构只关单连接、不关池）——每场景重建应用就泄漏一个池；照 7-2 验收先例对 PG 引擎 `dispose` 的同一位置，先在共享事件循环上对该单例 `await close()`（`RedisManager.close()`，`redis_manager.py:79`），再清缓存
-- 调用计数类断言的载体：集成层以 `wraps` 包裹**真实实例**（`auth_service.verify_token`、会话工厂）——间谍只观测、透传全部调用、不替换任何行为，真实服务照常执行；这是集成层「Mock 仅例外」纪律下的一处明文例外。验收文件不使用任何间谍，「下游未被调用」一类断言全部由单测（Task 7 循环 B/C）承载
+- 客户端地址分两段、都按场景随机取址：不可信或非内网的样本取基准测试保留段 `198.18.0.0/15`（17 位地址空间）；需要「内网来源」的样本（指标端点放行、存活探测场景）取 `10.255.0.0/16`。只有配额敏感的场景需要唯一地址（同段内随机碰撞的概率随之可忽略——不足千分之一：配额敏感场景的地址取自 `198.18.0.0/15`（约 13 万个地址），两个进程各约 6 个这类场景时两两相撞的概率在万分之一量级）；不需要唯一身份的场景直接用回环对端、不带转发头（走静默回退，不产生告警日志）。不可信分支经 `ASGITransport(client=("<地址>", 0))` 直设对端，可信代理分支用回环对端并在 `X-Forwarded-For` 里带该地址；不用确定性分配的 `203.0.113.0/24`（cr.yaml 双进程锁步时同一场景在两个进程共用同一地址与 Redis 键）
+- 网关专项的集成与验收文件都在 setup/teardown 双清 resolver 的 SINGLETON 与 SCOPED 缓存（全局复位 `reset_test_environment` 只清 SCOPED 桶）——紧配额与断链用例重建过的单例不污染同 worker 的后续用例。**双清前先关 Redis 池**：`clear_singleton()` 驱逐 `redis_connection_manager` 单例时，它持有的连接池不随驱逐显式关闭（redis-py 的析构只关单连接、不关池）——只靠垃圾回收兜底，每场景重建应用都会留下一条未关闭连接的告警；照 7-2 验收先例对 PG 引擎 `dispose` 的同一位置，先在共享事件循环上对该单例 `await close()`（`RedisManager.close()`，`redis_manager.py:79`），再清缓存
+- 调用计数类断言的载体：集成层以 `wraps` 包裹**真实实例**（`auth_service.verify_token`、会话工厂）——间谍只观测、透传全部调用、不替换任何行为，真实服务照常执行；这是集成层「Mock 仅例外」纪律下的一处明文例外。验收文件不使用任何间谍，「下游未被调用」一类断言全部由单测（Task 7 循环 C）承载
 - 时钟经限流器构造参数注入——令牌补充用例不得依赖真实等待；紧配额场景同时钉「每分钟 1 个令牌」的补充速率；浮点边界用例按 AC-4 钉死取值
 - 网关专项集成/验收若自建数据库引擎，须在用例的事件循环上 dispose；不对全局计数或全库聚合做等值断言（cr.yaml 交叉并行回归的教训）
 - 时延门禁按 `SISYS_TEST_PARALLELISM` 缩放（先例：`tests/integration/test_integration_traceability_tree.py:42-46`）；线性锁用最小耗时之比断言而非中位数或绝对阈值
 - 入口脚本的占位模式行为测试在子进程里起服务：端口经 `SISYS_APP_LISTEN_PORT` 传入空闲回环端口，收尾终止并等待退出；占位服务绑定 `0.0.0.0`（k8s 探针需要），测试期间短暂监听该端口属已知形态；模式取值以子进程环境变量传入，不修改进程级环境
 - 镜像、k3s 清单与安装包的静态断言只读仓库文件，不触达 Docker 与集群，也不依赖 `kubectl`（渲染验证是 Task 9 的手工留痕项）
-- 组合根接线 fail-fast 的用例以 `monkeypatch.delenv` 清空密钥并在用例内清 resolver 缓存；还原后再次清缓存——避免带病单例污染同 worker 的后续用例。验收场景里的「再次清缓存」放在夹具 teardown（`monkeypatch` 自动撤销**之后**）执行，不放进场景内的清理链——场景内执行时环境变量尚未还原，清掉的缓存会被下一个请求按病态配置重建
+- 组合根接线 fail-fast 的用例以 `monkeypatch.delenv` 清空密钥并在用例内清 resolver 缓存；还原后再次清缓存——避免带病单例污染同 worker 的后续用例。验收场景里的「再次清缓存」放在夹具 teardown（`monkeypatch` 自动撤销**之后**）执行——结构性保证：清缓存的夹具请求 `monkeypatch` 并在其 teardown 开头显式 `monkeypatch.undo()`（依赖关系使 `monkeypatch` 更晚拆除），不放进场景内的清理链——场景内执行时环境变量尚未还原，清掉的缓存会被下一个请求按病态配置重建
 - domain 新增文件的 docstring 与注释不得出现 `import src.infrastructure` 字样——`tests/unit/architecture/test_sqlalchemy_architecture.py:38` 对 `src/domain/**/*.py` 做全文子串扫描
 - 交付实机验收在独立主机或虚拟机上进行，不得在本开发机或 CI 机器上执行安装脚本（会写入 `/opt/sisys` 与 systemd）
 
@@ -709,16 +709,16 @@
 |----|-------------|-----------|-------------|----------|
 | AC-1 | 统一入口默认拒绝（路径/方法路由） | Task 0、Task 2、Task 6、Task 7、Task 11 | 0.1-0.3 规范与路由表；2.5-2.8 缺省路由表；6.1-6.4 策略判定（解码路径匹配）；7.13-7.16 中间件挂载与不触达断言；11.4 透传面对账 | `test_gateway_route_policy.py`、`test_api_security_service.py`、`test_api_gateway_middleware.py`、`test_integration_api_gateway.py`、`test_arch_api_gateway.py` |
 | AC-2 | 统一认证（单点、每请求一次校验） | Task 0、Task 6、Task 7、Task 11 | 6.1-6.4 认证阶段；7.1-7.4 认证上下文发布与复用；7.5-7.8 Bearer 提取；7.13-7.16 全链恰一次；11.3 认证入口单一守护 | `test_api_security_service.py`、`test_auth_context.py`、`test_auth_dependency.py`、`test_api_gateway_middleware.py`、`test_integration_api_gateway.py`、`test_arch_api_gateway.py` |
-| AC-3 | 角色路由（粗粒度功能级授权） | Task 0、Task 2、Task 6、Task 11 | 2.5-2.8 角色规则；6.5-6.8 角色判定；11.4 admin 门对账（含辅助函数的间接调用） | `test_gateway_route_policy.py`、`test_api_security_service.py`、`test_arch_api_gateway.py` |
-| AC-4 | 分层令牌桶限流 | Task 0、Task 1、Task 3、Task 4、Task 6、Task 7 | 0.6 配置键；1.1-1.4 限流异常与 `reset_at`；3.1-3.4 各档配额配置；4.1-4.8 Lua 原子令牌桶、状态读回与浮点边界；6.5-6.8 分层键与 429 上下文；7.9-7.12 限流头 | `test_gateway_exceptions.py`、`test_gateway_config.py`、`test_token_bucket_rate_limiter.py`、`test_api_security_service.py`、`test_api_gateway_middleware.py`、`test_integration_api_gateway.py` |
-| AC-5 | 请求校验与注入检测 | Task 0、Task 3、Task 5、Task 6、Task 7、Task 11 | 0.6 请求体三层上限配置键；3.1-3.4 上限配置；5.1-5.4 特征检测与线性锁；6.1-6.4 校验阶段（411 先于 413）；7.5-7.8 体量上限、Bearer 提取与检视目标构造；7.17-7.20 上传端点 `metadata` 字段上限；11.5 请求体上限跨层对账 | `test_injection_detector.py`、`test_gateway_config.py`、`test_api_security_service.py`、`test_api_gateway_middleware.py`、`test_arch_api_gateway.py` |
-| AC-6 | 客户端身份可信与安全响应头 | Task 0、Task 3、Task 6、Task 7 | 3.1-3.4 可信代理与文档开关配置；6.5-6.8 指标来源网络；7.5-7.8 可信代理解析与 Bearer 提取；7.9-7.12 安全头；7.13-7.16 文档路由随开关注册 | `test_gateway_config.py`、`test_api_security_service.py`、`test_api_gateway_middleware.py` |
+| AC-3 | 角色路由（粗粒度功能级授权） | Task 0、Task 2、Task 6、Task 7、Task 11 | 2.5-2.8 角色规则；6.1-6.4 角色判定；7.9-7.12 角色拒绝的响应渲染；11.4 admin 门对账（含辅助函数的间接调用） | `test_gateway_route_policy.py`、`test_api_security_service.py`、`test_arch_api_gateway.py` |
+| AC-4 | 分层令牌桶限流 | Task 0、Task 1、Task 2、Task 3、Task 4、Task 6、Task 7 | 0.6 配置键；2.5-2.8 路由表的限流层级（标准档/分片上传档/认证端点层/豁免）；1.1-1.4 限流异常与 `reset_at`；3.1-3.4 各档配额配置；4.1-4.8 Lua 原子令牌桶、状态读回与浮点边界；6.5-6.8 分层键与 429 上下文；7.9-7.12 限流头 | `test_gateway_exceptions.py`、`test_gateway_config.py`、`test_token_bucket_rate_limiter.py`、`test_api_security_service.py`、`test_api_gateway_middleware.py`、`test_integration_api_gateway.py` |
+| AC-5 | 请求校验与注入检测 | Task 0、Task 1、Task 2、Task 3、Task 5、Task 6、Task 7、Task 11 | 0.6 请求体三层上限配置键；1.1-1.4 请求校验异常族（400/411/413）与 HTTP 映射；2.5-2.8 路由表的请求体上限层级；3.1-3.4 上限配置；5.1-5.4 特征检测与线性锁；6.1-6.4 校验阶段（411 先于 413）；7.5-7.8 体量上限、Bearer 提取与检视目标构造；7.17-7.20 上传端点 `metadata` 字段上限；11.5 请求体上限跨层对账 | `test_gateway_exceptions.py`、`test_injection_detector.py`、`test_gateway_config.py`、`test_api_security_service.py`、`test_api_gateway_middleware.py`、`test_document_upload_routes.py`、`test_arch_api_gateway.py` |
+| AC-6 | 客户端身份可信与安全响应头 | Task 0、Task 3、Task 6、Task 7 | 3.1-3.4 可信代理与文档开关配置；6.5-6.8 指标来源网络与文档开关判定；7.5-7.8 可信代理解析与 Bearer 提取；7.9-7.12 安全头；7.13-7.16 文档路由随开关注册 | `test_gateway_config.py`、`test_api_security_service.py`、`test_api_gateway_middleware.py` |
 | AC-7 | 故障语义 | Task 0、Task 1、Task 6、Task 7 | 1.5-1.8 共享错误响应构造；6.5-6.8 fail-closed；7.9-7.12 503 渲染；7.13-7.16 恢复后放行 | `test_api_security_service.py`、`test_exception_handlers.py`、`test_integration_api_gateway.py` |
 | AC-8 | 性能与并发 | Task 0、Task 12 | 12.1 入口链时延、百并发与连接无泄漏 | `test_integration_api_gateway.py` |
-| AC-9 | 架构落档、契约与可观测性 | Task 0、Task 1、Task 2、Task 7、Task 11、Task 12 | 0.3-0.5 异常/OpenAPI/ADR-010；0.8 台账登记；1.1-1.8 异常族、设计文档同步与共享构造；2.9-2.12 契约门禁判定；7.9-7.12 拒绝日志与指标计数；7.13-7.16 错误体契约；11.1-11.7 守护测试；12.5-12.7 台账核销与留痕复核 | `test_port_contract_api_gateway.py`、`test_api_contract_api_gateway.py`、`test_gateway_exceptions.py`、`test_arch_api_gateway.py` |
+| AC-9 | 架构落档、契约与可观测性 | Task 0、Task 1、Task 2、Task 4、Task 5、Task 6、Task 7、Task 11、Task 12 | 0.3-0.5 异常/OpenAPI/ADR-010；0.8 台账登记；1.1-1.8 异常族、设计文档同步与共享构造；2.9-2.12 契约门禁判定；4.8、5.4、6.8 三端口契约维度转绿；7.9-7.12 拒绝日志与指标计数；7.13-7.16 错误体契约；11.1-11.7 守护测试；12.5-12.7 台账核销与留痕复核 | `test_port_contract_api_gateway.py`、`test_api_contract_api_gateway.py`、`test_gateway_exceptions.py`、`test_arch_api_gateway.py` |
 | AC-10 | 令牌与密钥加固 | Task 0、Task 8、Task 11 | 0.6 配置键规格；8.1-8.4 签发者与受众配置；8.5-8.8 配置校验 fail-fast；8.9-8.12 签发与校验；11.3 `JWTService` 引用守护 | `test_auth_config.py`、`test_jwt_service.py`、`test_acceptance_api_gateway.py` |
 | AC-11 | 镜像入口与 k3s 清单口径 | Task 0、Task 9、Task 11 | 0.9 交付收口规格；9.1-9.4 入口脚本；9.5-9.8 Dockerfile；9.9-9.12 k3s 清单；11.5 接线断言复核 | `test_app_image_entrypoint.py`、`test_app_image_dockerfile.py`、`test_k8s_config.py` |
-| AC-12 | Linux 安装包经 Traefik 可达 | Task 0、Task 10 | 0.9 交付收口规格；10.1-10.4 运行契约；10.5-10.8 Traefik、客户端地址与端口暴露；10.9-10.12 安装与验证脚本；10.13-10.16 数据库迁移；10.17 实机验收 | `test_delivery_linux_installer.py`、实机留痕 |
+| AC-12 | Linux 安装包经 Traefik 可达 | Task 0、Task 10、Task 11 | 0.9 交付收口规格；10.1-10.4 运行契约；10.5-10.8 Traefik、客户端地址与端口暴露；10.9-10.12 安装与验证脚本；10.13-10.16 数据库迁移；10.17 实机验收；11.5 接线断言复核 | `test_delivery_linux_installer.py`、实机留痕 |
 | 全 AC | 收尾 | Task 12 | 12.2-12.4 收尾场景与全量回归 | `test_acceptance_api_gateway.py` |
 
 ---
@@ -741,11 +741,11 @@
 - [ ] Subtask 0.2: 新建 `tests/contracts/test_port_contract_api_gateway.py` 与 `tests/contracts/test_api_contract_api_gateway.py`，先落注册表维度（红——失败原因为端口未注册、版本仍为 v1.0.0、实现缺失；接口维度与门禁判定的断言随 Task 2 循环 C 补入；测试文件顶部不导入尚不存在的模块，避免收集期 ImportError 连坐）
 - [ ] Subtask 0.3: 定义网关异常族与 HTTP 映射（见「领域异常契约」）；异常类在 Task 1 实现
 - [ ] Subtask 0.4: 创建/更新 `docs/api/openapi.yaml`（新增 `DomainErrorResponse` schema 与五个组件级响应，既有 `ErrorResponse` 不动——见「API 契约」）；API 契约测试的 yaml 维度转绿
-- [ ] Subtask 0.5: 修订 `docs/architecture/architecture.md` ADR-010（L545-553）并同步附录索引（L3664-3669）。落档内容：①进程内网关与边缘反向代理的职责分层；②签发/验签分层（与 Story 91-3 Subtask 0.5 协同：后落地者在前者文本之上追加，不覆盖）；③密钥形态（DC-10）；④`GATEWAY_*` 配置字段与缺省值（含「可信代理缺省只含回环」）；⑤性能口径（入口链开销 P95<50ms，MVP）；⑥交付分层——镜像入口默认启动 REST、k3s 以显式占位模式过渡及其移除触发条件、Linux 安装包经 Traefik 暴露（默认自签证书）。同一文档内两处过期条目一并勘正：规划的四中间件文件（L2143-2148）由单条 `api_gateway.py` 承载、`error_middleware` 的职责已由统一异常处理器承担；`session_middleware.py` 实际位于 `src/interfaces/api/middleware/`（L2056-2058）。同步 `docs/architecture/interface-design.md` §8.3（L1505-1512）：「按用户/角色限流」的落地口径是 IP、认证端点、用户三层，不设角色维度（偏离登记 OD-19）
+- [ ] Subtask 0.5: 修订 `docs/architecture/architecture.md` ADR-010（L545-553）并同步 §20「架构决策记录 ADR」的 ADR-010 条目（L3664-3669）。落档内容：①进程内网关与边缘反向代理的职责分层；②签发/验签分层（与 Story 91-3 Subtask 0.5 协同：后落地者在前者文本之上追加，不覆盖）；③密钥形态（DC-10）；④`GATEWAY_*` 配置字段与缺省值（含「可信代理缺省只含回环」）；⑤性能口径（入口链开销 P95<50ms，MVP）；⑥交付分层——镜像入口默认启动 REST、k3s 以显式占位模式过渡及其移除触发条件、Linux 安装包经 Traefik 暴露（默认自签证书）。同一文档内两处过期条目一并勘正：规划的四中间件文件（L2143-2148）由单条 `api_gateway.py` 承载、`error_middleware` 的职责已由统一异常处理器承担；`SessionMiddleware` 实际位于 `src/interfaces/api/middleware/session.py`（L2056-2058 条目的文件名已过期，一并勘正）。同步 `docs/architecture/interface-design.md` §8.3（L1505-1512）：「按用户/角色限流」的落地口径是 IP、认证端点、用户三层，不设角色维度（偏离登记 OD-19）
 - [ ] Subtask 0.6: `.env.example` 补「API 网关」配置段（16 个 `GATEWAY_*` 键）与认证段的 `JWT_ISSUER`、`JWT_AUDIENCE`
 - [ ] Subtask 0.7: 编写 Gherkin 验收测试的 27 个功能与异常场景及 BDD 步骤实现（见场景表；2 个收尾场景留至 Task 12）；运行验收测试，确认失败（🔴 红阶段验证）
 - [ ] Subtask 0.8: 前置留项核对与台账落档（`deferred-work.md`）：①`7-2-DF3`（L461）就地勘正——`equilibrium_security` 路由不消费 `APISecurityServicePort`，本 Story 只解除 `api_security_service` 一个幽灵端口（OD-12）；②`7-2-OD-8`（L467）归宿改判（OD-3）；③`7-2-DF15`（L479）的「`/docs` 无认证暴露」与 Story 7-2 `:721` 的「CORS 零配置」两项的处置注记；④交付收口的范围边界登记（OD-6、OD-13、OD-17）；⑤Story 7-2 `:84`「refresh/logout 弱形态收口归 7-3」的归宿改判注记（OD-8）；⑥「7-3 立项前置清单」（L515）逐条标注落档位置；⑦全部带 V1 归宿的偏离（OD-1、OD-3、OD-4、OD-5、OD-6、OD-7、OD-9、OD-10、OD-11、OD-13、OD-14、OD-16、OD-18、OD-19、OD-20、OD-21）按 gap 四要素登记
-- [ ] Subtask 0.9: 定义交付收口规格（见 Dev Notes「设计要点」）：镜像入口的三条启动路径与运行时变量；Linux 安装包运行契约映射表、固定网段与可信代理、一次性迁移服务、端口暴露边界；Traefik 配置集（路由、TLS、`ping`、Dashboard）；k3s 清单改动清单与占位模式的移除触发条件
+- [ ] Subtask 0.9: 定义交付收口规格（见 Dev Notes「设计要点」的交付分层条目与「Linux 安装包运行契约」「安装包网络与端口形态」两节）：镜像入口的三条启动路径与运行时变量；Linux 安装包运行契约映射表、固定网段与可信代理、一次性迁移服务、端口暴露边界；Traefik 配置集（路由、TLS、`ping`、Dashboard）；k3s 清单改动清单与占位模式的移除触发条件
 
 **完成标准/Definition of Done:**
 - [ ] 规范项全部定义完毕
@@ -797,7 +797,7 @@
 
 ### Task 2: 领域模型、路由策略表与端口声明层 — 含完整 TDD 循环
 
-**关联 AC:** AC-1、AC-3、AC-9
+**关联 AC:** AC-1、AC-3、AC-4、AC-5、AC-9
 
 > ⚠️ **本 Task 包含自己的 TDD 循环，禁止将测试推迟到其他 Task。**
 > **顺序约束：** 循环 C（端口声明层）必须在循环 A（值对象）之后——v2 端口的方法签名引用 `GatewayRequest`、`GatewayDecision`、`TokenBucketPolicy`。`AuthValidationResult` 的移除放在循环 C：循环 A 与循环 C 之间 `src/domain/ports/api_security_service.py:22` 仍在导入它，提前移除会让全仓 `ImportError`。
@@ -820,9 +820,9 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/domain/services/test_gateway_route_policy.py`：缺省路由表逐规则命中（登录与刷新 → 透传/认证端点层；登出 → 透传/IP 层；健康 → 豁免；指标 → 透传 + 限来源网络 + 豁免限流；审计与角色写 → `admin`；单文件上传与归档 → 标准档限流 + 上传层上限；分片上传 → 分片上传档（`ip_upload:` 与 `user_upload:` 桶）+ 上传层上限；批量 → 标准档限流 + 批量层上限；三条文档路径命中 `docs` 规则、`/docs/oauth2-redirect` 落入缺省规则；未知路径 → 需认证；角色读端点 → 仅认证；不在任何规则方法域内的方法 → 缺省规则）；段边界（`/api/v1/roles-x` 不命中 `admin-roles`）；尾斜杠变体落入缺省规则；构造期校验（规则 ID 重复、同优先级重叠、非法层级 → `ConfigurationError`；缺省规则不触发重叠校验） |
+| 🔴 红 | 编写 `tests/unit/domain/services/test_gateway_route_policy.py`：缺省路由表逐规则命中（登录与刷新 → 透传/认证端点层；登出 → 透传/IP 层；健康 → 豁免；指标 → 透传 + 限来源网络 + 豁免限流；审计与角色写 → `admin`；单文件上传与归档 → 标准档限流 + 上传层上限；分片上传 → 限流层级为分片上传档（Task 6B 据此取桶）+ 上传层上限；批量 → 标准档限流 + 批量层上限；三条文档路径命中 `docs` 规则（限流层级为 IP 层、请求体上限为标准档——文档路由照常经过请求体上限判定）、`/docs/oauth2-redirect` 落入缺省规则；未知路径 → 需认证；角色读端点 → 仅认证；不在任何规则方法域内的方法 → 缺省规则）；段边界（`/api/v1/roles-x` 不命中 `admin-roles`）；尾斜杠变体落入缺省规则；构造期校验（规则 ID 重复、同优先级重叠、非法层级 → `ConfigurationError`；缺省规则不触发重叠校验） |
 | 🟢 绿 | 实现 `RouteRule`、`GatewayRouteTable` 与缺省路由表（静态规则集，`docs` 规则常驻） |
-| 🟡 变异 | 把缺省规则改为透传 → 「未知路径需认证」必红；把 `admin-roles` 的方法集扩到 GET → 「角色读端点仅认证」必红；把 `document-chunked` 的限流层级改回标准档 → 「分片上传走分片上传档」必红 → 还原 |
+| 🟡 变异 | 把缺省规则改为透传 → 「未知路径需认证」必红；把 `admin-roles` 的方法集扩到 GET → 「角色读端点仅认证」必红；把 `document-chunked` 的限流层级改回标准档 → 「分片上传走分片上传档」必红；去掉 `admin-audit` 规则的角色要求 → 「审计写操作要求 admin」必红 → 还原 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
 - [ ] Subtask 2.5: 🔴 红 — 编写路由策略表失败测试
@@ -861,9 +861,9 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/infrastructure/config/test_gateway_config.py`（16 个键全部缺省时的取值；逐键覆盖；非正数、非法整数、非法布尔、非法 CIDR（含主机位非零）→ `ConfigurationError` 且消息指明键名，列表空项被忽略；可信代理缺省值恰为 `127.0.0.0/8,::1`，含前缀长度小于 8（IPv4）或 16（IPv6）的网段即非法（`/0`，以及 `0.0.0.0/1` 与 `128.0.0.0/1` 并列这类等价写法）；CIDR 列表项带首尾空白时先剥离再解析；上传层缺省不小于 `SINGLE_UPLOAD_THRESHOLD` + 1 MiB，批量层缺省不小于上传层且不超过 1 GiB；pytest 进程内各档配额为宽松值的回归锁——断言的是 `os.environ` 的取值；入库的根目录 `.env` 不含 `GATEWAY_RATE_LIMIT_*` 键——它经 `dotenv_values` 进入测试环境，写入会绕过下面的宽松缺省） |
+| 🔴 红 | 编写 `tests/unit/infrastructure/config/test_gateway_config.py`（16 个键全部缺省时的取值；逐键覆盖；非正数、非法整数、非法布尔、非法 CIDR（含主机位非零）→ `ConfigurationError` 且消息指明键名，列表空项被忽略；可信代理缺省值恰为 `127.0.0.0/8,::1`，含前缀长度小于 8（IPv4）或 16（IPv6）的网段即非法（`/0`，以及 `0.0.0.0/1` 与 `128.0.0.0/1` 并列这类等价写法）；CIDR 列表项带首尾空白时先剥离再解析；上传层缺省不小于 `SINGLE_UPLOAD_THRESHOLD` + 1 MiB，批量层缺省不小于上传层且不超过 512 MiB（与缺省值相等——该上界是防回潮守卫，不是余量）；pytest 进程内各档配额为宽松值的回归锁——断言的是 `os.environ` 的取值；入库的根目录 `.env` 不含 `GATEWAY_RATE_LIMIT_*` 键——它经 `dotenv_values` 进入测试环境，写入会绕过下面的宽松缺省） |
 | 🟢 绿 | 实现 `GatewayConfig` 与 `from_env()`；`tests/environments.py` 的应用配置缺省段（`:718-722`）之后以 `os.environ.setdefault` 补各档配额的宽松缺省（`*_REQUESTS_PER_MINUTE` 与 `*_BURST` 均为 `1000000`） |
-| 🟡 变异 | 删除「取值必须为正」的校验 → 非正数用例必红；把可信代理缺省值改回含内网段 → 缺省值断言必红；去掉对 `/0` 网段的拒绝 → 用例必红；去掉测试环境缺省 → 回归锁必红 → 还原 |
+| 🟡 变异 | 删除「取值必须为正」的校验 → 非正数用例必红；把可信代理缺省值改回含内网段 → 缺省值断言必红；把前缀长度阈值放宽为只拒 `/0` → `0.0.0.0/1` 与 `128.0.0.0/1` 并列的用例必红；去掉 CIDR 列表项的空白剥离 → 带空白列表项用例必红；去掉测试环境缺省 → 回归锁必红 → 还原 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
 - [ ] Subtask 3.1: 🔴 红 — 编写配置解析与校验失败测试
@@ -888,9 +888,9 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/infrastructure/security/test_token_bucket_rate_limiter.py`（fakeredis + `decode_responses=True` 执行 Lua：新桶连续 `acquire` 恰放行「容量」次；拒绝时 `retry_after_seconds` 按 AC-4 的定义式取值且 ≥ 1；放行时 `remaining` 逐次递减、拒绝时为 0；`limit` 等于容量；`reset_at` 为 ISO 8601 UTC、拒绝时等于桶回满时刻；跨请求读回一致——空桶、每分钟 1 个令牌、两次各前推 30 秒后恰可再放行 1 次；浮点边界——容量 5、每 49 秒 1 个令牌的空桶前推 49 秒后恰可再放行 1 次（朴素实现把余量算成 0.999… 而误拒），每分钟 1 个令牌的桶前推 20 秒时 `retry_after_seconds` 恰为 40（朴素 `ceil` 得 41）；存储精度——基准时钟带微秒（如 `.123456`）时，前推整秒后的 `retry_after_seconds` 与整秒基准的结果一致（时间戳按 `%.17g` 保存，不丢微秒））与 `tests/integration/test_integration_api_gateway.py::TestTokenBucketAtomicity`（真实 Redis：同一桶 200 路并发 `acquire` 恰 50 次放行；清理登记先于断言） |
+| 🔴 红 | 编写 `tests/unit/infrastructure/security/test_token_bucket_rate_limiter.py`（fakeredis + `decode_responses=True` 执行 Lua：新桶连续 `acquire` 恰放行「容量」次；拒绝时 `retry_after_seconds` 按 AC-4 的定义式取值且 ≥ 1；放行时 `remaining` 逐次递减、拒绝时为 0；`limit` 等于容量；`reset_at` 为 ISO 8601 UTC、拒绝时等于桶回满时刻；跨请求读回一致——空桶、每分钟 1 个令牌、两次各前推 30 秒后恰可再放行 1 次；浮点边界——容量 5、每 49 秒 1 个令牌的空桶前推 49 秒后恰可再放行 1 次（朴素实现把余量算成 0.999… 而误拒），每分钟 1 个令牌的桶前推 20 秒时 `retry_after_seconds` 恰为 40（朴素 `ceil` 得 41）；存储精度——一次 `acquire` 后读回存储中的时间戳字段，`float(存回值) == 注入时钟的时间戳`（带微秒基准，如 `.123456`；时间戳按 `%.17g` 保存、往返无损，`tostring` 会把它舍成 `…1235`——两个时间戳的舍入误差相消，「前推后的 `retry_after` 不变」对 `tostring` 变异没有判别力，不作断言）；行为侧另断言：带微秒基准的空桶前推 49 秒后恰可再放行 1 次（`tostring` 下余量被算成略小于 1 而误拒）；浮点用例的补充速率按 `refill_tokens_per_second=1 / 49` 构造——写成 `(60 / 49) / 60` 时 `49 ×` 该值精确等于 1.0，朴素实现也能通过）与 `tests/integration/test_integration_api_gateway.py::TestTokenBucketAtomicity`（真实 Redis：同一桶 200 路并发 `acquire` 恰 50 次放行；清理登记先于断言） |
 | 🟢 绿 | 实现 `RedisTokenBucketRateLimiter`（`RateLimiterPort` 的声明已在 Task 2）：单条 Lua 脚本经 `L1CachePort.eval` 执行 |
-| 🟡 变异 | 把脚本拆成「先读后写」两次 `eval` → 并发集成用例必红；把判定改为「无令牌也放行」→ 单测必红；让脚本丢弃已存余量、每次从头计算 → 「两次各前推 30 秒」用例必红；去掉浮点容差 → 「恰为 40」与「前推 49 秒放行 1 次」用例必红；把时间戳的保存改用 `tostring`（14 位有效数字）→ 微秒用例必红 → 还原 |
+| 🟡 变异 | 把脚本拆成「先读后写」两次 `eval` → 并发集成用例必红；把判定改为「无令牌也放行」→ 单测必红；让脚本丢弃已存余量、每次从头计算 → 「两次各前推 30 秒」用例必红；去掉浮点容差 → 「恰为 40」与「前推 49 秒放行 1 次」用例必红；把时间戳的保存改用 `tostring`（14 位有效数字）→ 「存回值等于注入时钟」与「带微秒基准前推 49 秒放行 1 次」两条断言必红 → 还原 |
 | 🔄 重构 | 脚本常量与返回值解析收口；运行 `ruff` + `mypy` |
 
 - [ ] Subtask 4.1: 🔴 红 — 编写令牌桶语义、状态读回、浮点边界、存储精度与并发原子性失败测试（单测 + 真实 Redis 集成）
@@ -902,13 +902,13 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写单测（`bucket_key` 经 `build_key` 构造后传入，限流器把它原样作为 Redis 键使用、不改写也不附加前缀——层级前缀是网关服务的职责，Task 6 循环 B 断言；过期时间为 `ceil(容量 ÷ 补充速率) + 1` 秒；时钟前推后令牌按速率补充且不超过容量；时钟回拨时补充量为 0 且已存时间戳不被改小；同一键先以大容量策略写入、再以小容量策略获取，放行数不超过小容量）与集成用例（以指向不可达端点的真实客户端调用 → 连接异常原样上抛） |
-| 🟢 绿 | 实现键名、过期时间、时钟注入与按调用方容量封顶 |
+| 🔴 红 | 编写单测（传入经 `build_key("gateway_ratelimit", …)` 构造的完整键，断言 Redis 中出现的键与它逐字相等——限流器不改写、不附加任何前缀；键的拼装是网关服务的职责，Task 6 循环 B 断言；过期时间为 `ceil(容量 ÷ 补充速率) + 1` 秒；时钟前推后令牌按速率补充且不超过容量；时钟回拨时补充量为 0 且已存时间戳不被改小；同一键先以大容量策略写入、再以小容量策略获取，放行数不超过小容量）与集成用例（以指向不可达端点的真实客户端调用 → 连接异常原样上抛） |
+| 🟢 绿 | 实现键的读写（`bucket_key` 原样作 Redis 键）、过期时间、时钟注入与按调用方容量封顶 |
 | 🟡 变异 | 去掉 `max(0, …)` 钳制 → 回拨用例必红；去掉过期时间 → 键过期用例必红；去掉按调用方容量封顶 → 封顶用例必红 → 还原 |
 | 🔄 重构 | 组合根注册 `rate_limiter`（lambda 工厂注入 `redis_adapter`）；端口契约测试中该端口的注册维度转绿 |
 
 - [ ] Subtask 4.5: 🔴 红 — 编写过期时间、时钟与封顶失败测试
-- [ ] Subtask 4.6: 🟢 绿 — 实现键名、过期时间、时钟注入与封顶
+- [ ] Subtask 4.6: 🟢 绿 — 实现键的读写（`bucket_key` 原样作 Redis 键）、过期时间、时钟注入与封顶
 - [ ] Subtask 4.7: 🟡 变异 — 回拨钳制与封顶的突变实证
 - [ ] Subtask 4.8: 🔄 重构 — 组合根注册
 
@@ -929,7 +929,7 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/infrastructure/security/test_injection_detector.py`：良性语料（UUID 路径、ISO 8601 时间、含 `#`/`--`/反引号/下划线/百分号的中文查询串、含撇号的自然语言、base64url 片段、常见浏览器 User-Agent）零检出；恶意语料四类各至少 3 条（`' OR 1=1`、`' OR 'a'='a`、`UNION SELECT`、`<script>`、`onerror=`、`javascript:`、`$(id)`、`$(cat /etc/passwd)`、`../` 及其解码后的等价形态，含大小写混淆）必检出且 `injection_type` 正确、`severity == "high"`；超长输入的证据截断至 200 字符；线性性行为锁——以单目标上限 16 KiB 设防：对抗串（全引号、全空格、全百分号、`$(` 重复、`<script` 重复各一）每个尺寸重复 15 次取**最小值**：16 KiB 的最小耗时 < 50 ms，且 16 KiB 与 4 KiB 的最小耗时之比 < 6（比值接近 16 即二次复杂度；不得用中位数——并行测试的抢占尖峰抬高的是分子，线性实现也会随机红）。编码变体的解码由接口层适配器完成（Task 7 循环 B），检测器只匹配已解码的目标 |
+| 🔴 红 | 编写 `tests/unit/infrastructure/security/test_injection_detector.py`：良性语料（UUID 路径、ISO 8601 时间、含 `#`/`--`/反引号/下划线/百分号的中文查询串、含撇号的自然语言、base64url 片段、常见浏览器 User-Agent）零检出；恶意语料四类各至少 3 条（`' OR 1=1`、`' OR 'a'='a`、`UNION SELECT`、`<script>`、`onerror=`、`javascript:`、`$(id)`、`$(cat /etc/passwd)`、`../` 及其解码后的等价形态，含大小写混淆）必检出且 `injection_type` 正确、`severity == "high"`；超长输入的证据截断至 200 字符；线性性行为锁——以单目标上限 16 KiB 设防：对抗串（全引号、全空格、全百分号、`$(` 重复、`<script` 重复各一）每个尺寸重复 15 次取**最小值**：16 KiB 的最小耗时 < 50 ms，且 16 KiB 与 4 KiB 的最小耗时之比 < 8（线性约 4~6、二次接近 16；不得用中位数——并行测试的抢占尖峰抬高的是分子，线性实现也会随机红）。编码变体的解码由接口层适配器完成（Task 7 循环 B），检测器只匹配已解码的目标 |
 | 🟢 绿 | 实现 `RegexInjectionDetector`（特征集为类常量，逐类可辨识；命令替换只认 `$(`…`)`，反引号不是特征） |
 | 🟡 变异 | 把 SQL 特征放宽为「含 `--` 即命中」→ 良性语料必红；把反引号加入命令替换特征 → 含 Markdown 行内代码的良性样本必红；删除路径穿越特征 → 恶意语料必红；把某条特征改成带回溯的二次复杂度形态（如把 `(\\s+\\w+)+\\s*=` 这类嵌套量词接到一条会被对抗串触发的特征上）→ 耗时比断言必红 → 还原 |
 | 🔄 重构 | 组合根注册 `injection_detector`；端口契约测试该端口转绿；运行 `ruff` + `mypy` |
@@ -958,7 +958,7 @@
 |------|------|
 | 🔴 红 | 编写 `tests/unit/infrastructure/security/test_api_security_service.py`（替身：`AsyncMock(spec=RateLimiterPort)`、`AsyncMock(spec=InjectionDetectorPort)`、可编程的 `authenticate`）：①八阶段调用顺序；②透传规则（登录、登出、文档）不调用 `authenticate`，但照常经过路径规范性、请求体上限、注入检测与匿名层限流；③健康与指标规则豁免检查且不触达任何基础端口（指标规则的来源网络判定除外）；④路径不规范 → `GatewayMalformedRequestError`（`stage="path_validation"`），声明的请求体长度超限 → `GatewayPayloadTooLargeError`（`stage="body_size_limit"`），带 `Transfer-Encoding` → `GatewayLengthRequiredError`（`stage="body_size_limit"`；与声明长度超限同时出现时 411 在先）——三者在限流与认证之前，注入命中 → `GatewayInjectionDetectedError`（`stage="injection_detection"`）；⑤要求认证的路由 `authenticate` 恰调用一次，其抛出的 `AuthenticationError` 对象原样上抛（同一性断言）；⑥角色不足 → `PermissionDeniedError`（`context.stage="role_routing"`）；⑦缺省规则对未知路径要求认证；⑧匹配输入：`raw_path` 为百分号编码形态、`path` 为其解码形态的审计路径请求命中 `admin-audit` 规则（要求 `admin`） |
 | 🟢 绿 | 实现 `APISecurityServiceImpl.evaluate` |
-| 🟡 变异 | 交换「匿名层限流」与「认证」的顺序 → 顺序用例必红；透传规则也调用 `authenticate` → 用例必红；透传规则跳过匿名层限流 → 用例必红；把 `authenticate` 抛出的异常重新包装 → 同一性断言必红；放行带 `Transfer-Encoding` 的请求 → 411 用例必红；把路由匹配的输入换成 `raw_path` → 「编码形态路径命中审计规则」用例必红 → 还原 |
+| 🟡 变异 | 交换「匿名层限流」与「认证」的顺序 → 顺序用例必红；透传规则也调用 `authenticate` → 用例必红；透传规则跳过匿名层限流 → 用例必红；把 `authenticate` 抛出的异常重新包装 → 同一性断言必红；放行带 `Transfer-Encoding` 的请求 → 411 用例必红；把路由匹配的输入换成 `raw_path` → 「编码形态路径命中审计规则」用例必红；跳过角色路由判定（角色不足仍放行）→ ⑥必红 → 还原 |
 | 🔄 重构 | 各阶段收口为职责单一的私有方法；运行 `ruff` + `mypy` |
 
 - [ ] Subtask 6.1: 🔴 红 — 编写阶段编排与各阶段拒绝失败测试
@@ -970,7 +970,7 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写同文件：①五档桶键（`ip:<地址>`、`ip_upload:<地址>`、`auth:<地址>`、`user:<用户标识>`、`user_upload:<用户标识>`；IPv6 地址取 /64 前缀）与配额取自 `GatewayConfig`；登录与刷新只消耗认证端点层桶；分片上传路由的匿名层与用户层都取分片上传档（`ip_upload:` 与 `user_upload:` 桶，配额均为上传档数值）；单文件上传、批量与归档路由取标准档（请求体上限层级不变）；②限流拒绝 → `GatewayRateLimitedError`（`context` 含 `tier`、`limit`、`retry_after`、`reset_at`；`tier` 取 `ip` / `ip_upload` / `auth` / `user` / `user_upload` 之一）；③`GatewayDecision.rate` 已认证取用户层（按路由取标准档或分片上传档）、未认证取匿名层、健康与指标豁免为 None；④同一用户自两个来源地址请求 → 用户层桶键相同（按 `principal.user_id`，与客户端地址及请求头无关）；⑤限流器抛连接异常 → `ServiceUnavailableError`（`context.component="rate_limiter_store"`）；⑥指标端点来源网络拒绝 → `PermissionDeniedError`（`context.stage="metrics_source_network"`）——判定样本含 `198.18.0.0/15` 与三个文档保留段（它们在 `ipaddress` 里同样被判为 private，不得因此误放行）以及 `0.0.0.0`（非 IP 对端与整链不可信的回退地址，恒拒）；⑦文档开关关闭 → `NotFoundError`（仅 `docs` 规则的三条路径） |
+| 🔴 红 | 编写同文件：①五档逻辑桶键（`ip:<地址>`、`ip_upload:<地址>`、`auth:<地址>`、`user:<用户标识>`、`user_upload:<用户标识>`；IPv6 地址取 /64 前缀）——传给限流器之前经 `build_key("gateway_ratelimit", …)` 加命名空间，Redis 键形态见端口契约（`sisys:gateway_ratelimit:<层级>:<身份>`，与验收清理的精确键名一致；单测断言传给 `acquire` 的实参）；配额取自 `GatewayConfig`；登录与刷新只消耗认证端点层桶；分片上传路由的匿名层与用户层都取分片上传档（`ip_upload:` 与 `user_upload:` 桶，配额均为上传档数值）；单文件上传、批量与归档路由取标准档（请求体上限层级不变）；②限流拒绝 → `GatewayRateLimitedError`（`context` 含 `tier`、`limit`、`retry_after`、`reset_at`；`tier` 取 `ip` / `ip_upload` / `auth` / `user` / `user_upload` 之一）；③`GatewayDecision.rate` 已认证取用户层（按路由取标准档或分片上传档）、未认证取匿名层、健康与指标豁免为 None；④同一用户自两个来源地址请求 → 用户层桶键相同（按 `principal.user_id`，与客户端地址及请求头无关）；⑤限流器抛连接异常 → `ServiceUnavailableError`（`context.component="rate_limiter_store"`）；⑥指标端点来源网络拒绝 → `PermissionDeniedError`（`context.stage="metrics_source_network"`）——判定样本含 `198.18.0.0/15` 与三个文档保留段（它们在 `ipaddress` 里同样被判为 private，不得因此误放行）以及 `0.0.0.0`（非 IP 对端与整链不可信的回退地址，恒拒）；⑦文档开关关闭 → `NotFoundError`（仅 `docs` 规则的三条路径） |
 | 🟢 绿 | 实现分层限流、故障转换、来源网络与文档开关判定 |
 | 🟡 变异 | 吞掉限流器的存储异常并放行 → fail-closed 用例必红；把用户层键改为取自客户端地址 → 「同一用户跨来源共享桶」用例必红；让登录请求同时消耗 IP 层桶 → 「只消耗认证端点层桶」用例必红；让分片上传路由的匿名层取 IP 层标准桶 → 「分片上传走 `ip_upload:` 桶」用例必红；让单文件上传路由取分片上传档 → 「单文件上传取标准档」用例必红 → 还原 |
 | 🔄 重构 | 组合根 `api_security_service` 注册改为 lambda 工厂（注入两个基础端口与 `GatewayConfig`——版本已在 Task 2 递增）；端口契约测试中该端口的实现维度转绿 |
@@ -1011,9 +1011,9 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/interfaces/api/middleware/test_api_gateway_middleware.py`。中间件构造签名钉死为 `ApiGatewayMiddleware(app, *, get_service, authenticate, config, render_error, get_metrics=None)`：`get_service: Callable[[], APISecurityServicePort]`（零参 getter，请求到来才解析）、`authenticate: TokenAuthenticator`（异步函数，函数体内惰性解析 `auth_service`）、`config: Any`（`GatewayConfig` 实例，构造期即得——中间件只以属性访问 `trusted_proxies` 与 `hsts_enabled`）、`render_error: Callable[[DomainError, str], JSONResponse]`（共享构造函数，第二参是 `request_id`）、`get_metrics: Callable[[], ExceptionMetricsPort] \| None`。单测以替身直接构造（`get_service=lambda: AsyncMock(spec=APISecurityServicePort)` 等）；载体为 `httpx.AsyncClient(transport=ASGITransport(app, client=(<对端 IP>, <端口>)))` 加探测路由，不用 `TestClient`（它没有 `client` 参数、对端恒为非 IP 的 `"testclient"`、`raw_path` 含查询串、应用运行在 portal 线程）。断言：<br>• **Bearer 提取复用路由级的同一实现**——`request.headers.get("Authorization")` 加 `fastapi.security.utils.get_authorization_scheme_param`（按首个空格切分、scheme 大小写不敏感、其余原样——不 strip、不截断、不做字符集过滤；规范编码校验由 `JWTService._decode` 承担），不自写解析：`Bearer  x` 这类输入下网关与路由级看到同一个令牌串；无参 `Bearer` → 空令牌 → 401；`BEARER<TAB>abc` 的 scheme 含制表符、不算 Bearer；重复的 `Authorization` 头取第一个（与 Starlette `Headers.get` 同语义；重复头可经头值列表发出）<br>• **体量上限**：请求行 > 8 KiB、请求头 > 100 个或合计 > 16 KiB → `GatewayMalformedRequestError`（`stage="request_size"`）；在调用网关服务之前判定，对健康检查与指标端点同样生效；合计含 `Authorization` 与 `Cookie`；「100 个」按 `scope["headers"]` 的项数计（httpx 自带 5 个头——自定义头加到 95 个恰为边界）<br>• **可信代理解析**：不可信对端忽略转发头；可信对端多级链自右向左取第一个非可信地址——头值经 `Headers.getlist("X-Forwarded-For")` 全部取出、逗号拼接后切分，每项剥离首尾空白再解析（样本：`198.51.100.7, 203.0.113.9, 10.0.0.1`，以及把它拆成两个头行发送——两者结果一致）；链上全部可信 → `0.0.0.0` 并告警（`caplog` 可断言）；含不可解析项 → 整链不可信 → `0.0.0.0`；头缺失或为空 → 静默取对端、不告警；非 IP 对端（含 `scope["client"]` 为 None）→ `0.0.0.0` 且不信任转发头；`::ffff:127.0.0.1` 归一后落在回环网段；回退告警按对端限频<br>• **检视目标**：含原始与解码形态（查询串按表单规则解码、至多两层；同名重复的头逐个取值）且不含 `Authorization` 与 `Cookie`（原始路径取 `scope["raw_path"]` 并按首个 `?` 截断，缺失时回退 `scope["path"]`）<br>• **请求体形态**：`Content-Length` 缺省为 None；带 `Transfer-Encoding` 时 `chunked=True`（同时带 `Content-Length` 亦然）；`Content-Length` 存在但 `int(值.strip())` 解析失败 → 同样置 `chunked=True`（该判定在适配器——值对象只有 `chunked` 一个布尔位）<br>• 中间件不调用 `request.body()`/`request.stream()`；认证结果在 `call_next` 之前发布（探测路由内取得到） |
+| 🔴 红 | 编写 `tests/unit/interfaces/api/middleware/test_api_gateway_middleware.py`。中间件构造签名钉死为 `ApiGatewayMiddleware(app, *, get_service, authenticate, config, render_error, get_metrics=None)`：`get_service: Callable[[], APISecurityServicePort]`（零参 getter，请求到来才解析）、`authenticate: TokenAuthenticator`（异步函数，函数体内惰性解析 `auth_service`）、`config: Any`（`GatewayConfig` 实例，构造期即得——中间件只以属性访问 `trusted_proxies` 与 `hsts_enabled`）、`render_error: Callable[..., JSONResponse]`（共享构造函数 `build_domain_error_response` 本身——中间件对十类拒绝出口以 `render_error(exc, request_id, metrics=m)` 调用，第二参是 `request_id`，`metrics` 是关键字实参；500 兜底形态自构响应、直接经 `get_metrics()` 计数）、`get_metrics: Callable[[], ExceptionMetricsPort] \| None`（零参 getter，请求到来才解析，每请求至多调用一次；为 None 时向 `render_error` 传 `metrics=None`——不计数、不报错）。单测以替身直接构造（`get_service=lambda: AsyncMock(spec=APISecurityServicePort)` 等）；载体为 `httpx.AsyncClient(transport=ASGITransport(app, client=(<对端 IP>, <端口>)))` 加探测路由，不用 `TestClient`（它没有 `client` 参数、对端恒为非 IP 的 `"testclient"`、`raw_path` 含查询串、应用运行在 portal 线程）。断言：<br>• **Bearer 提取复用路由级的同一实现**——`request.headers.get("Authorization")` 加 `fastapi.security.utils.get_authorization_scheme_param`（按首个空格切分、scheme 大小写不敏感、其余原样——不 strip、不截断、不做字符集过滤；规范编码校验由 `JWTService._decode` 承担），不自写解析：`Bearer  x` 这类输入下网关与路由级看到同一个令牌串；无参 `Bearer` → 空令牌 → 401；`BEARER<TAB>abc` 的 scheme 含制表符、不算 Bearer；重复的 `Authorization` 头取第一个（与 Starlette `Headers.get` 同语义；重复头可经头值列表发出）<br>• **体量上限**：请求行 > 8 KiB、请求头 > 100 个或合计 > 16 KiB → `GatewayMalformedRequestError`（`stage="request_size"`）；在调用网关服务之前判定，对健康检查与指标端点同样生效；合计含 `Authorization` 与 `Cookie`；「100 个」按 `scope["headers"]` 的项数计（httpx 自带 5 个头——自定义头加到 95 个恰为边界）<br>• **可信代理解析**：不可信对端忽略转发头；可信对端多级链自右向左取第一个非可信地址——头值经 `Headers.getlist("X-Forwarded-For")` 全部取出、逗号拼接后切分，每项剥离首尾空白再解析（样本：可信表含 `10.0.0.0/8` 时 `198.51.100.7, 203.0.113.9, 10.0.0.1` → 取 `203.0.113.9`——写明可信表与期望值，「取最右一项」的朴素实现才会被判红；以及把它拆成两个头行发送——两者结果一致；坏项样本写明位置：`unknown, 198.51.100.7` 与 `198.51.100.7, unknown` 同为整链不可信——先对全部项解析，再自右向左选取）；链上全部可信 → `0.0.0.0` 并告警（`caplog` 可断言）；含不可解析项 → 整链不可信 → `0.0.0.0`；头缺失，或全部头值剥离首尾空白后为空串 → 静默取对端、不告警（仅含空白的头值视同缺失；值形如 ` , ` 的按不可解析项处理）；非 IP 对端（含 `scope["client"]` 为 None）→ `0.0.0.0` 且不信任转发头；`::ffff:127.0.0.1` 归一后落在回环网段；回退告警按对端限频<br>• **检视目标**：含原始与解码形态（查询串按表单规则解码、至多两层；同名重复的头逐个取值）且不含 `Authorization` 与 `Cookie`（原始路径取 `scope["raw_path"]` 并按首个 `?` 截断，缺失时回退 `scope["path"]`）<br>• **请求体形态**：`Content-Length` 缺省为 None；带 `Transfer-Encoding` 时 `chunked=True`（同时带 `Content-Length` 亦然）；`Content-Length` 存在但 `int(值.strip())` 解析失败或结果为负（`int('-1')` 解析成功，负值不触发超限判定——须显式置位）→ 同样置 `chunked=True`（该判定在适配器——值对象只有 `chunked` 一个布尔位；样本以构造的 `scope["headers"]` 给出，不依赖真实解析器把这类请求放行到应用）<br>• 中间件不调用 `request.body()`/`request.stream()`；认证结果在 `call_next` 之前发布（探测路由内取得到） |
 | 🟢 绿 | 实现 `ApiGatewayMiddleware` 的请求适配段（体量判定、Bearer 提取、可信代理解析、检视目标构造、`GatewayRequest` 构造） |
-| 🟡 变异 | 可信代理解析改为无条件采信转发头 → 「不可信对端忽略」用例必红；切分后不剥离空白 → 「逗号 + 空格」样本必红；只取第一个头行 → 「拆成两个头行」用例必红；整链不可信时取直连对端 → 「取 `0.0.0.0`」用例必红；Bearer 提取改为 `strip()` 或自写切分 → 「`Bearer  x` 同一令牌串」用例必红；去掉体量上限 → 用例必红；把体量判定挪到网关服务之后 → 「对健康检查同样生效」用例必红；适配器忽略不可解析的声明长度 → 用例必红 → 还原 |
+| 🟡 变异 | 可信代理解析改为无条件采信转发头 → 「不可信对端忽略」用例必红；切分后不剥离空白 → 「逗号 + 空格」样本必红；只取第一个头行 → 「拆成两个头行」用例必红；整链不可信时取直连对端 → 「取 `0.0.0.0`」用例必红；Bearer 提取改为 `strip()` 或自写切分 → 「`Bearer  x` 同一令牌串」用例必红；去掉体量上限 → 用例必红；把体量判定挪到网关服务之后 → 「对健康检查同样生效」用例必红；适配器忽略不可解析或为负的声明长度 → 用例必红 → 还原 |
 | 🔄 重构 | 可信代理解析与检视目标构造收口为模块级纯函数（便于直测）；运行 `ruff` + `mypy` |
 
 - [ ] Subtask 7.5: 🔴 红 — 编写 HTTP 适配失败测试
@@ -1025,8 +1025,8 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写同文件：①放行响应带 `X-RateLimit-Limit`/`-Remaining`/`-Reset` 与安全头（`rate` 为 None 时不带 `X-RateLimit-*`）；②11 类出口逐类断言状态码、统一错误体（`request_id` 取自 `request.state`，缺失时为 `"unknown"`——与 `_handle_exception:402` 同口径）与 `X-Error-Code`；十类拒绝出口下探测路由的调用计数为 0；③429 带 `Retry-After` 与完整的 `X-RateLimit-*`（`-Reset` 由 `context.reset_at` 换算为桶回满时刻的 UTC 纪元秒，`-Remaining` 为 0；`Retry-After` 取 `context.retry_after`，≥ 1 且不超过桶回满所需秒数），其余出口不带 `Retry-After`；非 429 的拒绝出口不带 `X-RateLimit-*`；④CSP 对 `/docs`、`/redoc` 豁免；⑤HSTS 仅在开关开启时下发；`/api/v1/**` 响应未自带 `Cache-Control` 时补 `no-store`；⑥网关服务抛非领域异常 → 500 + `EXCEPTION_999`（体 `{"error": {"code": "EXCEPTION_999", "message": "Internal server error"}, "request_id": …}`、头 `X-Error-Code`——与路由级未预期异常的形态一致）、`logger.exception` 记 ERROR、经 `get_metrics()` 返回的指标端口计数（以 `Mock(spec=ExceptionMetricsPort)` 断言——`record_exception` 是同步方法）；⑦拒绝时记一条 WARNING 日志，字段不含令牌；错误响应体与响应头不含令牌与 Cookie 值；⑧还原义务：以透传真实实现的 call-through 间谍包住 `auth_context` 的还原函数，断言每请求恰调用一次且发生在下游处理之后——直接从测试线程读 ContextVar 是恒真断言（应用跑在另一线程，且下游子任务的上下文快照不回流）；⑨两条路径等值：同一个 `AuthenticationError` 经路由级处理器与经网关渲染的响应体逐字节相等、基础错误头（`X-Error-Code`、`WWW-Authenticate`、`Content-Type`）相等；网关路径多出的恰为 AC-6 的安全响应头（裸路由级处理器不加安全头——不要断言两头集逐字节相等）；⑩异常边界：`call_next()` 抛出的下游异常不被网关捕获、原样上抛（由 `ServerErrorMiddleware` 渲染），认证上下文仍被还原 |
-| 🟢 绿 | 实现拒绝渲染（经注入的 `render_error`）、500 形态自构（`_handle_unexpected_error` 是绑定方法且运行在 `ServerErrorMiddleware`，没有可复用的模块级构造）、响应头与日志（路径截断至 512 字符并转义控制字符）；`try/except` 只包裹请求适配与 `evaluate()`，`call_next()` 独立置于外侧的 `try/finally`（只负责还原认证上下文，不吞下游异常——`CancelledError` 属 `BaseException`，不入 `except Exception`，`finally` 的还原照常执行） |
+| 🔴 红 | 编写同文件：①放行响应带 `X-RateLimit-Limit`/`-Remaining`/`-Reset` 与安全头（`rate` 为 None 时不带 `X-RateLimit-*`）；②11 类出口逐类断言状态码、统一错误体（`request_id` 取自 `request.state`，缺失时为 `"unknown"`——与 `_handle_exception:402` 同口径）与 `X-Error-Code`；十类拒绝出口下探测路由的调用计数为 0，且每类出口各断言 `record_exception` 对该次拒绝的异常恰调用一次、实参为该异常的类名与码（`get_metrics` 返回 `Mock(spec=ExceptionMetricsPort)`）；`get_metrics` 为 None 时十类拒绝照常渲染且不抛错；③429 带 `Retry-After` 与完整的 `X-RateLimit-*`（`-Reset` 由 `context.reset_at` 换算为桶回满时刻的 UTC 纪元秒，`-Remaining` 为 0；`Retry-After` 取 `context.retry_after`，≥ 1 且不超过桶回满所需秒数），其余出口不带 `Retry-After`；非 429 的拒绝出口不带 `X-RateLimit-*`；④CSP 对 `/docs`、`/redoc` 豁免；⑤HSTS 仅在开关开启时下发；`/api/v1/**` 响应未自带 `Cache-Control` 时补 `no-store`；⑥网关服务抛非领域异常 → 500 + `EXCEPTION_999`（体 `{"error": {"code": "EXCEPTION_999", "message": "Internal server error"}, "request_id": …}`、头 `X-Error-Code`——与路由级未预期异常的形态一致）、`logger.exception` 记 ERROR、经 `get_metrics()` 返回的指标端口计数（以 `Mock(spec=ExceptionMetricsPort)` 断言——`record_exception` 是同步方法）；⑦拒绝时记一条 WARNING 日志，含 `request_id`、异常码、方法、路径、客户端地址与阶段六个字段，不含令牌；未认证请求一条长 600 字符的路径（低于路径长度上限）→ 401，拒绝日志中的路径恰为前 512 字符；含控制字符的路径与地址在日志字段中已转义（以 `caplog` 断言）；错误响应体与响应头不含令牌与 Cookie 值；⑧还原义务：以透传真实实现的 call-through 间谍包住 `auth_context` 的还原函数，断言每请求恰调用一次且发生在下游处理之后——直接从测试线程读 ContextVar 是恒真断言（应用跑在另一线程，且下游子任务的上下文快照不回流）；⑨两条路径等值：同一个 `AuthenticationError` 经路由级处理器与经网关渲染的响应体逐字节相等、基础错误头（`X-Error-Code`、`WWW-Authenticate`、`Content-Type`）相等；网关路径多出的恰为 AC-6 的安全响应头（裸路由级处理器不加安全头——不要断言两头集逐字节相等）；⑩异常边界：`call_next()` 抛出的下游异常不被网关捕获、原样上抛（由 `ServerErrorMiddleware` 渲染），认证上下文仍被还原 |
+| 🟢 绿 | 实现拒绝渲染（经注入的 `render_error`，以关键字实参传入 `metrics`——取自 `get_metrics()`，未提供时为 None；拒绝路径的计数只在共享构造函数内发生一次）、500 形态自构（`_handle_unexpected_error` 是绑定方法且运行在 `ServerErrorMiddleware`，没有可复用的模块级构造）、响应头与日志（路径截断至 512 字符并转义控制字符）；`try/except` 只包裹请求适配与 `evaluate()`，`call_next()` 独立置于外侧的 `try/finally`（只负责还原认证上下文，不吞下游异常——`CancelledError` 属 `BaseException`，不入 `except Exception`，`finally` 的还原照常执行） |
 | 🟡 变异 | 去掉 429 的 `Retry-After` → 必红；把 CSP 加到文档端点 → 豁免用例必红；去掉还原调用 → 间谍断言必红；把 `call_next()` 纳入网关的 `except Exception` → 「下游异常原样上抛」用例必红 → 还原 |
 | 🔄 重构 | 响应头常量收口；运行 `ruff` + `mypy` |
 
@@ -1039,8 +1039,8 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写/调整 `tests/integration/test_session_middleware_wiring.py`（层序断言扩展为 ExceptionContext → ApiGateway → Session；两处探测路径由 `/openapi.json` 改为 `/api/v1/system/health`，保持该用例不依赖 Redis）；`tests/contracts/test_api_contract_api_gateway.py` 的运行时形态部分（以 `build_domain_error_response` 对六类网关异常与 `AuthenticationError`、`PermissionDeniedError`、`ServiceUnavailableError` 渲染的响应体对照 `DomainErrorResponse` schema——零服务依赖；样本含无 `context` 的 `AuthenticationError` 与带 `cause` 的异常）；`tests/integration/test_integration_api_gateway.py` 的真实链部分（文件级 `xdist_group("blm-planning-perf")` 与 `redis` marker；setup/teardown 双清 `clear_singleton()` 与 `clear_scoped()`——照 `test_integration_rest_api.py:66-75` 的 `_clear_resolver_caches`，全局复位 `reset_test_environment` 只清 SCOPED 桶，紧配额与断链用例重建过的 SINGLETON 不清会污染同 worker 的后续用例；双清前在共享事件循环上对 `redis_connection_manager` 单例 `await close()`——它的连接池不随单例驱逐而关闭；`create_app()` 全量装配下 400/401/403/411/413/429/503 的错误体与响应头；**每请求认证恰一次**——以实例级 `wraps` 包住已解析的 `auth_service.verify_token`，一次 `GET /api/v1/auth/me` 后计数恰为 1 且处理器拿到的 `TokenPayload` 与认证服务返回值为同一对象；网关拒绝时会话工厂的调用计数为 0；`create_app()` 在 bootstrap 之前可调用；存储恢复后自动放行——Redis 指向本机未监听端口得到 503 后，在该端口起一个转发到真实 Redis 的 TCP 转发器（`asyncio.start_server`），不重建应用，再次请求得到 200；文档开关——以 `monkeypatch.setenv("GATEWAY_DOCS_ENABLED", "false")` 重建应用后四条文档路由不在 `create_app().routes` 中，三条文档路径未认证即 404，`/docs/oauth2-redirect` 未认证 401 而已认证 404） |
-| 🟢 绿 | 组合根新增 `api_gateway_wiring()`（返回循环 B 钉死的五个键，照 `session_middleware_wiring` 的形态，`composition_root.py:3968-3987`：`get_service` 与 `get_metrics` 返回时只构造 getter、不解析，首次请求才 `resolve`；`authenticate` 以 `get_current_user_dependency(auth_service)` 的返回值显式传参构造，函数体内惰性解析；`config` 在接线函数被调用时即由 `GatewayConfig.from_env()` 构造——不走 resolver，`create_app()` 每次调用都重新读取环境变量，测试以 `monkeypatch.setenv` 设配额后重建应用即生效；`render_error` 即共享构造函数。`GatewayConfig` 属 infrastructure，接线函数在组合根内构造它、中间件以不透明对象承接）。`api_app.py` 的装配顺序：在 `FastAPI(...)` 构造点（`:60`）之前先 `wiring = api_gateway_wiring()`——文档开关必须在构造应用时决定：`FastAPI(lifespan=_lifespan, openapi_url=None if not wiring["config"].docs_enabled else "/openapi.json")`（四条文档路由的注册都以 `openapi_url` 为条件，置 None 即一并消失）；再在 `:66` 与 `:67` 之间 `add_middleware(ApiGatewayMiddleware, **wiring)` |
+| 🔴 红 | 编写/调整 `tests/integration/test_session_middleware_wiring.py`（层序断言扩展为 ExceptionContext → ApiGateway → Session；两处探测路径由 `/openapi.json` 改为 `/api/v1/system/health`，保持该用例不依赖 Redis）；`tests/contracts/test_api_contract_api_gateway.py` 的运行时形态部分（以 `build_domain_error_response` 对六类网关异常与 `AuthenticationError`、`PermissionDeniedError`、`ServiceUnavailableError` 渲染的响应体对照 `DomainErrorResponse` schema——零服务依赖；样本含无 `context` 的 `AuthenticationError` 与带 `cause` 的异常）；`tests/integration/test_integration_api_gateway.py` 的真实链部分（文件级 `xdist_group("blm-planning-perf")` 与 `redis` marker；setup/teardown 双清 `clear_singleton()` 与 `clear_scoped()`——照 `test_integration_rest_api.py:66-75` 的 `_clear_resolver_caches`，全局复位 `reset_test_environment` 只清 SCOPED 桶，紧配额与断链用例重建过的 SINGLETON 不清会污染同 worker 的后续用例；双清前在共享事件循环上对 `redis_connection_manager` 单例 `await close()`——它的连接池不随单例驱逐而关闭；`create_app()` 全量装配下 400/401/403/411/413/429/503 的错误体与响应头；**每请求认证恰一次**——以实例级 `wraps` 包住已解析的 `auth_service.verify_token`，一次 `GET /api/v1/auth/me` 后计数恰为 1 且处理器拿到的 `TokenPayload` 与认证服务返回值为同一对象；网关拒绝时会话工厂的调用计数为 0；未携带令牌的 401 下 `auth_service.verify_token` 的调用计数为 0（同一个 `wraps` 间谍——认证依赖在提取不到令牌时不触达认证服务）；`create_app()` 在 bootstrap 之前可调用；**分片上传档的全量装配对账**（上传档在真实链上的唯一证据——2B/6B 只有纯单测）：以 `monkeypatch.setenv` 把上传档钉为突发 2、每分钟 1 个令牌并重建应用后，①同一新地址未认证连发 3 次 `PUT /api/v1/documents/chunked/{upload_id}/parts/{part_number}`（路径参数取任意值即可——限流判定先于路由处理）——前两次 401、第三次 429 且 `error.context.tier == "ip_upload"`；②同一用户自三个新地址各发一次同一路径的已认证请求——前两次经网关放行后由应用按参数校验回 4xx，第三次 429 且 `tier == "user_upload"`；③同一用户自第四个新地址连发 3 次 `GET /api/v1/auth/me`——全部 200（标准档不取上传档配额）；用例按精确键名清理 `ip_upload:` 与 `user_upload:` 桶；存储恢复后自动放行——Redis 指向本机未监听端口得到 503 后，在该端口起一个转发到真实 Redis 的 TCP 转发器（`asyncio.start_server`），不重建应用，再次请求得到 200；文档开关——以 `monkeypatch.setenv("GATEWAY_DOCS_ENABLED", "false")` 重建应用后四条文档路由不在 `create_app().routes` 中，三条文档路径未认证即 404，`/docs/oauth2-redirect` 未认证 401 而已认证 404） |
+| 🟢 绿 | 组合根新增 `api_gateway_wiring()`（返回循环 B 钉死的五个键，照 `session_middleware_wiring` 的形态，`composition_root.py:3968-3987`：`get_service` 与 `get_metrics` 返回时只构造 getter、不解析，首次请求才 `resolve`；`authenticate` 以 `get_current_user_dependency(auth_service)` 的返回值显式传参构造，函数体内惰性解析；`config` 在接线函数被调用时即由 `GatewayConfig.from_env()` 构造——不走 resolver，`create_app()` 每次调用都重新读取环境变量，测试以 `monkeypatch.setenv` 设配额后重建应用即生效；`render_error` 即共享构造函数本身，中间件以关键字实参传 `metrics`（拒绝路径的计数只在共享函数内发生一次；500 兜底自构响应并直接计数）。`GatewayConfig` 属 infrastructure，接线函数在组合根内构造它、中间件以不透明对象承接）。`api_app.py` 的装配顺序：在 `FastAPI(...)` 构造点（`:60`）之前先 `wiring = api_gateway_wiring()`——文档开关必须在构造应用时决定：`FastAPI(lifespan=_lifespan, openapi_url=None if not wiring["config"].docs_enabled else "/openapi.json")`（四条文档路由的注册都以 `openapi_url` 为条件，置 None 即一并消失）；再在 `:66` 与 `:67` 之间 `add_middleware(ApiGatewayMiddleware, **wiring)` |
 | 🟡 变异 | 把网关挂到 Session 内层（或 ExceptionContext 外层）→ 层序断言必红；让接线函数在返回时触发 resolve → `test_app_lifespan.py:163-174` 与 `test_app.py` 的装配用例必红；把 `authenticate` 换成另一套校验 → 「恰一次」全链断言必红；文档关闭时仍注册文档路由 → 「四条路由不在 `routes` 中」断言必红；让 `/docs/oauth2-redirect` 在文档关闭时未认证得 404 → 「未认证 401」断言必红 → 还原 |
 | 🔄 重构 | 运行 `ruff` + `mypy` + `lint-imports` |
 
@@ -1084,7 +1084,7 @@
 | 🔴 红 | 编写 `tests/unit/infrastructure/config/test_auth_config.py`（`jwt_issuer`、`jwt_audience` 的缺省值 `sisys`、`sisys-api`；逐键覆盖；空串 → `validate()` 报错）；`.env.example` 认证段补 `JWT_ISSUER`、`JWT_AUDIENCE` |
 | 🟢 绿 | `AuthConfig` 增两个字段；`from_env`、`validate`、`__repr__` 同步 |
 | 🟡 变异 | `validate` 去掉「非空」校验 → 空串用例必红 → 还原 |
-| 🔄 重构 | 同步更新缺省值断言用例（`:17-31`、`:60-100`） |
+| 🔄 重构 | 既有缺省值断言用例（`:17-31`、`:60-100`）逐属性书写、不因新增字段变红——保持零改动；两个新键的缺省值断言留在本循环的新增用例里（不与 Story 91-3 对同一用例的并行修改重叠） |
 
 - [ ] Subtask 8.1: 🔴 红 — 编写两个新配置键失败测试
 - [ ] Subtask 8.2: 🟢 绿 — 实现配置字段
@@ -1195,7 +1195,7 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/infrastructure/config/test_delivery_linux_installer.py`（以 `yaml.safe_load` 解析 `delivery/sisys-linux-installer/linux/docker-compose.yml`；断言口径：读出的字面值与 Dev Notes「设计要点」映射表「compose 内取值」列逐字相等，含 `${VAR:-default}` 形态）：应用服务环境变量键集合 == 映射表（含容器时区 `TZ` 一行——它是非应用配置键，保留现状），旧键名零残留，取值指向 compose 内的服务主机名；`rabbitmq` 服务存在，镜像名与标签、健康检查参数、容器内挂载点与 `deploy/app/docker-compose.yml:192-212` 一致（仓库前缀与数据卷形态随安装包既有取法，不要求相同），不映射宿主端口；应用服务 `depends_on` 其健康；`JWT_SECRET_KEY` 经 compose 变量注入 |
+| 🔴 红 | 编写 `tests/unit/infrastructure/config/test_delivery_linux_installer.py`（以 `yaml.safe_load` 解析 `delivery/sisys-linux-installer/linux/docker-compose.yml`；断言口径：读出的字面值与 Dev Notes「Linux 安装包运行契约」映射表「compose 内取值」列逐字相等，含 `${VAR:-default}` 形态）：应用服务环境变量键集合 == 映射表（含容器时区 `TZ` 一行——它是非应用配置键，保留现状），旧键名零残留，取值指向 compose 内的服务主机名；`rabbitmq` 服务存在，镜像名与标签、健康检查参数、容器内挂载点与 `deploy/app/docker-compose.yml:192-212` 一致（仓库前缀与数据卷形态随安装包既有取法，不要求相同），不映射宿主端口；应用服务 `depends_on` 其健康；`JWT_SECRET_KEY` 经 compose 变量注入 |
 | 🟢 绿 | 改写 compose 应用环境变量块（`:211-228`）；新增 `rabbitmq` 服务与 `rabbitmq-data` 卷（沿用现有 bind 卷形态）；更新应用服务的 `depends_on`；`install.sh:528` 的数据目录创建清单补 `rabbitmq` |
 | 🟡 变异 | 任一环境变量改回旧键名 → 断言必红；删除对 RabbitMQ 的 `depends_on` → 必红 → 还原 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
@@ -1209,9 +1209,9 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写同文件（应用服务无宿主端口映射；Redis、PostgreSQL、Qdrant、MinIO、Neo4j 的端口映射以 `127.0.0.1:` 开头；Traefik 对外端口以 `0.0.0.0:` 开头——安装包只提供 IPv4 入口：双栈宿主上，IPv6 入站经 Docker 用户态代理转入 IPv4-only 的 `sisys-network` 时，来源会被改写成网桥网关地址（全部 IPv6 客户端坍缩进同一个限流桶，且该地址落在指标端点的内网白名单里）；除 Traefik 外没有绑定全部接口的端口映射；应用路由标签 `entrypoints=websecure` 与 `tls=true`，路由 Host 取自 `${SISYS_HOST}`；`traefik.yml` 含 `ping`、`api.dashboard` 为 false、`web` → `websecure` 的重定向保留；Traefik 容器健康检查命令为 `traefik healthcheck --ping`；`sisys-network` 声明了 `ipam` 子网 `${SISYS_NETWORK_SUBNET:-172.31.250.0/24}`、`enable_ipv6: false` 与 `name`，Traefik 服务取静态 `ipv4_address` `${SISYS_TRAEFIK_IP:-172.31.250.2}`；应用环境变量 `GATEWAY_TRUSTED_PROXIES` 的字面值为 `${SISYS_TRAEFIK_IP:-172.31.250.2}/32`；`GATEWAY_DOCS_ENABLED` 为 `${GATEWAY_DOCS_ENABLED:-false}`） |
-| 🟢 绿 | 修改 compose 的 `networks` 顶层定义（`:6-9`）、Traefik 与应用服务段（`:177-202`、`:205-259`；Traefik 的 `ports` 改 `0.0.0.0:` 前缀）、基础设施服务的 `ports`（`:49-50`、`:71-72`、`:98-99`、`:120-122`、`:150-151`）与 `delivery/sisys-linux-installer/linux/configs/traefik/traefik.yml` |
-| 🟡 变异 | 恢复 8080 宿主端口映射 → 断言必红；路由改回 `web` → 必红；把 Redis 端口映射改回全网卡 → 断言必红；把 `GATEWAY_TRUSTED_PROXIES` 改回内网网段 → 断言必红；Traefik 端口去掉 `0.0.0.0:` 前缀 → 断言必红 → 还原 |
+| 🔴 红 | 编写同文件（应用服务无宿主端口映射；Redis、PostgreSQL、Qdrant、MinIO、Neo4j 的端口映射以 `127.0.0.1:` 开头；Traefik 对外端口以 `0.0.0.0:` 开头——安装包只提供 IPv4 入口：双栈宿主上，IPv6 入站经 Docker 用户态代理转入 IPv4-only 的 `sisys-network` 时，来源会被改写成网桥网关地址（全部 IPv6 客户端坍缩进同一个限流桶，且该地址落在指标端点的内网白名单里）；除 Traefik 外没有绑定全部接口的端口映射；应用路由标签 `entrypoints=websecure` 与 `tls=true`，路由 Host 取自 `${SISYS_HOST}`；`traefik.yml` 含 `ping`、`api.dashboard` 为 false、`web` → `websecure` 的重定向保留；Traefik 容器健康检查命令为 `traefik healthcheck --ping`；应用容器 `healthcheck` 探 `http://localhost:8080/api/v1/system/health`（网关豁免面、免认证——现探应用不存在的 `/health`，`docker-compose.yml:245`：经网关落缺省规则得 401，`curl -f` 使容器恒 unhealthy），并与运行时路由表对账；`sisys-network` 声明了 `ipam` 子网 `${SISYS_NETWORK_SUBNET:-172.31.250.0/24}`、`enable_ipv6: false` 与 `name`，Traefik 服务取静态 `ipv4_address` `${SISYS_TRAEFIK_IP:-172.31.250.2}`；应用环境变量 `GATEWAY_TRUSTED_PROXIES` 的字面值为 `${SISYS_TRAEFIK_IP:-172.31.250.2}/32`；`GATEWAY_DOCS_ENABLED` 为 `${GATEWAY_DOCS_ENABLED:-false}`） |
+| 🟢 绿 | 修改 compose 的 `networks` 顶层定义（`:6-9`）、Traefik 与应用服务段（`:177-202`、`:205-259`；Traefik 的 `ports` 改 `0.0.0.0:` 前缀；应用服务 `healthcheck.test`（`:245`）改探 `/api/v1/system/health`）、基础设施服务的 `ports`（`:49-50`、`:71-72`、`:98-99`、`:120-122`、`:150-151`）与 `delivery/sisys-linux-installer/linux/configs/traefik/traefik.yml` |
+| 🟡 变异 | 恢复 8080 宿主端口映射 → 断言必红；路由改回 `web` → 必红；把 Redis 端口映射改回全网卡 → 断言必红；把 `GATEWAY_TRUSTED_PROXIES` 改回内网网段 → 断言必红；Traefik 端口去掉 `0.0.0.0:` 前缀 → 断言必红；应用健康检查改回 `/health` → 断言必红 → 还原 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
 - [ ] Subtask 10.5: 🔴 红 — 编写 Traefik、客户端地址与端口暴露失败测试
@@ -1223,9 +1223,9 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写同文件，逐项断言 `install.sh` 的文本与行为：<br>• **`.env` 的补缺语义**：`setup_env_file()` 在 `.env` 已存在时逐键回读既有值——键存在且取值非空才算有值（安装包 `.env.example:21-22` 自带空值键，手工加的空 `JWT_SECRET_KEY=` 同样视为缺失；键的存在性以 `^[[:space:]]*(export[[:space:]]+)?KEY=` 判定）；只为缺失键生成或取缺省，不覆盖既有值——重装或失败重跑时不得重新生成密码，否则与已初始化的数据目录永久失配（被手工改过的端口、密码、镜像三元组原样保留）；补写后再次 `chmod 600`（`cp .env.example .env` 得到的副本是 644）；补缺完成后 `source .env` 重新取值，导出、打印与探测一律用 `.env` 里的值，不使用 `detect_and_resolve_ports` 的局部计算值——否则完成信息打印的地址与 compose、`verify_install.sh` 实际使用的互相矛盾，且重跑路径上未赋值的变量会让 `set -u` 直接中止（存量缺陷：`:468-470` 的导出用的是本函数内刚生成的值）<br>• 镜像三元组 `SISYS_REGISTRY`/`SISYS_IMAGE_PREFIX`/`SISYS_IMAGE_TAG` 取自既有 `.env` 或同名环境变量，都没有才用缺省值；`pull_images()` 的应用镜像名由其组装，清单含 `rabbitmq:3.13-management`，应用镜像拉取失败仍硬退出<br>• `.env` 不存在时生成不少于 32 字符的 `JWT_SECRET_KEY`、数据库密码与 RabbitMQ 凭据并写入 `.env`、经 `export` 供 compose 使用；写入 `SISYS_HOST`、`SISYS_NETWORK_SUBNET`、`SISYS_TRAEFIK_IP`<br>• `SERVER_IP` 取宿主首个 IPv4 地址（`hostname -I` 的输出可能以 IPv6 打头，而对外入口只提供 IPv4——取到 IPv6 会让 `curl --resolve` 必败）；没有 IPv4 则取 `127.0.0.1`<br>• 在 `.env` 的值解析之后、`up -d` 之前核对 `SISYS_TRAEFIK_IP` 落在 `SISYS_NETWORK_SUBNET` 内且不是网关地址（`.1`）或广播地址，并核对该网段与宿主现有路由不重叠（两个值到 `setup_env_file()` 才定——预检不能跑在更早的阶段里核对缺省值）<br>• `SISYS_APP_PORT` 的全部出现位删除（`:412`、`:422`、`:447`、`:470`、`:577`、`:605`；`:241` 预检端口数组里的 `8080` 一并去掉）——不再把应用端口当作访问端口去检测、导出与打印<br>• `:470` 的导出清单补 `TRAEFIK_HTTPS_PORT` 与 `MINIO_CONSOLE_PORT`——二者是 `setup_env_file` 的局部变量，未导出时 `set -u` 会让 `:581`、`:610` 的打印以 unbound variable 中止（存量缺陷）；导出 `SISYS_HOST`<br>• 打印的访问地址形如 `https://…`；不打印 Dashboard 地址；基础设施组件地址以回环地址打印并注明经 SSH 隧道访问<br>• 应用健康等待总时长不短于应用容器 `start_period` 加一个 `interval`；等待清单（`:536` 与 `:637`）含 `sisys-rabbitmq`<br>`verify_install.sh`：经 Traefik 以 `curl -k --resolve` 探测健康端点；宿主直连应用端口作为「应当不可达」断言；无 `.env` 时的缺省分支（`:23-30`）补 `TRAEFIK_HTTPS_PORT`、`SISYS_HOST`、`SERVER_IP`；容器清单（`:66-72`）补 `sisys-rabbitmq` 并核对 `sisys-migrate` 退出码为 0；`SISYS_APP_PORT` 的出现位删除（`:29`、`:131`）。安装包 `.env.example` 的键与 compose、安装脚本的引用一致；`bash -n` 覆盖 `install.sh`、`uninstall.sh`、`verify_install.sh` |
+| 🔴 红 | 编写同文件，逐项断言 `install.sh` 的文本与行为（行为断言的载体：脚本末尾是 `main "$@"`（`:696`），不能直接 `source`——测试以 `sed '$d' install.sh` 去掉末行后在子 shell 内加载函数定义、在临时目录调用；`docker`、`hostname` 等外部命令以 PATH 前置目录里的替身脚本顶替；仓内没有执行安装脚本的先例，这是本 Story 新增的载体）：<br>• **`.env` 的补缺语义**：`setup_env_file()` 在 `.env` 已存在时逐键回读既有值——键存在且取值非空才算有值（安装包 `.env.example:21-22` 自带空值键，手工加的空 `JWT_SECRET_KEY=` 同样视为缺失；键的存在性以 `^[[:space:]]*(export[[:space:]]+)?KEY=` 判定）；只为缺失键生成或取缺省，不覆盖既有值——重装或失败重跑时不得重新生成密码，否则与已初始化的数据目录永久失配（被手工改过的端口、密码、镜像三元组原样保留）；补写后再次 `chmod 600`（`cp .env.example .env` 得到的副本是 644）；补缺完成后逐键回读 `.env` 再导出、打印与探测，一律用 `.env` 里的值，不使用 `detect_and_resolve_ports` 的局部计算值——否则完成信息打印的地址与 compose、`verify_install.sh` 实际使用的互相矛盾，且重跑路径上未赋值的变量会让 `set -u` 直接中止（存量缺陷：`:468-470` 的导出用的是本函数内刚生成的值）；回读与存在性判定用同一行匹配（`sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?KEY=(.*)$/\2/p' .env \| tail -n 1`，剥离一层成对引号），不用 `source .env`——实测 `set -euo pipefail` 下 `source` 对含空格的值报 `command not found`（rc=127）、对 `${未定义变量}` 报 unbound variable（rc=1），对含 `$`、反引号、`;` 的值会展开或执行，而 compose 按字面取值：手改的密码或端口含这类字符时安装会中止，或脚本与 compose 的取值不一致<br>• 镜像三元组 `SISYS_REGISTRY`/`SISYS_IMAGE_PREFIX`/`SISYS_IMAGE_TAG` 取自既有 `.env` 或同名环境变量，都没有才用缺省值；`pull_images()` 的应用镜像名由其组装，清单含 `rabbitmq:3.13-management`，应用镜像拉取失败仍硬退出<br>• `.env` 不存在时生成不少于 32 字符的 `JWT_SECRET_KEY`、数据库密码与 RabbitMQ 凭据并写入 `.env`、经 `export` 供 compose 使用；写入 `SISYS_HOST`、`SISYS_NETWORK_SUBNET`、`SISYS_TRAEFIK_IP`<br>• `SERVER_IP` 取宿主首个 IPv4 地址（`hostname -I` 的输出可能以 IPv6 打头，而对外入口只提供 IPv4——取到 IPv6 会让 `curl --resolve` 必败）——它是宿主事实，每次运行都重新探测并覆写 `.env` 中的该键，不属于「保留既有值」的范围（否则地址变化后打印陈旧地址）；没有 IPv4 则取 `127.0.0.1`；过滤管道无匹配时返回非零，取值须以条件形式书写（`ip="$(… \|\| true)"`，空串再回退），否则 `set -e` 下直接中止<br>• 在 `.env` 的值解析之后、`up -d` 之前核对 `SISYS_TRAEFIK_IP` 落在 `SISYS_NETWORK_SUBNET` 内且不是网关地址（`.1`）或广播地址，并核对该网段与宿主现有路由不重叠（两个值到 `setup_env_file()` 才定——预检不能跑在更早的阶段里核对缺省值）<br>• `SISYS_APP_PORT` 的全部出现位删除（`:412`、`:422`、`:447`、`:470`、`:577`、`:605`；`:241` 预检端口数组里的 `8080` 一并去掉）——不再把应用端口当作访问端口去检测、导出与打印<br>• `:470` 的导出清单补 `TRAEFIK_HTTPS_PORT` 与 `MINIO_CONSOLE_PORT`——二者是 `setup_env_file` 的局部变量，未导出时 `set -u` 会让 `:581`、`:610` 的打印以 unbound variable 中止（存量缺陷）；导出 `SISYS_HOST`<br>• 打印的访问地址形如 `https://…`；不打印 Dashboard 地址；基础设施组件地址以回环地址打印并注明经 SSH 隧道访问<br>• 应用健康等待总时长不短于应用容器 `start_period` 加一个 `interval`；等待清单（`:536` 与 `:637`）含 `sisys-rabbitmq`<br>`verify_install.sh`：经 Traefik 以 `curl -k --resolve` 探测健康端点；宿主直连应用端口作为「应当不可达」断言；无 `.env` 时的缺省分支（`:23-30`）补 `TRAEFIK_HTTPS_PORT`、`SISYS_HOST`、`SERVER_IP`；读 `.env` 的方式与安装脚本同一（`:21` 的 `source` 一并换成逐键回读——`set -u` 下含 `${未定义变量}` 的手写值会让验证脚本直接退出）；容器清单（`:66-72`）补 `sisys-rabbitmq` 并核对 `sisys-migrate` 退出码为 0；`SISYS_APP_PORT` 的出现位删除（`:29`、`:131`）。安装包 `.env.example` 的键与 compose、安装脚本的引用一致；`bash -n` 覆盖 `install.sh`、`uninstall.sh`、`verify_install.sh` |
 | 🟢 绿 | 修改 `install.sh:387-471`、`:476-520`、`:525-562`、`:567-619`；`delivery/sisys-linux-installer/tests/verify_install.sh`；`delivery/sisys-linux-installer/linux/.env.example` |
-| 🟡 变异 | 脚本重新打印 `http://$SERVER_IP:$SISYS_APP_PORT` → 文本断言必红；`pull_images()` 改回硬编码 `sisys/app:latest` → 断言必红；让 `setup_env_file()` 对已存在的 `.env` 重新生成密码 → 「只补缺失键」断言必红；删去补缺后的 `source .env` → 「导出与打印用 `.env` 值」断言必红 → 还原 |
+| 🟡 变异 | 脚本重新打印 `http://$SERVER_IP:$SISYS_APP_PORT` → 文本断言必红；`pull_images()` 改回硬编码 `sisys/app:latest` → 断言必红；让 `setup_env_file()` 对已存在的 `.env` 重新生成密码 → 「只补缺失键」断言必红；把逐键回读换成 `source .env` → 「含空格与 `$` 的手写值原样导出、安装不中止」断言必红；删去补缺后的逐键回读 → 「导出与打印用 `.env` 值」断言必红；把「键存在但取值为空」当作已有值 → 空值键补缺断言必红；去掉逐键回读中的既有值（改用本函数生成的值）→ 「既有值原样保留」断言必红；`SERVER_IP` 不重新探测 → 「地址变化后打印新地址」断言必红；`SERVER_IP` 直接取 `hostname -I` 的首个字段 → IPv6 打头样本断言必红 → 还原 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
 - [ ] Subtask 10.9: 🔴 红 — 编写安装与验证脚本失败测试
@@ -1237,9 +1237,9 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写同文件（`sisys-migrate` 服务：与应用镜像相同；接入 `sisys-network`；`working_dir: /app`——`alembic.ini` 的 `script_location` 是相对当前工作目录的路径，命令能跑通全靠镜像的 `WORKDIR /app`（`deploy/docker/dockerfile.l1:199`），显式声明以免随 compose 的工作目录语义改变；`command` 为 `/app/.venv/bin/python -m alembic -c deploy/postgresql/alembic/alembic.ini upgrade head`——必须用 `python -m`：镜像依赖以 `--no-root` 安装（`deploy/docker/dockerfile.l2:37-39`）、`PYTHONPATH` 是 `/app/src` 而非 `/app`（`:91`），直接调 `alembic` 可执行文件时 `env.py` 的 `from src.…` 必报 `No module named 'src'`；`restart` 为 `no`；`depends_on` PostgreSQL 健康；环境变量含 PostgreSQL 五键且与应用服务取值一致；应用服务 `depends_on` 其 `service_completed_successfully`。`install.sh`：`docker compose … up -d`（`:531`）失败时不得被 `set -e` 静默中止——脚本开头的 `set -euo pipefail`（`:9`）会让迁移失败直接终止流程、后续的退出码核对成为死代码；须显式捕获失败，等 `sisys-migrate` 进入 `exited` 再取其退出码，为 0 才继续，非 0 则打印迁移容器日志并 `error_exit`；迁移容器不存在时（`up -d` 因端口冲突等失败，容器可能根本没建出来——`docker inspect` 对不存在的容器返回非零）直接打印 `up -d` 的错误并 `error_exit`，`inspect` 放在条件判断内，不得空等 300 秒或在 `set -e` 下无信息中止） |
-| 🟢 绿 | compose 新增 `sisys-migrate` 服务（含 `working_dir: /app`）；`install.sh` 的 `start_services()`（`:525-562`）以 `if ! sudo docker compose … up -d …` 捕获失败，确认迁移容器存在后轮询等待其 `State.Status` 变为 `exited`（上限 300 秒）再核对 `State.ExitCode`；等待清单不含该一次性容器 |
-| 🟡 变异 | 把应用对迁移服务的依赖条件改为 `service_started` → 断言必红；迁移命令去掉 `python -m`（改回可执行文件直调）→ 文本断言必红；去掉 `working_dir` → 断言必红 → 还原 |
+| 🔴 红 | 编写同文件（`sisys-migrate` 服务：与应用镜像相同；接入 `sisys-network`；`working_dir: /app`——`alembic.ini` 的 `script_location` 是相对当前工作目录的路径，命令能跑通全靠镜像的 `WORKDIR /app`（`deploy/docker/dockerfile.l1:199`），显式声明以免随 compose 的工作目录语义改变；`command` 为 `/app/.venv/bin/python -m alembic -c deploy/postgresql/alembic/alembic.ini upgrade head`——必须用 `python -m`：镜像依赖以 `--no-root` 安装（`deploy/docker/dockerfile.l2:37-39`）、`PYTHONPATH` 是 `/app/src` 而非 `/app`（`:91`），直接调 `alembic` 可执行文件时 `env.py` 的 `from src.…` 必报 `No module named 'src'`；`restart` 为 `no`；`depends_on` PostgreSQL 健康；环境变量含 PostgreSQL 五键且与应用服务取值一致；应用服务 `depends_on` 其 `service_completed_successfully`。`install.sh`：`docker compose … up -d`（`:531`）失败时不得被 `set -e` 静默中止——脚本开头的 `set -euo pipefail`（`:9`）会让迁移失败直接终止流程、后续的退出码核对成为死代码；须显式捕获失败——`up -d` 会阻塞到 `sisys-migrate` 结束才返回（Compose v5.1.0 实测：迁移成功后才启动应用；迁移失败时 `up -d` 返回 1、应用停在 `created`），失败分支内：迁移容器存在（此时已 `exited`）→ 打印其 `State.ExitCode` 与 `docker logs`，再打印 `up -d` 的错误并 `error_exit`；不存在（`up -d` 因端口冲突等失败，容器可能根本没建出来——`docker inspect` 对不存在的容器返回非零）→ 直接打印 `up -d` 的错误并 `error_exit`；`inspect` 放在条件判断内，不得空等 300 秒或在 `set -e` 下无信息中止；成功返回后再核对迁移容器退出码为 0（此时必为 `exited`，轮询只作保护）。红格以替身 `docker` 模拟「迁移退出码为 3、`up -d` 返回 1」——脚本输出含该容器的日志并以非零码退出） |
+| 🟢 绿 | compose 新增 `sisys-migrate` 服务（含 `working_dir: /app`）；`install.sh` 的 `start_services()`（`:525-562`）以 `if ! sudo docker compose … up -d …` 捕获失败（`up -d` 阻塞到 `sisys-migrate` 结束才返回）——失败分支内先判断迁移容器是否存在：存在则打印其退出码与日志，随后打印 `up -d` 的错误并 `error_exit`；不存在则直接打印 `up -d` 的错误并 `error_exit`；成功返回后轮询确认其 `State.Status` 为 `exited` 且 `State.ExitCode` 为 0（上限 300 秒，只作保护）；等待清单不含该一次性容器 |
+| 🟡 变异 | 把应用对迁移服务的依赖条件改为 `service_started` → 断言必红；迁移命令去掉 `python -m`（改回可执行文件直调）→ 文本断言必红；去掉 `working_dir` → 断言必红；迁移容器不存在时仍进入轮询等待 → 「容器不存在即退出」断言必红 → 还原 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
 - [ ] Subtask 10.13: 🔴 红 — 编写数据库迁移失败测试
@@ -1268,10 +1268,10 @@
 #### 架构验证测试实现
 
 - [ ] Subtask 11.1: 创建 `tests/unit/architecture/test_arch_api_gateway.py`
-- [ ] Subtask 11.2: 实现分层守护（新增的 `src/interfaces/api/middleware/api_gateway.py`、`src/interfaces/api/auth_context.py` 零 `src.infrastructure` / `composition_root` import——AST 断言，照 `tests/unit/architecture/test_arch_rest_api.py:140-166`；`src/domain/` 新增文件仅标准库 import）
+- [ ] Subtask 11.2: 实现分层守护（新增的 `src/interfaces/api/middleware/api_gateway.py`、`src/interfaces/api/auth_context.py` 零 `src.infrastructure` / `composition_root` import——AST 断言，照 `tests/unit/architecture/test_arch_rest_api.py:140-166`；`src/domain/` 新增文件仅标准库 import；网关链路新增的三处模块——`api_gateway.py`、`auth_context.py` 与 `src/infrastructure/security/api_security_service_impl.py`——零 `intrusion_detection_service` / `IntrusionDetectionServicePort` 引用，注入检测只经 `InjectionDetectorPort`；`auth_enabled` 属性在 `src/` 内除 `src/infrastructure/config/metrics.py` 的定义与装配外零读取——`METRICS_AUTH_ENABLED` 零消费的现状不扩大）
 - [ ] Subtask 11.3: 实现认证入口单一守护（本 Story 新增模块零 `JWTService` 引用——与 Story 91-3 AC-7 同口径的 import 级断言；作用域限定「本 Story 新增模块」，`permission_middleware.py` 现有的 4 处引用是 Story 91-3 的清理对象，不在本 Story）与零 websocket 路由绊线（`src/interfaces/api/` 下无 websocket 路由——认证结果的请求级上下文以「每请求一个短生命周期任务」为前提）
 - [ ] Subtask 11.4: 实现路由策略对账——对账域限定 `/api/v1` 下的操作（`/docs` 等文档路由不在其中）：①透传面：对 `create_app().routes` 逐操作（`APIRoute` 的方法与完整路径）取网关路由表的判定，断言「透传」操作集合等于 `test_app.py` 的 `_AUTH_EXEMPT_PATHS` 所辖操作（经 import 复用该常量——`tests/unit/interfaces/api/` 无 `__init__.py`，以命名空间包路径 `tests.unit.interfaces.api.test_app` 导入）；②角色门：AST 提取 `src/interfaces/api/` 中 admin 门的两种形态——端点函数体内直接的 `has_any_role("admin")`（`auth.py` 的 5 个端点函数）与模块级辅助函数 `_require_admin`（`audit.py:122`，门在其 `:134`）——再把调用该辅助函数的 5 个端点函数并入，经运行时路由表（`APIRoute.endpoint.__name__`）换算成操作集合，与网关 `admin` 规则覆盖的操作集合双向相等。`test_arch_rest_api.py` 的收集助手（`:67` 的 `_endpoint_functions`、`:108` 的 `_decorated_route_functions`）只发现函数名、不解析路由，可复用其函数发现部分，路由换算由本 Story 自写
-- [ ] Subtask 11.5: 实现请求体上限跨层对账（上传层缺省 ≥ `SINGLE_UPLOAD_THRESHOLD` + 1 MiB；批量层缺省不小于上传层且不超过 1 GiB——批量端点把单个文件整体读入内存，容器内存上限 4 GiB；上传层缺省另须不小于 `SINGLE_UPLOAD_THRESHOLD` + 2 × 65536 + 封装开销（`metadata` 字段上限的两倍）；常量取自 `src/domain/value_objects/upload_limits.py`；归档写操作归入上传层，且该层缺省不小于归档请求模型 `evidence_blob` 字段的 `max_length`（`strategic_archive.py:59`）加 JSON 封装开销）与幽灵端口清零守护（`resolve("api_security_service")`、`resolve("rate_limiter")`、`resolve("injection_detector")` 成功）与「链路接线断言清单」逐项锁定（归属 Task 8、Task 9、Task 10 的三条由对应任务的测试文件承载，本 Subtask 复核其存在）
+- [ ] Subtask 11.5: 实现请求体上限跨层对账（上传层缺省 ≥ `SINGLE_UPLOAD_THRESHOLD` + 1 MiB；批量层缺省不小于上传层且不超过 512 MiB（与缺省值相等——该上界是防回潮守卫，不是余量）——批量端点把单个文件整体读入内存，容器内存上限 4 GiB；上传层缺省另须不小于 `SINGLE_UPLOAD_THRESHOLD` + 4 × 65536 + 64 KiB（`metadata` 字段上限按字符计，UTF-8 下每字符最多 4 字节；64 KiB 为多部分封装余量）；常量取自 `src/domain/value_objects/upload_limits.py`；归档写操作归入上传层，且该层缺省不小于归档请求模型 `evidence_blob` 字段的 `max_length`（`src/interfaces/api/strategic_archive.py:59`）加 JSON 封装开销）与幽灵端口清零守护（`resolve("api_security_service")`、`resolve("rate_limiter")`、`resolve("injection_detector")` 成功）与「链路接线断言清单」逐项锁定（归属 Task 8、Task 9、Task 10 的三条由对应任务的测试文件承载，本 Subtask 复核其存在）
 - [ ] Subtask 11.6: 实现循环依赖检测（**使用 ruff 的 `E` 规则或 `isort --check-only`，不引入 pylint**）
 - [ ] Subtask 11.7: 运行完整测试套件并生成报告
 
@@ -1298,11 +1298,11 @@
 | 🟢 绿 | 编写 `tests/acceptance/test_acceptance_api_gateway.py` 的 BDD 步骤实现 |
 | 🔄 重构 | 收敛场景命名、统一断言表达、保持步骤函数可维护性 |
 
-- [ ] Subtask 12.1: 入口链性能与并发集成用例（`tests/integration/test_integration_api_gateway.py`）：200 次已认证请求访问 `GET /api/v1/auth/me` 的入口链耗时 P95 < 50 ms（阈值按 `SISYS_TEST_PARALLELISM` 缩放）；100 路并发全部 200；连接无泄漏的可观测断言——Redis 连接池的在用连接数回到 0、PG 连接池的检出数回到用例开始前的基线。Redis 连接池属于 `redis_connection_manager` 单例——用例 teardown 在共享事件循环上对其 `await close()` 后再清缓存（被驱逐的池不会被自动关闭，见「测试隔离约束」）。先红后绿。（这两个用例是装配完成后的测量门禁，不含新生产行为，放在收尾 Task 不属于「把实现 Task 的测试推迟」）
+- [ ] Subtask 12.1: 入口链性能与并发集成用例（`tests/integration/test_integration_api_gateway.py`）：200 次已认证请求访问 `GET /api/v1/auth/me` 的入口链耗时 P95 < 50 ms（阈值按 `SISYS_TEST_PARALLELISM` 缩放）；100 路并发全部 200；连接无泄漏的可观测断言——Redis 连接池的在用连接数回到 0、PG 连接池的检出数回到用例开始前的基线。Redis 连接池属于 `redis_connection_manager` 单例——用例 teardown 在共享事件循环上对其 `await close()` 后再清缓存（被驱逐的池不会随驱逐显式关闭，见「测试隔离约束」）。先红后绿。（这两个用例是装配完成后的测量门禁，不含新生产行为，放在收尾 Task 不属于「把实现 Task 的测试推迟」）
 - [ ] Subtask 12.2: 场景 1 — 验证 `src` 完成清单的逐项确认
 - [ ] Subtask 12.3: 场景 2 — 验证 `tests/unit`、`tests/integration`、`tests/contracts`、`tests/acceptance` 完成清单的逐项确认
 - [ ] Subtask 12.4: 运行开发结束验收测试并确认通过；运行四目录全量回归（`pytest tests/unit tests/integration tests/acceptance tests/contracts -n 6`）、`ruff check`、`mypy`、`lint-imports`
-- [ ] Subtask 12.5: 台账核销——`deferred-work.md` 的「7-3 立项前置清单」（L515）四条标注落档位置；`7-2-OD-8`（L467）、`7-2-DF3`（L461）、`7-2-DF15`（L479）中归宿为 7-3 的条目就地加注处置结果；`stories/1-12-equilibrium-level-3-compliance.md:714-715` 就地加注「接口安全验证由 Story 7-3 承接完成」；`stories/7-2-rest-api-interface.md:84` 的「收口归 7-3」加注归宿改判，`:737` 的「多 worker 部署注记」加注承接结果；Task 0 登记的全部偏离条目补「已落档」注记
+- [ ] Subtask 12.5: 台账核销——`deferred-work.md` 的「7-3 立项前置清单」（L515）四条标注落档位置；`7-2-OD-8`（L467）、`7-2-DF3`（L461）、`7-2-DF15`（L479）三条就地加注处置结果（`7-2-OD-8` 的归宿即 7-3；另两条只加注与 7-3 交叠子项的处置结果，原归宿不变）；`stories/1-12-equilibrium-level-3-compliance.md:714-715` 就地加注「接口安全验证由 Story 7-3 承接完成」；`stories/7-2-rest-api-interface.md:84` 的「收口归 7-3」加注归宿改判，`:737` 的「多 worker 部署注记」加注承接结果；Task 0 登记的全部偏离条目补「已落档」注记
 - [ ] Subtask 12.6: 交付收口的范围边界登记复核（OD-6、OD-13、OD-17）——确认 Windows/macOS 安装包、k3s 运行环境、同族遗留各项已带触发条件登记
 - [ ] Subtask 12.7: 交付实机验收留痕复核——确认 Task 10 的实机验收记录已写入 Story；未验证项如实登记，不得以静态断言通过代替
 
@@ -1318,7 +1318,7 @@
 
 ### 相关架构模式和约束 Architecture Patterns & Constraints
 
-**来源:** [`architecture.md`](../../../docs/architecture/architecture.md) - §3.5 决策 5 (ADR-010)、§13.5（规划的四中间件，L2143-2148）；[`interface-design.md`](../../../docs/architecture/interface-design.md) §8.3（L1505-1512）；[`arch-appendix.md`](../../../docs/architecture/arch-appendix.md) §28.6.1（渗透测试清单，L2258-2279）
+**来源:** [`architecture.md`](../../../docs/architecture/architecture.md) - §3.5 决策 5 (ADR-010)、§13.5（规划的四中间件，L2143-2148）；[`interface-design.md`](../../../docs/architecture/interface-design.md) §8.3（L1505-1512）；[`arch-appendix.md`](../../../docs/architecture/arch-appendix.md) §28.6.1（渗透测试清单，L2258-2283）
 
 - **架构模式:** 六边形（Ports & Adapters）+ D1 方案 A 组装层：REST 属接口层适配器，应用工厂住 `src/entrypoints/`；网关同样是接口层的入口适配器——HTTP 与领域值对象的转换、响应格式化在此，策略与算法经端口下沉
 - **设计约束:** 领域层零依赖；interfaces 禁 import composition_root/infrastructure（importlinter 传导禁令，`.importlinter:78-84`——类型注解与 `TYPE_CHECKING` 导入都算）；端口定义在 `src/domain/ports`，实现只在 `src/composition_root.py` 注册；交付面文件（Dockerfile、compose、k8s 清单、安装脚本）不属于六边形四层，其断言测试放 `tests/unit/infrastructure/config/`（`test_k8s_config.py` 先例）
@@ -1412,8 +1412,8 @@
 - **原子性与数值表示**：令牌桶的「读 → 补 → 判 → 扣 → 写」在一个脚本内完成；脚本只回复整数与字符串（Redis 把 Lua number 回复截成整数）；桶内小数状态以显式格式化的十进制字符串（`%.17g`）保存与读回，不用 Lua 的 `tostring`（只保留 14 位有效数字，微秒级时间戳会丢精度）；令牌比较与取整对浮点边界鲁棒（整数微秒域或 `1e-9` 容差）；禁止 Python 侧「先读后写」
 - **往返次数**：匿名请求 1 次（匿名层）、已认证请求 2 次（匿名层 + 用户层）限流往返；登录与刷新 1 次（认证端点层）——可接受；本 Story 不做跨层合并
 - **配额口径**：登录与刷新只消耗认证端点层桶（同一客户端地址、配额更严，IP 层对它们是多余的一跳）。用户层分标准档与分片上传档：标准档每分钟 300、突发 100（持续 5 个令牌/秒）；分片上传档每分钟 1200、突发 400（持续 20 个令牌/秒）——**只用于分片上传路由**（`PUT /api/v1/documents/chunked/**`），且该路由的匿名层（`ip_upload:` 桶）也取这组数值：10 MiB 分片在 1 Gbps 链路上约 12 片/秒，IP 层缺省的持续 10 个/秒与标准档的 5 个/秒都会卡住连续的分片；而 IP 层缺省的突发 200 小于上传档的 400，单来源客户端触达不到上传档。单文件上传、批量上传与归档是最重的单请求操作（一个 1 字节的合法文件就会触发对象存储落盘、数据库写入与事件发布），不享受更宽的配额——取标准档。按客户端地址的两层在出口 NAT 之后合并计数（登录风暴：突发 10 次后每 3 秒 1 个）——安装包在 compose 暴露四键调节。账号级锁定由应用既有机制承担（`MAX_LOGIN_ATTEMPTS`），网关的地址级限流是补充而非替代；更快的链路或并发分片的客户端按 `Retry-After` 退避
-- **请求体上限**：三层上限只依据 `Content-Length` 判定，不读取请求体；带 `Transfer-Encoding` 头的请求在非豁免路由上一律 411——不论是否同时声明了 `Content-Length`（`Transfer-Encoding` 生效时声明长度不可信；uvicorn 的 h11 实现会把两头并存的请求放行到应用，httptools 实现才在解析层拒绝），判定只看该头是否存在、不解析其取值。长度只能在读取中得知，而上传处理器把整个分片读进内存后才判大小（`document_upload.py` 的 `await part.read()`），网关上限是唯一的读前防线。本仓客户端（CLI、集成脚本、multipart 上传器）都发 `Content-Length`。在边缘把分块请求缓冲成定长（Traefik `buffering` 中间件）归交付加固专项（OD-20）
-- **三层上限的取值依据**：上传层对齐非分片单文件上传的既有边界 `SINGLE_UPLOAD_THRESHOLD`（100 MiB，更大的文件走分片接口）加 1 MiB 封装开销；批量层取 512 MiB——应用名义上限是 20 GB，但批量端点把每个文件整体读入内存（`document_upload.py:230`），超过 1 MiB 的表单文件先落盘到 `/tmp` 再被读入，单请求的内存与磁盘占用都约为请求体大小；容器内存上限 4 GiB，512 MiB 给 4~5 路并发留出余量。三层上限都是**单请求**上限——不约束并发（同一账号并发发送多个大请求的总内存、总 `/tmp` 占用不受网关约束，OD-21），也不约束解析后的堆内存：上传与批量端点的 `metadata` 表单字段没有长度上限时，一个远小于字节上限的 JSON 列表解析后就能放大一个数量级（实测 32 MiB → 413 MiB）——所以除字节上限外，该字段另设 `Form(max_length=65536)`（Task 7 循环 E）。网关按应用实际可处理的量收口（DC-16、OD-21）
+- **请求体上限**：三层上限只依据 `Content-Length` 判定，不读取请求体；带 `Transfer-Encoding` 头、或声明长度无法解析为非负整数的请求在非豁免路由上一律 411——不论是否同时声明了 `Content-Length`（`Transfer-Encoding` 生效时声明长度不可信；uvicorn 的 h11 实现会把两头并存的请求放行到应用，httptools 实现才在解析层拒绝），判定只看该头是否存在、不解析其取值。长度只能在读取中得知，而上传处理器把整个分片读进内存后才判大小（`document_upload.py` 的 `await part.read()`），网关上限是唯一的读前防线。本仓客户端（CLI、集成脚本、multipart 上传器）都发 `Content-Length`。在边缘把分块请求缓冲成定长（Traefik `buffering` 中间件）归交付加固专项（OD-20）
+- **三层上限的取值依据**：上传层对齐非分片单文件上传的既有边界 `SINGLE_UPLOAD_THRESHOLD`（100 MiB，更大的文件走分片接口）加 1 MiB 封装开销；批量层取 512 MiB——应用名义上限是 20 GB，但批量端点把每个文件整体读入内存（`document_upload.py:230`），超过 1 MiB 的表单文件先落盘到 `/tmp` 再被读入，单请求的内存峰值约为最大的单个文件、`/tmp` 占用约为请求体的两倍（处理器另写一份 `NamedTemporaryFile`，`document_upload.py:238-240`）；容器内存上限 4 GiB，512 MiB 给 4~5 路并发留出余量。三层上限都是**单请求**上限——不约束并发（同一账号并发发送多个大请求的总内存、总 `/tmp` 占用不受网关约束，OD-21），也不约束解析后的堆内存：上传与批量端点的 `metadata` 表单字段没有长度上限时，一个远小于字节上限的 JSON 列表解析后就能放大一个数量级（实测 32 MiB → 413 MiB）——所以除字节上限外，该字段另设 `Form(max_length=65536)`（Task 7 循环 E）。网关按应用实际可处理的量收口（DC-16、OD-21）
 - **体量上限**：请求行 ≤ 8 KiB、请求头 ≤ 100 个且合计 ≤ 16 KiB（接口层模块常量）——uvicorn `[standard]` extra 带的 httptools（以及 h11 实现）对请求行与请求头没有长度上限，限流之前的正则检测必须先过这道 O(1) 关口；它保护的是正则与下游，不保护解析内存。线性锁以单目标上限 16 KiB 设防并断言最小耗时之比（见 AC-5）
 - **中间件实现纪律**：沿用既有两个中间件的 `BaseHTTPMiddleware` 形态（官方文档列出的限制是 contextvars 变更不能向上传播并建议纯 ASGI——本中间件恰是「在 `call_next` 之前设置、向下游传播」，不受该限制；为与另两个中间件一致不另起形态）。不读取请求体（读尽请求体会使下游拿到空体）；认证结果在 `call_next` 之前经 `ContextVar` 发布（下游在子任务运行，之后设置的值不会向下传播），`finally` 中还原；`try/except` 只包裹请求适配与 `evaluate()`，`call_next()` 放外侧的 `try/finally`——下游未捕获的异常原样上抛，由 `ServerErrorMiddleware` 渲染（该 500 不经网关与 `ExceptionContextMiddleware`，因而不带安全头与 `X-Request-ID`——既有行为）；`request_id` 取自 `request.state`（外层中间件写入，缺失时取 `"unknown"`），`X-Request-ID` 由外层中间件统一追加
 - **日志与隐私**：拒绝日志含 `request_id`、异常码、方法、路径、客户端地址与阶段；不含令牌、Cookie、`Authorization` 值与完整请求头；路径与地址截断并转义控制字符
@@ -1462,7 +1462,7 @@
 
 | 项 | 取值 |
 |----|------|
-| `sisys-network` | `ipam` 子网 `${SISYS_NETWORK_SUBNET:-172.31.250.0/24}`、`enable_ipv6: false`、`name: sisys-network`——缺省取值避开常见的企业网段（10/8、192.168/16）；Docker 默认地址池的官方口径未取得原文，不作为选段依据，一律以安装脚本的预检为准：核对该网段与宿主现有路由不重叠，重叠时提示改用其他网段 |
+| `sisys-network` | `ipam` 子网 `${SISYS_NETWORK_SUBNET:-172.31.250.0/24}`、`enable_ipv6: false`、`name: sisys-network`——缺省取值避开常见的企业网段（10/8、192.168/16）；Docker 默认地址池的官方口径未取得原文，不作为选段依据，一律以安装脚本的核对结果为准（在 `.env` 的值解析之后、`up -d` 之前执行——两个值到 `setup_env_file()` 才定）：核对该网段与宿主现有路由不重叠，重叠时提示改用其他网段 |
 | Traefik | 静态 `ipv4_address` `${SISYS_TRAEFIK_IP:-172.31.250.2}`；对外发布绑定 IPv4——`0.0.0.0:${TRAEFIK_HTTP_PORT:-80}`、`0.0.0.0:${TRAEFIK_HTTPS_PORT:-443}`（不限定地址时 Docker 同时监听 `[::]`，IPv6 入站转入 IPv4-only 网络后来源会被改写成网桥网关地址：全部 IPv6 客户端坍缩进同一个限流桶，且该地址落在指标端点的内网白名单里）；健康检查 `traefik healthcheck --ping` |
 | 应用 | 不发布端口；只信任 `${SISYS_TRAEFIK_IP}` 发来的 `X-Forwarded-For` |
 | 基础设施 | Redis、PostgreSQL、Qdrant、MinIO 及 Console、Neo4j 的端口映射绑定 `127.0.0.1`；RabbitMQ 不映射——运维访问经 SSH 隧道 |
@@ -1475,12 +1475,12 @@
 2. 执行 `install.sh` 至完成；记录全部长驻容器的健康状态（含 `sisys-rabbitmq`、`sisys-traefik`）与 `sisys-migrate` 的退出码（应为 0）。迁移失败时安装脚本应打印迁移日志并以非零码退出，而不是静默中止。
 3. 在安装主机上：`curl -k --resolve "${SISYS_HOST}:${TRAEFIK_HTTPS_PORT}:${SERVER_IP}" "https://${SISYS_HOST}:${TRAEFIK_HTTPS_PORT}/api/v1/system/health"` → 200。证书是 Traefik 在未提供证书时自动生成的默认证书——以实测的 `curl -k` 结果为准（官方文档未写明其有效期，不引用具体天数）。企业客户端访问需要 `SISYS_HOST` 可解析（DNS 或 hosts 记录）。
 4. 端口暴露：`curl -sf http://<主机>:8080/` → 连接被拒（应用端口未映射到宿主）；以 IPv6 地址访问主机的 Traefik 端口 → 连接被拒（只提供 IPv4 入口）；条件允许时从另一台主机探测 Redis、PostgreSQL 等基础设施端口 → 不可达（只绑回环）。
-5. 经 Traefik 的网关行为：无令牌访问受保护端点 → 401 + `EXCEPTION_205`；超配额请求 → 429 + `Retry-After`；两个不同内网地址的客户端各自独立计数。**转发头不可被客户端伪造**——以限流桶为判据：经 Traefik 以不存在的账号连发登录请求直到 429（认证端点层缺省突发 10），随后每次换一个不同的伪造 `X-Forwarded-For`（如 `10.9.9.1`、`10.9.9.2`……）再发 3 次 → 仍为 429（伪造的地址没有产生新桶，说明 Traefik 没有把客户端自带的转发头传给应用；Traefik 对不受信来源自带转发头的处理方式官方未写明，以实测为准——若恢复为 401，须在 Traefik 路由上追加删除该头的中间件后重新验收）。不能用「伪造白名单内网地址后访问指标端点」来判别：测试主机本身就在内网，无论 Traefik 是否覆写该头，结果都是 200。数据库链路：以不存在的账号登录 → 401 + `EXCEPTION_205`。管理员账号的初始化路径当前不存在（OD-17），真实登录链无法验证时如实记录。
+5. 经 Traefik 的网关行为：无令牌访问受保护端点 → 401 + `EXCEPTION_205`；超配额请求 → 429 + `Retry-After`；两个不同内网地址的客户端各自独立计数。**转发头不可被客户端伪造**——以限流桶为判据：经 Traefik 以不存在的账号连发登录请求直到 429（认证端点层缺省突发 10），随后立即（与上一请求间隔不超过 1 秒——用一条循环脚本一次发出；认证端点层每 3 秒回补 1 个令牌，间隔超过 3 秒时即使实现正确也会得到 401，不构成反证）每次换一个不同的伪造 `X-Forwarded-For`（如 `10.9.9.1`、`10.9.9.2`……）再发 3 次 → 仍为 429（伪造的地址没有产生新桶，说明 Traefik 没有把客户端自带的转发头传给应用；Traefik 对不受信来源自带转发头的处理方式官方未写明，以实测为准——若在间隔不超过 1 秒的前提下恢复为 401，须在 Traefik 路由上追加删除该头的中间件后重新验收）。不能用「伪造白名单内网地址后访问指标端点」来判别：测试主机本身就在内网，无论 Traefik 是否覆写该头，结果都是 200。数据库链路：以不存在的账号登录 → 401 + `EXCEPTION_205`。管理员账号的初始化路径当前不存在（OD-17），真实登录链无法验证时如实记录。
 6. 记录 REST 进程的启动耗时、空载内存与内存占用，回写应用容器的 `start_period` 与安装脚本的健康等待时长。
 7. `verify_install.sh` 退出码为 0。
 8. 幂等与重跑：应用运行中再次执行 `install.sh` → 幂等检查直接返回，`.env` 与容器不变；随后执行 `sudo docker compose -f … up -d` → `sisys-migrate` 重跑后退出码为 0，应用保持正常。失败后重跑另验一次——让首轮安装在迁移之后的任一步失败，再次执行 `install.sh` → `.env` 中既有的密码与镜像三元组被保留（数据目录密码不失配），应用正常启动。
 
-**范围边界（不在本 Story）**：令牌签发与会话生命周期（Story 91-3——本 Story 只补 `iss`/`aud`/`typ` 声明与配置校验）；OAuth 2.1 授权码流程、API Key 与 `client_id` 声明（PRD 集成认证「OAuth 2.1 + API Key」，`prd.md:1048`——当前无外部集成方；RFC 9068 只部分对标，OD-18）；租户注入（OD-3）；CORS（OD-7）；k3s 运行环境——IngressRoute、Secret、依赖服务、数据库迁移与内存上限（OD-13）；Windows 与 macOS 安装包（OD-6）；客户证书（OD-16）；WAF/ML 检测引擎（OD-9）；网关管理 API 与配置热更新；分块请求的边缘缓冲与 `L1CachePort` 的 `evalsha` 扩展（OD-20）；批量上传的流式化处理与名义上限回调（OD-21）。
+**范围边界（不在本 Story）**：令牌签发与会话生命周期（Story 91-3——本 Story 只补 `iss`/`aud`/`typ` 声明与配置校验）；OAuth 2.1 授权码流程、API Key 与 `client_id` 声明（PRD 集成认证「OAuth 2.1 + API Key」，`prd.md:1048`——当前无外部集成方；RFC 9068 只部分对标，OD-18）；租户注入（OD-3）；CORS（OD-7）；k3s 运行环境——IngressRoute、Secret、依赖服务、数据库迁移与内存上限（OD-13）；Windows 与 macOS 安装包（OD-6）；客户证书（OD-16）；WAF/ML 检测引擎（OD-9）；网关管理 API 与配置热更新；分块请求的边缘缓冲与 `L1CachePort` 的 `evalsha` 扩展（OD-20）；批量上传的流式化处理、名义上限回调与并发/临时盘治理（OD-21）。
 
 ### AC 一致性校验（`docs/developer/story-ac-consistency-check.md` 五维）
 
@@ -1493,7 +1493,7 @@
 | Config 字段 | 16 个 `GATEWAY_*` 字段，以及 `JWT_ISSUER`/`JWT_AUDIENCE`、`SISYS_ENTRYPOINT_MODE`、`SISYS_APP_LISTEN_PORT`、`SISYS_HOST`、安装包的 `SISYS_NETWORK_SUBNET`/`SISYS_TRAEFIK_IP` 在架构中无定义 | 记为架构扩展，随 ADR-010 修订登记（OD-4） |
 | 部署形态 | epics 的 Given「API Gateway 已部署」在仓内没有任何落地——交付形态运行的都是占位服务 | 以镜像入口 + Linux 安装包落档；k3s 登记过渡（DC-13、OD-13） |
 | 限流维度 | `docs/architecture/interface-design.md:1510`（§8.3）写「按用户/角色限流」；本 Story 落地为 IP、认证端点、用户三层，不设角色维度 | 登记 OD-19，Subtask 0.5 同步该节 |
-| 请求体上限 | 应用层既有上限：非分片单文件上传以 `SINGLE_UPLOAD_THRESHOLD`（100 MB，`upload_limits.py:23`）为界、分片最大 100 MB（`:26`）、批量总量 20 GB（`:13`）、归档证据包 10485760 字符（`strategic_archive.py:59`） | 上传层对齐非分片单文件边界、分片上限与归档证据包三处（跨层断言锁定，Subtask 11.5）；批量层按应用实际可处理的量收口至 512 MiB（登记 OD-21）；上传与批量端点的 `metadata` 字段另设 65536 字符上限（字节上限不约束解析后的堆内存） |
+| 请求体上限 | 应用层既有上限：非分片单文件上传以 `SINGLE_UPLOAD_THRESHOLD`（100 MB，`upload_limits.py:23`）为界、分片最大 100 MB（`:26`）、批量总量 20 GB（`:13`）、归档证据包 10485760 字符（`src/interfaces/api/strategic_archive.py:59`） | 上传层对齐非分片单文件边界、分片上限与归档证据包三处（跨层断言锁定，Subtask 11.5）；批量层按应用实际可处理的量收口至 512 MiB（登记 OD-21）；上传与批量端点的 `metadata` 字段另设 65536 字符上限（字节上限不约束解析后的堆内存） |
 
 ### 最新技术要点（规范依据）
 
@@ -1519,7 +1519,7 @@
 | RFC 9068 | 访问令牌须在 `typ` 头声明 `at+jwt` 或 `application/at+jwt`；`iss/exp/aud/sub/client_id/iat/jti` 全部 REQUIRED；资源服务器 MUST 校验 `typ`、`iss` 精确匹配、`aud` 含自身标识；符合本规范者 MUST 支持 RS256；只约束访问令牌 | https://www.rfc-editor.org/rfc/rfc9068.txt |
 | RFC 8725 | §3.9 依赖方 MUST 校验 `aud`，缺失即拒；§3.1 按调用方给定的算法集验签；§3.12 不同类型令牌的校验规则 MUST 互斥 | https://www.rfc-editor.org/rfc/rfc8725.txt |
 | python-jose 3.5.0 | `encode` 支持附加头（缺省 `typ: JWT`，`jose/jws.py:132-136`）；`decode(issuer=…)` 在缺 `iss` 或不符时拒绝；`decode(audience=…)` 值不符即拒，但令牌缺 `aud` 时放行（`jose/jwt.py:354-357`）；不校验 `typ`，须以 `get_unverified_header`（`:187`）手工比对；`options={"require": …}` 不生效 | 本机已装源码 python-jose 3.5.0 |
-| 镜像内启动 | `src` 未装入虚拟环境，`import src…` 依赖工作目录 `/app`——必须以 `/app/.venv/bin/python -m uvicorn …` 启动；镜像内唯一应用用户为 `sisys`（UID 1000）；镜像内有 `curl` 7.81（HEALTHCHECK 与安装包健康检查可用） | `deploy/docker/dockerfile.l1:176-177`、`dockerfile.l2:61-64`；镜像只读探查记录 |
+| 镜像内启动 | `src` 未装入虚拟环境，`import src…` 依赖工作目录 `/app`——必须以 `/app/.venv/bin/python -m uvicorn …` 启动；镜像内唯一应用用户为 `sisys`（UID 1000）；镜像内有 `curl` 7.81（HEALTHCHECK 与安装包健康检查可用） | `deploy/docker/dockerfile.l1:176-177`（`sisys` 用户）、`dockerfile.l1:35`（`curl`）、`dockerfile.l2:37-39`（依赖以 `--no-root` 安装）；镜像只读探查记录 |
 
 ### 项目结构说明 Project Structure（本 Story 相关面）
 
@@ -1556,8 +1556,8 @@ src/
     ├── auth.py                                 # get_current_user 复用分支（L194-195 之后）
     ├── auth_context.py                         # 新增：请求级认证上下文
     ├── exception_handlers.py                   # 抽出 build_domain_error_response（L422-460）；映射补六条
-    │   ├── middleware/api_gateway.py               # 新增：ApiGatewayMiddleware
-    │   └── document_upload.py                   # 两个端点的 metadata 补 max_length（L173、L219）
+    ├── middleware/api_gateway.py               # 新增：ApiGatewayMiddleware
+    └── document_upload.py                      # 两个端点的 metadata 补 max_length（L173、L219）
 
 tests/
 ├── contracts/
@@ -1597,7 +1597,7 @@ tests/
 
 docs/
 ├── api/openapi.yaml                           # components.responses 五项 + DomainErrorResponse schema + info 说明段 + Bearer 方案描述
-├── architecture/architecture.md               # ADR-010 修订（L545-553）；附录索引（L3664-3669）；过期条目勘正（L2056-2058、L2143-2148）
+├── architecture/architecture.md               # ADR-010 修订（L545-553）；§20 的 ADR-010 条目（L3664-3669）；过期条目勘正（L2056-2058、L2143-2148）
 ├── architecture/interface-design.md           # §8.3 限流维度口径同步（L1505-1512）
 └── architecture/sisys-uni-exception-design.md # §3.3.2（两处）/ §3.7 / §3.12 A1
 
@@ -1633,11 +1633,11 @@ delivery/sisys-linux-installer/
 | `src/domain/value_objects/__init__.py:8`、`:112`（`AuthValidationResult` 导出） | `validate_api_auth` 退场后成为孤儿 | 移除导出（全仓零消费方） |
 | `src/composition_root.py:791-800` | impl 字符串指向不存在的类 | Task 2 版本改 v2.0.0，Task 6 改 lambda 工厂 |
 | `src/interfaces/api/auth.py:194-195` 之后 | 新增复用分支 | 与 Story 91-3 对 `:196-204` 的修改相邻不重叠——两 Story 先后落地时逐行复核 |
-| `src/entrypoints/api_app.py:66-67` | 新增一行挂载 | 层序 ExceptionContext → ApiGateway → Session |
+| `src/entrypoints/api_app.py:60`、`:66-67` | 构造点之前新增 `wiring = api_gateway_wiring()` 并给 `FastAPI(...)` 传 `openapi_url` 实参（Task 7 循环 D）；`:66` 与 `:67` 之间新增一行挂载 | 层序 ExceptionContext → ApiGateway → Session；文档开关在构造应用时决定 |
 | `src/interfaces/api/exception_handlers.py:390-460`（`_handle_exception`） | 通用段（`:422-460`）的响应构造抽到共享函数，`:448` 的计数随之迁入 | 既有响应逐字段零变化（`test_exception_handlers.py` 的精确集合与结构断言全绿） |
 | `tests/unit/interfaces/api/test_exception_handlers.py:227-394` | `expected_types` 精确集合相等 | 补六个新类（含顶部 import） |
 | `tests/unit/domain/exceptions/test_code_ranges.py:125-166` | 子域 → 父域白名单 | 补 `("gateway", "business")` |
-| `tests/integration/test_session_middleware_wiring.py:37-56` | 探测路径 `/openapi.json` 经网关需触达限流存储（Redis）——该用例原本不依赖 Redis | 两处探测路径改 `/api/v1/system/health`（网关豁免面），保持不依赖 Redis；层序断言扩展 |
+| `tests/integration/test_session_middleware_wiring.py:37-56`（两处探测路径）与 `:55-68`（层序断言） | 探测路径 `/openapi.json` 经网关需触达限流存储（Redis）——该用例原本不依赖 Redis | 两处探测路径改 `/api/v1/system/health`（网关豁免面），保持不依赖 Redis；层序断言扩展 |
 | `tests/unit/interfaces/api/test_app_lifespan.py:163-174` | 以封闭字典替换 `get_resolver().resolve`，字典不含任何网关端口 | 零改动；它是接线函数必须惰性的现成哨兵——接线函数若在返回时 resolve 新端口，该文件与 `test_app.py` 的 15 处装配用例同时红 |
 | `tests/contracts/test_api_contract_rbac.py:110-113` | 硬锁既有 `ErrorResponse` 的 `required` 含 `detail`（该 schema 与运行时统一错误体存在存量漂移） | 既有 schema 不动——新增的网关响应引用 `DomainErrorResponse`；测试零改动 |
 | `src/interfaces/api/document_upload.py:173`、`:219` 与 `tests/unit/interfaces/api/test_document_upload_routes.py` | 上传与批量端点的 `metadata` 加 `max_length=65536`（Task 7 循环 E） | 既有用例的 `metadata` 都很短，零改动；新增两个越限用例 |
@@ -1646,11 +1646,11 @@ delivery/sisys-linux-installer/
 | `tests/integration/test_integration_rest_api.py`（17 处 `create_app()`）、`tests/acceptance/test_acceptance_rest_api.py`（`_real_app`，`:460`） | 全部请求改经网关：真实令牌经共享认证依赖，IP 桶取测试缺省 | 预期零改动全绿；出现差异按回归修复根因（不得以放宽网关或缺省值规避） |
 | `tests/unit/interfaces/api/test_app.py::TestRuntimeAuthMatrix`（`:243-304`）、`_AUTH_EXEMPT_PATHS`（`:156-158`） | 矩阵把单条路由装入隔离应用（无网关）——继续证明路由级依赖独立可校验 | 零改动；`_AUTH_EXEMPT_PATHS` 成为网关透传面对账的单一事实源 |
 | `tests/contracts/test_api_contract_rest_api.py`、`tests/contracts/test_api_contract_tools.py`（只调用 `create_app().openapi()`） | `openapi.yaml` 新增组件级响应 | 对账域不变（只比 paths 与操作）；零改动。`TestRuntimeOpenApiReconciliation`（`test_api_contract_rest_api.py:312-433`）同理 |
-| `tests/unit/architecture/test_arch_rest_api.py:26-53`、`:140-166`、`:180-209` | AST 端点矩阵与禁 import 守护只覆盖 7-2 的 9 个模块 | 零改动；本 Story 新模块的同类守护写在 `test_arch_api_gateway.py` |
+| `tests/unit/architecture/test_arch_rest_api.py:26-53`、`:140-166`、`:180-238` | AST 端点矩阵与禁 import 守护只覆盖 7-2 的 9 个模块 | 零改动；本 Story 新模块的同类守护写在 `test_arch_api_gateway.py` |
 | `tests/unit/architecture/test_sqlalchemy_architecture.py:38` | 对 `src/domain/**/*.py` 全文（含 docstring 与注释）子串扫描 `import src.infrastructure` | 新增的 domain 文件不得出现该字样；测试零改动 |
 | `tests/integration/test_integration_rest_api.py` 的 `_admin_headers`（`:307-320`，真实 JWT 服务签发的 admin 令牌） | 本 Story 后 `AuthConfig.from_env()` 带缺省 `iss`/`aud`，签发产物自然合规 | 零改动；它也是本 Story 验收构造 admin 令牌的先例 |
 | `tests/unit/infrastructure/config/test_k8s_config.py:52-63` | 断言 ServiceMonitor 端点路径等于 `/metrics` | 随改，并在同文件补探针、注解、占位模式断言 |
-| `tests/unit/infrastructure/config/test_auth_config.py:17-31`、`:60-100` | `AuthConfig` 新增两个键后的缺省值断言 | 同步 |
+| `tests/unit/infrastructure/config/test_auth_config.py:17-31`、`:60-100` | `AuthConfig` 新增两个键——两处缺省值断言逐属性书写，不因新增字段变红 | 零改动（两个新键的缺省值断言以新增用例承载） |
 | `.env.example:14-17` | 认证段新增两键 | 追加 |
 | `src/composition_root.py:515-530`（`auth_service` 工厂） | 直构改为经 `load_auth_config()`；全部 43 处 `create_app()`（7 个文件）因此依赖 `JWT_SECRET_KEY` 有效——`.env` 已入库且密钥 80 字符，无 `.env` 的环境会在装配用例上抛 `ConfigurationError` | 只动 `:519-520`；与 Story 91-3 对同一注册块的注入改动叠加，后落地者追加 |
 | `src/infrastructure/security/jwt_service.py:47-69`、`:95-133`、`:135-159` | `_decode`、两处 `encode`、`verify_token` | 与 91-3 的行级边界见 Dev Notes「设计要点」 |
@@ -1726,6 +1726,7 @@ delivery/sisys-linux-installer/
 - [x] 文档审查 Round 1（2026-11-30 起稿、2026-12-04 提交）完成——72 项修复见「文档审查修复」；审查新增的两项范围扩展记入「用户裁定」第 9 条（待追认）
 - [x] 文档审查 Round 2（2026-12-04）完成——49 项修复见「文档审查修复」
 - [x] 文档审查 Round 3（2026-12-04）完成——28 项修复见「文档审查修复」
+- [x] 文档审查 Round 4（2026-12-04）完成——51 项修复见「文档审查修复」
 
 ### 文件清单 File List
 
@@ -1804,7 +1805,7 @@ delivery/sisys-linux-installer/
 | OD-18 | **访问令牌只部分对标 RFC 9068** — 描述：补齐 `typ=at+jwt` 与 `iss`/`aud` 的签发和校验，但不加 `client_id` 声明（本仓无 OAuth 客户端概念）、不强制 RS256（RFC 9068 §2.1 要求支持 RS256；密钥形态见 DC-10）；`jti` 由 Story 91-3 补 — 触发条件：接入外部资源服务器或授权服务器时 — 归宿：安全加固专项 — 承接方：届时评估 | 安全加固专项 |
 | OD-19 | **限流维度不设角色层** — 描述：`interface-design.md:1510`（§8.3）写「按用户/角色限流」；本 Story 落地为 IP、认证端点、用户三层，角色维度没有独立的配额口径 — 触发条件：架构评审 — 归宿：架构评审 — 承接方：Subtask 0.5 同步该节的落地口径，评审时复核 | 架构评审 |
 | OD-20 | **分块请求在应用内拒绝、不在边缘缓冲** — 描述：带 `Transfer-Encoding` 的请求一律 411；在边缘把分块请求缓冲成定长（Traefik `buffering` 中间件）可让分块客户端照常工作，但会为大文件上传增加一次落盘；脚本经 EVAL 每次随请求传输（`L1CachePort` 无 `evalsha`）— 触发条件：出现必须支持分块上传的客户端，或入口链的 Redis 往返带宽成为瓶颈 — 归宿：交付加固专项 — 承接方：届时评估 | 交付加固专项 |
-| OD-21 | **批量上传的单请求上限由名义 20 GB 收至 512 MiB，且三层上限都只约束单请求** — 描述：应用层 `MAX_BATCH_SIZE` 允许单批 20 GB，但批量端点把每个文件整体读入内存（`document_upload.py:230`，超过 1 MiB 的表单文件还先落盘到 `/tmp`），容器内存上限 4 GiB——网关按应用实际可处理的量取 512 MiB（可配，`GATEWAY_MAX_BODY_BYTES_BATCH`），更大的批量须拆成多个请求或走分片接口。三层上限都不约束并发：同一账号并发发送多个大请求的总内存与 `/tmp` 占用不受网关约束（安装包 compose 没有 `/tmp` 的 tmpfs，k3s 的 `/tmp` 是无 `sizeLimit` 的 emptyDir、也没有 ephemeral-storage 限额）；解析后的堆内存靠上传与批量端点 `metadata` 字段的 65536 字符上限兜底 — 触发条件：批量处理器改为流式处理（或容器内存上限显著提高）时回调该缺省值；并发与临时盘的治理归文档上传治理专项 — 归宿：文档上传治理专项 — 承接方：届时评估 | 文档上传治理专项 |
+| OD-21 | **批量上传的单请求上限由名义 20 GB 收至 512 MiB，且三层上限都只约束单请求** — 描述：应用层 `MAX_BATCH_SIZE` 允许单批 20 GB，但批量端点把每个文件整体读入内存（`document_upload.py:230`——内存峰值约为最大的单个文件；超过 1 MiB 的表单文件先落盘到 `/tmp`，处理器另写一份临时文件（`:238-240`），`/tmp` 占用约为请求体的两倍），容器内存上限 4 GiB——网关按应用实际可处理的量取 512 MiB（可配，`GATEWAY_MAX_BODY_BYTES_BATCH`），更大的批量须拆成多个请求或走分片接口。三层上限都不约束并发：同一账号并发发送多个大请求的总内存与 `/tmp` 占用不受网关约束（安装包 compose 没有 `/tmp` 的 tmpfs，k3s 的 `/tmp` 是无 `sizeLimit` 的 emptyDir、也没有 ephemeral-storage 限额）；解析后的堆内存靠上传与批量端点 `metadata` 字段的 65536 字符上限兜底 — 触发条件：批量处理器改为流式处理（或容器内存上限显著提高）时回调该缺省值；并发与临时盘的治理归文档上传治理专项 — 归宿：文档上传治理专项 — 承接方：届时评估 | 文档上传治理专项 |
 
 ### 🔧 文档审查修复 Docs Review Fixes [文档审查/修订必选]
 
@@ -1986,6 +1987,68 @@ delivery/sisys-linux-installer/
 
 证伪留痕（Round 3 经推演或实测不成立的疑点）：「有请求体但不带 `Transfer-Encoding` 与 `Content-Length` 可绕过」——HTTP/1.0 与 `Connection: keep-alive` 下体长均为 0，尾随字节按下一请求解析为 400；「不读体即拒引入请求走私」——未读体由 uvicorn 按自身分帧丢弃，夹带的后续请求未被执行；「体量上限误伤探针或浏览器请求」——kubelet 探针约 4 个头、浏览器基线 1.2~2 KB 加约 0.7 KB 的 JWT，远低于 16 KiB；「`CancelledError` 跳过 `finally` 还原」——`BaseException` 不入 `except Exception`，`finally` 照常执行；「`openapi_url=None` 后 `create_app().openapi()` 不可用」——实测仍可用（契约测试不受影响）；「`_decode` 加 `aud` 校验破坏既有 `missing-exp` 用例」——实测仍绿；「既有用例经全量应用打指标端点会被来源网络 403 连坐」——这些用例都用隔离应用；「`1/(1/60)` 越界」——实测恰为 60.0，只有 `(1 − 20/60) ÷ (1/60)` 越界。
 
+**Round 4（2026-12-04，v1.2.3）——51 项：P1×2 + P2×10 + P3×39**
+取证方式：五路独立核对——前半锚点 181 个事件与后半锚点 313 个事件逐条裁定宿主、行号与语义；Round 3 修复的传播完备性（41 条事实、203 处表述位，另以旧口径关键词回扫）；Round 3 新写机制的机理与 TDD 时序（13 组机制对拍真实代码与依赖库，被改动的 12 个循环逐个核对红/绿/变异三阶段）；Round 3 台账 28 行逐行实证、AC 74 条验证标准的承载位与 epics 21 句对账。`source .env` 与 Compose `up -d` 的行为、令牌桶的舍入误差、线性锁的耗时分布、Redis 连接池的回收、表单字段上限均以探针实测，关键结论由主会话独立复现。负发现：494 个锚点中 483 个三项成立；三张台账的自报锚点全部属实；epics 21/21 句有承载位；TDD 时序各循环红绿可达。
+**Round 3 自引入缺陷的形态**：把「`to_dict()` 恒含 `context` 键」推理成「无上下文时为 `null`」而没有实跑（实为 `{}`）；修复 `.env` 回读时钦定了 `source .env`，没有在 `set -euo pipefail` 下用含空格与 `$` 的手写值走一遍；新增的「微秒用例」对它要防的变异没有判别力（两个时间戳的舍入误差相消）；把桶键前缀的职责挪回网关服务之后，没有写明由谁加命名空间。
+对 Round 3 台账的勘误（原行保留）：R3-02 钦定的 `source .env` 不成立（见 R4-02）；R3-09 的「无上下文时为 `null`」不成立，实为 `{}`（见 R4-03）；R3-19 的「`bucket_key` 原样作 Redis 键」缺「由网关服务经 `build_key` 加命名空间」（见 R4-04）；R3-20 的微秒用例对 `tostring` 变异无判别力（见 R4-11）；R3-07 的比值阈值 6 余量偏薄，改为 8（见 R4-47）；R3-25 的「等迁移进入 `exited` 再取退出码」未计入 `up -d` 本身阻塞到迁移结束（见 R4-12）；R3-23 的 `SERVER_IP` 取首个 IPv4 未写「每次重新探测并覆写」与 `pipefail` 下的取值写法（见 R4-49）；R3-24 括号里的样本（带尾随空白、剥离后可解析）不属于「到达应用的不可解析形态」（见 R4-36）；R3-27 的「内存与磁盘都约为请求体大小」应为「内存峰值约为最大的单个文件、`/tmp` 约为请求体的两倍」（见 R4-48）；R3-15 的「7 行」实为 11 行、v1.2.2 脚注的「场景表 15 行」实为 16 行（另 2 行属 R3-16、1 行属 R3-01、2 行属 R3-17）。
+对 Round 1 / Round 2 台账的补勘误（原行保留）：R1-01 与 R2-41 的「回退对端记 WARNING」已被 R3-08 改为「整链不可信按 `0.0.0.0`、仅头缺失时静默」；R2-05 的 `tier` 四值已增 `ip_upload`（R3-04）；R2-19 的解析规则已被 R3-03、R3-08、R3-22 改写；R2-27 的红格「均 404」与 R2-31 同一失实（R3-01）；R2-32 的「耗时比 < 6」先改为取最小值之比（R3-07）、阈值再改 8（R4-47）。
+
+| # | 问题 | 严重度 | 修复方案 |
+|---|------|--------|----------|
+| R4-01 | AC-9、链路接线断言清单与追溯矩阵都声称「网关拒绝计入异常指标」，但 Task 7B 把 `render_error` 钉成两参签名，而计数发生在共享构造函数内部、依赖关键字参数 `metrics`；7D 绿格写「`render_error` 即共享构造函数」，7C 红格只对 500 形态断言计数——按字面实现十类拒绝出口全部不计数，且没有用例会红 | P1 | `render_error` 改为共享构造函数本身、以关键字实参传 `metrics`（`get_metrics()` 的返回值，未提供时为 None）；7C 红格补「每类拒绝出口 `record_exception` 恰调用一次、实参为异常类名与码；`get_metrics` 为 None 时不计数不报错」；7B、7C、7D 与接线断言清单同步 |
+| R4-02 | R3-02 钦定「补缺后 `source .env` 重新取值」——实测 `set -euo pipefail` 下 `source` 对含空格的值报 `command not found`（rc=127）、对 `${未定义变量}` 报 unbound variable（rc=1），对含 `$`、反引号、`;` 的值会展开或执行，而 compose 按字面取值：手改的密码或端口含这类字符时安装中止，或脚本与 compose 取值不一致——恰是「保留手改值」要保障的场景 | P1 | 改为逐键回读（与存在性判定同一行匹配，剥离一层成对引号），明文禁用 `source .env`；`verify_install.sh` 的同款写法随 Task 10C 一并改；变异格补「换成 `source` → 含空格与 `$` 的手写值原样导出」 |
+| R4-03 | `DomainErrorResponse` 的说明写「`context` 无上下文时为 `null`、类型写 `[object, "null"]`」——`DomainError.__init__` 为 `context or {}`，实跑恒为 `{}` | P2 | 改为「`context` 恒为对象，无上下文时为 `{}`（`base_exceptions.py:73`），类型写 `object`」；契约测试的样本说明同步 |
+| R4-04 | 限流键的命名空间归属四处口径不一：R3-19 把 Task 4B 改成「`bucket_key` 原样作 Redis 键」，但 Task 6B 的桶键只写 `ip:<地址>` 等逻辑键、没说经 `build_key` 加命名空间；端口契约与验收清理都写 `sisys:gateway_ratelimit:<层级>:<身份>`——按字面实现真实键缺命名空间，单测全绿而验收的精确键名删除静默失效 | P2 | 统一为「网关服务经 `build_key("gateway_ratelimit", …)` 拼装后传入，限流器原样使用」；Task 4B 红格改为断言 Redis 中的键与传入值逐字相等；端口契约、4B 绿格、测试分类表同步 |
+| R4-05 | AC-12 称「应用容器健康检查打 `/api/v1/system/health`」且「每一条都有对应断言」，但 Task 10 三个红格都没有——compose `:245` 现探应用不存在的 `/health`，经网关落缺省规则得 401，`curl -f` 使容器恒 unhealthy | P2 | Task 10B 红格补该路径并与运行时路由表对账，绿格点名 `:245`，变异格补「改回 `/health`」；立项事实补记该存量缺口 |
+| R4-06 | AC-3 第 3 条的变异实证「移除网关角色路由 → 对账用例必红」没有落位——2B、6A、6B 三个变异格均无角色路由项，Task 11 非 TDD、无变异步 | P2 | 2B 变异补「去掉 `admin-audit` 的角色要求」，6A 变异补「跳过角色路由判定」；AC-3 第 3 条点名承载位 |
+| R4-07 | 追溯矩阵 AC-3 行把「角色判定」标到 6.5-6.8，实际在循环 A 红格 ⑥（6.1-6.4） | P2 | 改为 6.1-6.4，并补 Task 7 的「角色拒绝的响应渲染」 |
+| R4-08 | 实机清单第 5 步的判别有时序孔：认证端点层每 3 秒回补 1 个令牌，连发到 429 之后的 3 次请求若间隔超过 3 秒，正确实现也回 401——而清单把「恢复为 401」当作 Traefik 透传了伪造头的证据并要求追加删头中间件 | P2 | 写明用循环脚本在 1 秒内连发；间隔超过 3 秒得到的 401 不构成反证 |
+| R4-09 | 路由表 `docs` 行的请求体上限写「豁免」，与「文档路由照常经过…请求体上限」（AC 说明、设计要点、6A ②）互斥 | P2 | 路由表改「标准」，2B 红格补该断言 |
+| R4-10 | Round 3 新增的分片上传档（`ip_upload:` 与 `user_upload:` 桶）只有 Task 2B、6B 的纯单测，全量装配下没有任何对账 | P2 | Task 7D 集成红格补三条真实链断言（未认证连发 → `ip_upload` 429；同用户多地址 → `user_upload` 429；标准档不受上传档配额影响） |
+| R4-11 | R3-20 补的「微秒用例」对 `tostring` 变异没有判别力——两个时间戳各舍到 14 位有效数字后误差相消，流逝时间仍是整 20 秒，`retry_after` 不变，变异格的「必红」不成立 | P2 | 改为直接断言「存回的时间戳等于注入时钟」，行为侧另加「带微秒基准前推 49 秒恰放行 1 次」 |
+| R4-12 | Task 10D 按「`up -d` 立即返回、迁移在后台跑」书写——实测 Compose v5.1.0 下 `up -d` 阻塞到迁移结束，迁移失败时直接返回 1、应用停在 `created`；绿格字面把「打印迁移日志」落在成功路径上 | P2 | 红绿两格按实测语义改写：失败分支内打印迁移容器退出码与日志后 `error_exit`，成功返回后只核对退出码为 0；红格补替身 `docker` 的失败样本 |
+| R4-13 | 文件头与 Subtask 12.5 把 `deferred-work.md:461`、`:479` 也称作「归宿为 7-3 的条目」——两条的归宿分别是「等保合规接线专项」与「Story 7-2 审查周期 + OD-5」，只有 `:467` 归 7-3 | P3 | 改为「与 7-3 相关的条目」，12.5 写明另两条只加注交叠子项 |
+| R4-14 | 「`L1CachePort.eval` 是端口上唯一的原子执行原语」——同端口的 `set_nx` 自述保证原子性 | P3 | 改为「唯一的原子『读-改-写』原语」 |
+| R4-15 | 「`Retry-After` 与 `X-RateLimit-*` 全仓零命中」范围过宽——技能知识库与他 Story 文档有字样 | P3 | 限定到 `src/`、`tests/`、`deploy/`、`delivery/`、`docs/api/` |
+| R4-16 | 立项事实第 21 条的 `:65`、`:68-69` 按相对锚规则会读到上一个宿主 `dockerfile.l1`（注释与 WORKDIR 行），内容实际在 `dockerfile.app` | P3 | 写全宿主 |
+| R4-17 | `strategic_archive.py:59` 是裸文件名，仓内两个同名文件（domain 实体文件的 `:59` 是 `created_by`）——共 3 处 | P3 | 写全路径 `src/interfaces/api/strategic_archive.py:59` |
+| R4-18 | `monitoring.py:36-59` 的区间截在 `Response(...)` 调用中间，处理器止于 `:62` | P3 | 改 `:36-62` |
+| R4-19 | 「`ensure_alembic_migration` 只在 `tests/integration/conftest.py:503`」——另有三个验收文件定义同名夹具 | P3 | 改为「只存在于测试基建」并列出 |
+| R4-20 | Subtask 0.5 的勘正指令保留了过期文件名（`session_middleware.py`，实际是 `middleware/session.py`），按字面执行会把错误文件名写回架构文档；两处把 `architecture.md:3664-3669` 称作「附录索引」，实在 §20「架构决策记录 ADR」 | P3 | 改为「`SessionMiddleware` 实际位于 `middleware/session.py`，条目文件名一并勘正」；「附录索引」改「§20 的 ADR-010 条目」 |
+| R4-21 | 渗透测试清单区间 `L2258-2279` 截断——表格 PT-01~PT-22 占 `:2260-2283` | P3 | 改 `L2258-2283` |
+| R4-22 | 「镜像内启动」一行的来源列 `dockerfile.l2:61-64` 是两行 COPY，证明不了 `sisys` 用户、`curl` 与 `src` 未装入虚拟环境 | P3 | 改为 `dockerfile.l1:176-177`、`dockerfile.l1:35`、`dockerfile.l2:37-39` |
+| R4-23 | 项目结构树树形符号不连贯——`middleware/api_gateway.py` 与 `document_upload.py` 被画成 `exception_handlers.py` 的子项 | P3 | 改为三条平级 |
+| R4-24 | 回归面三处未同步或区间不准：`api_app.py:66-67` 仍写「新增一行挂载」（改动面已扩到构造点 `:60` 之前）；`test_session_middleware_wiring.py:37-56` 只含探测路径而处置写了层序断言（`:55-68`）；`test_arch_rest_api.py:180-209` 止于 `TestAuthCoverage` 第三个用例（全类 `:180-238`） | P3 | 逐处改齐 |
+| R4-25 | 批量层上界的跨层断言仍是「不超过 1 GiB」——缺省值已收至 512 MiB，回潮到 1 GiB 时该守卫不红 | P3 | 两处改为「不超过 512 MiB（防回潮守卫，不是余量）」 |
+| R4-26 | 回归面把 `tests/acceptance/test_acceptance_document_upload.py` 列为「经网关后受标准档配额约束」——该文件零处 `create_app()`，夹具用裸 `FastAPI()` 加替身，不经网关，且含分片用例 | P3 | 拆成两行：经网关的集成上传用例 / 隔离应用的验收文件（只受 `metadata` 上限约束） |
+| R4-27 | AC-12 与网络形态表仍写「预检阶段核对网段」——R3-25 已把时点改为「`.env` 的值解析之后、`up -d` 之前」 | P3 | 两处同步 |
+| R4-28 | 追溯矩阵与 Task 头「关联 AC」互不对账：Task 7 对 AC-3、Task 1 对 AC-5、Task 4/5/6 对 AC-9、Task 11 对 AC-12 一侧有另一侧无；AC-6 行未引 6B ⑦（文档开关判定）；Task 2B 已断言各路由的限流层级与上限层级，而 Task 2 头与矩阵 AC-4、AC-5 行没有 Task 2；AC-5 行测试文件列缺两个文件 | P3 | 矩阵六行与 Task 2 头逐处对齐 |
+| R4-29 | 场景表「下游未被调用」的承载层指针高估循环 B（7B 无该断言，仅 7C ②）；场景「普通用户访问管理面」写了验收层不可观测的「不触达应用」而无承载层注记 | P3 | 指针改为循环 C（两处）；场景行改为以「无副作用」为可观测判据并注明承载位 |
+| R4-30 | 拒绝日志的字段清单（AC-9 列了五个）与「路径截断至 512 字符、转义控制字符」（AC-6 第 5 条）只在绿格的实现说明里，红格 ⑦ 只断言「不含令牌」 | P3 | 红格 ⑦ 补六字段与截断、转义断言（`caplog`） |
+| R4-31 | AC-1 第 4 条「`AuthServicePort.verify_token` 调用计数为 0」无显式断言（6A ⑤ 只断言有效令牌下恰一次） | P3 | Task 7D 补「未携带令牌的 401 下 `verify_token` 计数为 0」 |
+| R4-32 | 两条「不改动」约束无测试承载也未注明：既有 `IntrusionDetectionServicePort` 不作为网关的阻断控制、`METRICS_AUTH_ENABLED` 零消费的现状不扩大 | P3 | Task 11.2 补两条守护（网关新增三模块零该端口引用；`auth_enabled` 除定义与装配外零读取），AC 两处注明承载位 |
+| R4-33 | 四处把 compose 环境变量映射表指向 Dev Notes「设计要点」——映射表与网络形态表是其后的两个独立小节 | P3 | 四处改指「Linux 安装包运行契约」「安装包网络与端口形态」 |
+| R4-34 | 「既有用例零改动」（AC-10 第 1 条、8C 红格）与 8A 重构格、回归面的「同步更新缺省值断言用例」相左——实测两处用例逐属性断言，新增带缺省值的字段不会变红 | P3 | 统一为「既有用例零改动，新键的缺省值断言以新增用例承载」 |
+| R4-35 | Task 3A 变异格未覆盖 R3-22 新增的两条断言（`/1` 等价写法、CIDR 列表项剥离空白） | P3 | 变异格补两项；测试分类表同步 |
+| R4-36 | 「声明长度不可解析 → 411」传播不全：未进 AC-5 的 Then 列表与设计要点；AC-5 第 7 条括号里的样本（带尾随空白、剥离后可解析）不属于「到达应用的不可解析形态」；「解析失败」覆盖不到负的声明长度（`int('-1')` 解析成功，负值不触发超限判定） | P3 | Then 列表与设计要点补该规则；第 7 条改为「不依赖解析器行为的兜底分支」；适配器判定补「或结果为负」，7B 变异同步 |
+| R4-37 | AC-6 对非法可信代理列表的判据写窄（「等价于全信任的写法」），规格与测试的口径是「前缀长度小于 8/16 即非法」 | P3 | AC-6 改为同一口径 |
+| R4-38 | Round 3 把碰撞概率「不足千分之一」改成「约千分之一」且无台账行——配额敏感地址都取自约 13 万个地址的保留段，量级在万分之一 | P3 | 恢复为「不足千分之一」并写明推算依据 |
+| R4-39 | Task 10C、10D 变异格未覆盖 Round 3 新增的断言（空值键补缺、逐键回读、`SERVER_IP` 取 IPv4；迁移容器不存在即退出） | P3 | 两个变异格补齐 |
+| R4-40 | 仅含空白的 `X-Forwarded-For` 头值分支未定——「头为空 → 静默取对端」与「剥离后为空串的项按不可解析处理」对同一输入结论相反 | P3 | 钉「为空」= 全部头值剥离首尾空白后为空串（视同缺失）；值形如逗号的按不可解析项处理 |
+| R4-41 | 范围边界未随 OD-21 补「并发与临时盘治理」 | P3 | 补齐 |
+| R4-42 | 「每 49 秒 1 个令牌」用例的速率构造未钉——写成 `(60 / 49) / 60` 时 `49 ×` 该值精确等于 1.0，朴素实现也能通过 | P3 | 红格写明 `refill_tokens_per_second=1 / 49`（AC-4 同步） |
+| R4-43 | 「每场景重建应用泄漏一个池」与实测不符——不关池只是不随驱逐显式关闭，靠垃圾回收兜底，每次发一条 `ResourceWarning`，套接字不累积 | P3 | 三处措辞改准（规定的 `await close()` 保留） |
+| R4-44 | 上传层缺省的跨层下界取小了——`max_length` 按字符计，UTF-8 下一个字符最多 4 字节，应为 `4 × 65536` 加封装余量 | P3 | 两处改为 `+ 4 × 65536 + 64 KiB` |
+| R4-45 | Task 2B 把桶名（`ip_upload:` 与 `user_upload:`）写进领域层断言——路由表只承载「限流层级」，桶键由网关服务拼装 | P3 | 改为「限流层级为分片上传档（Task 6B 据此取桶）」 |
+| R4-46 | 可信代理多级链样本未写可信表与期望值——缺省可信表下「取最右一项」的朴素实现也通过；「任一项」的范围（先对全部项解析再选取）与坏项位置未钉 | P3 | 样本写明「可信表含 `10.0.0.0/8` → 取 `203.0.113.9`」；AC-6 与 7B 补解析顺序与坏项位置 |
+| R4-47 | 线性锁的比值阈值 6 余量偏薄——满载 30 轮里最小值比最高到 5.7（线性约 4，二次约 16） | P3 | 阈值改 8（AC-5、Task 5A） |
+| R4-48 | 批量端点的资源口径不准：内存峰值约为最大的单个文件而不是整个请求体；处理器另写一份临时文件，`/tmp` 占用约为请求体的两倍 | P3 | 配置表、设计要点、OD-21 三处改准 |
+| R4-49 | 两处安装脚本细节：`SERVER_IP` 是宿主事实，走「保留既有值」会在地址变化后打印陈旧地址；「没有 IPv4 则取 `127.0.0.1`」的过滤管道无匹配时返回非零，`set -e` 下取值即中止 | P3 | `SERVER_IP` 每次重新探测并覆写；取值以条件形式书写 |
+| R4-50 | 安装脚本「行为断言」的载体未写明——脚本末尾是 `main "$@"`，不能直接 `source`，仓内也没有执行安装脚本的先例 | P3 | 写明载体：去掉末行后在子 shell 内加载函数定义、在临时目录调用，外部命令以 PATH 前置的替身顶替 |
+| R4-51 | 「再次清缓存在 `monkeypatch` 撤销之后」只靠文字约定，缺结构性保证 | P3 | 清缓存的夹具请求 `monkeypatch` 并在 teardown 开头显式 `monkeypatch.undo()` |
+
+证伪留痕（Round 4 经复核不成立、降级或不改判的疑点）：「批量层上界守卫 1 GiB 是覆盖缺口」——Task 3A 已精确断言缺省值 512 MiB，回潮在那里必红，跨层断言只是守卫偏松，按 P3 处置；「`kustomization.yaml`、`uninstall.sh` 应列入待修改文件」——Task 9 对前者只做解析断言（重复的 `patches:` 键登记 OD-17），Task 10C 对后者只做 `bash -n`；卸载走 `docker compose down`（完整模式带 `--remove-orphans`），已退出的迁移容器与项目网络随之清除，不需要改；「锚点预筛脚本的宿主推断」——未解析锚点被挂到相邻文件的 60 余处是工具误判，逐条人工定宿主后全部属实；「Task 2A 绿格未点名三个值对象模块」——路径在 SDD 数据模型表（单一事实源），按类名指代不构成歧义。观察项（未改动）：`ipaddress.ip_address` 接受带区域标识的地址（如 `fe80::1%eth0`），归一后区域标识消失、成员判断不抛错；迁移容器挂起时 `up -d` 不返回，安装脚本被中断后可重跑，`--wait-timeout` 是否覆盖该依赖条件未实测。
+
 ---
 
 ### 🔍 代码审查发现 Review Findings [代码审查/修正必选]
@@ -2016,10 +2079,11 @@ delivery/sisys-linux-installer/
 
 ---
 
-**故事版本/Story Version:** v1.2.2
+**故事版本/Story Version:** v1.2.3
 **创建日期/Created:** 2026-11-30
 **最后更新/Last Updated:** 2026-12-04
 **更新说明/Description:**
+- v1.2.3: 文档审查 Round 4（2026-12-04；锚点存续核对 + 传播完备性 + 机理与 TDD 时序 + 台账与覆盖面对账）——51 项：P1×2 + P2×10 + P3×39，无 P0。P1：①AC-9「拒绝计入异常指标」与 Task 7B 钉死的 `render_error` 两参签名对不上——计数只在共享构造函数内按关键字参数 `metrics` 发生，改为以关键字实参传 `metrics` 并补十类出口的计数断言；②Round 3 钦定的 `source .env` 在 `set -euo pipefail` 下对含空格或 `$` 的手写值会中止、展开或执行——改为逐键回读。P2：`context` 无上下文时为 `{}` 而非 `null`；限流键命名空间归属；应用容器健康检查路径无断言；角色路由变异实证；矩阵 AC-3 行循环标错；实机清单第 5 步的令牌回补时序孔；文档路由请求体上限互斥；分片上传档真实链零测试；微秒用例无判别力；`up -d` 阻塞语义。P3：锚点宿主与区间 10 处、回归面与矩阵同步、变异格补齐、口径修正 20 余处。
 - v1.2.2: 文档审查 Round 3（2026-12-04；增量面走查 + 29 场景三轴推演 + 新机制安全边界）——28 项：P1×6 + P2×11 + P3×11，无 P0。P1：①文档关闭时「四条路径均 404」与第四条走缺省规则需认证互斥——改为三条 404、`/docs/oauth2-redirect` 未认证 401；②`.env`「只补缺失键」补既有值回读与三处边界；③`X-Forwarded-For` 切分剥离空白并合并多个头行（否则多级链整链回退、全部坍缩）；④分片上传档只覆盖分片上传路由（`ip_upload:` 与 `user_upload:` 桶），单文件、批量与归档取标准档；⑤上传与批量端点的 `metadata` 加 65536 字符上限（Task 7 新增循环 E），三层上限明确为单请求上限，批量层缺省由 1 GiB 收至 512 MiB；⑥清单例缓存前先关 Redis 连接池。P2：线性锁取最小耗时之比；整链不可信按 `0.0.0.0` 处理；`DomainErrorResponse` 补 `context: null` 与 `cause`；实机清单两处判别修正；接线函数调用前移到 `FastAPI(...)` 构造点之前；Task 2C/6A/7B 的红格与判定层修正；场景表 15 行钉死配额、地址与断言口径。
 - v1.2.1: 文档审查 Round 2（2026-12-04；回归核查 + 组合交互面 + 增量面走查 + 安全复审 + 边界枚举）——49 项：P0×3 + P1×15 + P2×18 + P3×13。P0：①一次性迁移服务的命令改为 `python -m alembic`——镜像依赖以 `--no-root` 安装，直接调可执行文件必报 `No module named 'src'`；②`setup_env_file()` 不再覆写已存在的 `.env`——否则 Round 1 的镜像拉取修复落空、失败重跑会重置数据库密码；③新增 `DomainErrorResponse`——既有 `ErrorResponse` 是 `detail` 形态且被 RBAC 契约测试硬锁。P1：`chunked` 统一为「带 `Transfer-Encoding` 头即拒」（h11 实现会把两头并存的请求放行到应用）；429 的 `context` 增 `reset_at`；用户层增设上传档配额（`GATEWAY_*` 16 键）；批量层缺省由 20 GiB 收至 1 GiB（OD-21）；Task 2/7/8 的时序、变异方向与断言可满足性修复；追溯矩阵重写；Traefik 对外端口绑 IPv4；验收地址分两段。范围扩展两项仍为「待追认」。
 - v1.2.0: 文档审查 Round 1（2026-11-30 起稿、2026-12-04 提交；D1 四视角代码调研 + D2 三视角审查 + 业界对标）——72 项：P0×3 + P1×18 + P2×41 + P3×10。P0：①可信代理缺省含全部内网段，安装包拓扑下内网客户端坍缩为代理地址——缺省改仅回环，安装包固定网段 + Traefik 静态地址 + 显式可信代理，REST 启动加 `--no-proxy-headers`；②安装脚本硬编码拉取 `sisys/app:latest`——改按 `.env` 组装并补 RabbitMQ 镜像；③安装包无 schema 迁移——镜像打入 alembic 目录 + 一次性迁移服务。P1：请求体上限三层对齐应用契约并新增 411 拒绝分块请求（异常族六类、`GATEWAY_*` 14 键）；限流前体量上限；注入特征集可满足化；admin 门对账、端口声明层时序、契约门禁判定、契约目录零服务依赖等可实施性修复；验收判别力修复（紧配额钉补充速率、`context.stage` 判别、全链恰一次、`ASGITransport(client=…)` 载体、admin 令牌先例、`198.18.0.0/15` 地址隔离）。范围扩展两项（数据库迁移、基础设施端口只绑回环）在「用户裁定」第 9 条标「待追认」。验收场景 28 → 29；Task 0 收窄为纯规范与契约测试，Task 2 新增循环 C（端口声明层）。
