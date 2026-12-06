@@ -13,8 +13,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from src.composition_root import session_middleware_wiring
+from src.composition_root import api_gateway_wiring, session_middleware_wiring
 from src.interfaces.api.exception_handlers import register_exception_handlers
+from src.interfaces.api.middleware.api_gateway import ApiGatewayMiddleware
 from src.interfaces.api.middleware.exception_context import ExceptionContextMiddleware
 from src.interfaces.api.middleware.session import SessionMiddleware
 
@@ -57,13 +58,18 @@ def create_app() -> FastAPI:
     Returns:
         带 lifespan 管理的 FastAPI 实例
     """
-    app = FastAPI(lifespan=_lifespan)
+    # 网关接线先于应用构造：文档开关须在构造应用时决定（四条文档路由的注册以 openapi_url 为条件）
+    gateway_wiring = api_gateway_wiring()
+    app = FastAPI(lifespan=_lifespan, openapi_url="/openapi.json" if gateway_wiring["config"].docs_enabled else None)
     # 注册中间件（Starlette add_middleware 为 insert(0)——user_middleware 列表序
     # = 外层优先；ExceptionContextMiddleware 后添加保持最外层，SessionMiddleware
     # 处于其内层管理请求事务边界：成功 commit / 异常 rollback / finally
     # close+reset（与 UoW 经 in_transaction() 共存）——infra 依赖绑定经组合根
     # session_middleware_wiring 注入（interfaces→infrastructure 零直接依赖）
     app.add_middleware(SessionMiddleware, **session_middleware_wiring())
+    # 网关居中：拒绝响应取 ExceptionContext 提供的 request_id 经共享构造函数渲染，且在会话开启之前判定
+    # （Story 7-3——端口 getter 与配置经组合根 api_gateway_wiring 注入，装配期零解析）
+    app.add_middleware(ApiGatewayMiddleware, **gateway_wiring)
     app.add_middleware(ExceptionContextMiddleware)
 
     # ------------------------------------------------------------------

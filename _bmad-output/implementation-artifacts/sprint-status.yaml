@@ -28,7 +28,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-03-11
-last_updated: 2026-11-30  # Story 7-3 API Gateway 统一入口立项（ready-for-dev；来源 FR-UI-03/ADR-010、Story 1-12 阻塞项、7-2 审查留项归宿项）
+last_updated: 2026-12-06  # Story 7-3 API Gateway 统一入口 dev-story 完成、AC-12 实机验收通过（review）
 project: sisys
 project_key: NOKEY
 tracking_system: file-system
@@ -195,7 +195,7 @@ development_status:
   epic-7: in-progress
   7-1-cli-command-interface: done
   7-2-rest-api-interface: done
-  7-3-api-gateway-unified-entry: ready-for-dev  # API Gateway 统一入口（进程内网关：默认拒绝路由/经认证服务单点的统一认证/三层令牌桶限流/请求校验与注入检测；整改 api_security_service 幽灵端口；2026-11-30 立项；同日 v1.1.0 并入镜像入口（显式占位开关）、令牌与密钥加固、Linux 安装包收口与 k3s 清单口径——用户裁定）
+  7-3-api-gateway-unified-entry: review  # API Gateway 统一入口（2026-12-06 dev-story 完成：Task 0–12，AC-12 实机验收已通过；待代码审查）
   7-4-health-dashboard: backlog
   7-5-accessibility-design-wcag: backlog
   7-6-api-contract-testing-openapi: backlog

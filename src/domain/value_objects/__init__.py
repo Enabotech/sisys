@@ -5,7 +5,6 @@
 """
 
 from src.domain.value_objects.api_security_result import (
-    AuthValidationResult,
     InjectionDetectionResult,
     RateLimitResult,
 )
@@ -48,6 +47,8 @@ from src.domain.value_objects.document_version import (
     DocumentVersionSnapshot,
 )
 from src.domain.value_objects.flow_status import FlowStatus
+from src.domain.value_objects.gateway_decision import GatewayDecision
+from src.domain.value_objects.gateway_request import GatewayRequest
 from src.domain.value_objects.intrusion_detection_result import (
     AttackDetectionResult,
     IntrusionStats,
@@ -79,6 +80,7 @@ from src.domain.value_objects.parsed_document import (
     ParsedPage,
     ParsedTable,
 )
+from src.domain.value_objects.rate_limit_policy import TokenBucketPolicy
 from src.domain.value_objects.semantic_chunk import (
     ChunkBoundaryType,
     ChunkingConfig,
@@ -109,7 +111,6 @@ from src.domain.value_objects.upload_limits import (
 __all__ = [
     "ARCHIVE_EXTENSIONS",
     "AttackDetectionResult",
-    "AuthValidationResult",
     "AutoTriggerContext",
     "BackupResult",
     "BackupStatus",
@@ -131,6 +132,8 @@ __all__ = [
     "EncryptionVerificationResult",
     "EscapeAttempt",
     "FlowStatus",
+    "GatewayDecision",
+    "GatewayRequest",
     "InjectionDetectionResult",
     "IntegrityResult",
     "ISOLATION_POLICIES",
@@ -175,6 +178,7 @@ __all__ = [
     "ChunkingProfile",
     "IndexLevel",
     "SUPPORTED_FORMATS",
+    "TokenBucketPolicy",
     "TokenPayload",
     "UDMRTask",
     "utc_now_after",

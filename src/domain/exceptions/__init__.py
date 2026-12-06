@@ -86,6 +86,14 @@ from src.domain.exceptions.external_exceptions import (
     UnknownError,
 )
 from src.domain.exceptions.financial_exceptions import FinancialCalculationError
+from src.domain.exceptions.gateway_exceptions import (
+    GatewayError,
+    GatewayInjectionDetectedError,
+    GatewayLengthRequiredError,
+    GatewayMalformedRequestError,
+    GatewayPayloadTooLargeError,
+    GatewayRateLimitedError,
+)
 from src.domain.exceptions.hybrid_search_exceptions import HybridSearchError
 from src.domain.exceptions.layered_retrieval_exceptions import (
     LayeredRetrievalError,
@@ -367,6 +375,14 @@ __all__ = [
     "ReportEvidenceStorageError",
     "BrandTemplateValidationError",
     "BrandTemplateStorageError",
+    # 网关异常（Story 7-3 API 网关统一入口——500 兜底父类[400] + 501 限流[429] +
+    # 502 请求不规范[400] + 503 注入命中[403] + 504 请求体过大[413] + 505 需要长度[411]）
+    "GatewayError",
+    "GatewayRateLimitedError",
+    "GatewayMalformedRequestError",
+    "GatewayInjectionDetectedError",
+    "GatewayPayloadTooLargeError",
+    "GatewayLengthRequiredError",
     # 档案管理异常
     "ArchiveNotFoundError",
     "ArchiveConflictError",

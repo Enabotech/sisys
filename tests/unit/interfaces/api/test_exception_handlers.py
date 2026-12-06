@@ -17,9 +17,11 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI, status
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from pydantic import ValidationError as PydanticValidationError
 
+from src.application.ports.exception_metrics_port import ExceptionMetricsPort
 from src.domain.exceptions import (
     AgentConfigError,
     AgentEvaluationError,
@@ -60,6 +62,7 @@ from src.domain.exceptions import (
     DictionaryNotFoundError,
     DictionaryVersionConflictError,
     DocumentVersionConflictError,
+    DomainError,
     DriftDetectionError,
     EntityBusinessRuleError,
     EntityExtractionError,
@@ -71,6 +74,12 @@ from src.domain.exceptions import (
     ExecutionError,
     ExternalException,
     FinancialCalculationError,
+    GatewayError,
+    GatewayInjectionDetectedError,
+    GatewayLengthRequiredError,
+    GatewayMalformedRequestError,
+    GatewayPayloadTooLargeError,
+    GatewayRateLimitedError,
     HybridSearchError,
     InsufficientTokenError,
     InvalidStateError,
@@ -160,6 +169,7 @@ from src.interfaces.api.exception_handlers import (
     EXCEPTION_HTTP_MAP,
     ExceptionHandlers,
     _get_http_status,
+    build_domain_error_response,
     register_exception_handlers,
 )
 
@@ -389,9 +399,25 @@ class TestExceptionHttpMap:
             ReportEvidenceStorageError,  # 493 — Story 6.5b PDF 报告 L4 证据归档失败（500）
             BrandTemplateValidationError,  # 494 — Story 6.11 品牌模板校验伞形（400）
             BrandTemplateStorageError,  # 495 — Story 6.11 品牌配置持久化失败（500）
+            # 网关异常族（Story 7-3——gateway 子域 500-505）
+            GatewayError,
+            GatewayRateLimitedError,
+            GatewayMalformedRequestError,
+            GatewayInjectionDetectedError,
+            GatewayPayloadTooLargeError,
+            GatewayLengthRequiredError,
             UnknownError,
         }
         assert set(EXCEPTION_HTTP_MAP.keys()) == expected_types
+
+    def test_gateway_exception_http_map_values(self):
+        """验证网关异常族六类值级映射（Story 7-3——改挂状态码即红）：兜底父类 400、429、400、403、413、411."""
+        assert EXCEPTION_HTTP_MAP[GatewayError] == status.HTTP_400_BAD_REQUEST
+        assert EXCEPTION_HTTP_MAP[GatewayRateLimitedError] == status.HTTP_429_TOO_MANY_REQUESTS
+        assert EXCEPTION_HTTP_MAP[GatewayMalformedRequestError] == status.HTTP_400_BAD_REQUEST
+        assert EXCEPTION_HTTP_MAP[GatewayInjectionDetectedError] == status.HTTP_403_FORBIDDEN
+        assert EXCEPTION_HTTP_MAP[GatewayPayloadTooLargeError] == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+        assert EXCEPTION_HTTP_MAP[GatewayLengthRequiredError] == status.HTTP_411_LENGTH_REQUIRED
 
     def test_checkpoint_exception_http_map_values(self):
         """验证 483→500 / 484→409 值级映射（Story 6.3——改挂状态码即红）。"""
@@ -596,6 +622,36 @@ class TestDomainExceptionHttpIntegration:
         assert resp.status_code == status.HTTP_401_UNAUTHORIZED
         assert resp.headers.get("www-authenticate", "").lower() == "bearer"
         assert resp.headers.get("x-error-code", "") == "EXCEPTION_205"
+
+    @pytest.mark.parametrize(
+        "case,expected_status,expected_code",
+        [
+            ("rate-limited", status.HTTP_429_TOO_MANY_REQUESTS, "EXCEPTION_501"),
+            ("malformed", status.HTTP_400_BAD_REQUEST, "EXCEPTION_502"),
+            ("injection", status.HTTP_403_FORBIDDEN, "EXCEPTION_503"),
+            ("payload-too-large", status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "EXCEPTION_504"),
+            ("length-required", status.HTTP_411_LENGTH_REQUIRED, "EXCEPTION_505"),
+        ],
+    )
+    def test_gateway_exceptions_render_status_and_code(self, case, expected_status, expected_code):
+        """网关异常族经统一处理器渲染：状态码与 X-Error-Code / error.code 逐一对应（Story 7-3）."""
+        exc = {
+            "rate-limited": lambda: GatewayRateLimitedError(
+                tier="user", limit=5, retry_after=60, reset_at="2026-12-05T00:01:00Z"
+            ),
+            "malformed": lambda: GatewayMalformedRequestError(stage="path_validation"),
+            "injection": GatewayInjectionDetectedError,
+            "payload-too-large": lambda: GatewayPayloadTooLargeError(limit=2097152),
+            "length-required": lambda: GatewayLengthRequiredError(limit=2097152),
+        }[case]()
+        client = self._make_app_with_exc(exc)
+        resp = client.get("/test")
+        assert resp.status_code == expected_status
+        assert resp.headers.get("x-error-code", "") == expected_code
+        body = resp.json()
+        assert body["error"]["code"] == expected_code
+        assert body["error"]["context"] == exc.context
+        assert "request_id" in body
 
     def test_conflict_returns_409(self):
         """验证 ConflictError 返回 409."""
@@ -997,6 +1053,218 @@ class TestToDictFailureFallback:
         resp = client.get("/test")
         error = resp.json()["error"]
         assert len(error["message"]) <= 500
+
+
+# ---------------------------------------------------------------------------
+# 共享错误响应构造 build_domain_error_response（异常处理器与网关中间件共用）
+# ---------------------------------------------------------------------------
+
+
+def _make_state_request(request_id: str) -> MagicMock:
+    """创建携带 request_id 状态的 mock Request 对象."""
+    request = MagicMock()
+    request.state.request_id = request_id
+    return request
+
+
+def _body_of(resp: JSONResponse) -> dict[str, Any]:
+    """同步解析 JSONResponse 的响应体."""
+    return asyncio.run(_parse_json_response(resp))
+
+
+class TestBuildDomainErrorResponse:
+    """验证共享错误响应构造 build_domain_error_response 的错误体、响应头与计数."""
+
+    def test_body_mirrors_to_dict_with_request_id(self):
+        """验证错误体为 {error: to_dict(), request_id}，状态码取自映射表."""
+        exc = NotFoundError("resource x")
+        resp = build_domain_error_response(exc, "req-shared-7")
+        assert resp.status_code == status.HTTP_404_NOT_FOUND
+        assert _body_of(resp) == {"error": exc.to_dict(), "request_id": "req-shared-7"}
+
+    def test_x_error_code_header(self):
+        """验证响应头携带 X-Error-Code."""
+        resp = build_domain_error_response(NotFoundError("gone"), "req-shared-1")
+        assert resp.headers["x-error-code"] == "EXCEPTION_202"
+
+    def test_x_error_code_falls_back_when_code_missing(self):
+        """验证异常 code 为空时 X-Error-Code 回退为 EXCEPTION_999."""
+        exc = BaseException("unknown issue")
+        exc.code = None
+        resp = build_domain_error_response(exc, "req-shared-1")
+        assert resp.headers["x-error-code"] == "EXCEPTION_999"
+
+    def test_401_adds_www_authenticate_bearer(self):
+        """验证 401 响应携带 WWW-Authenticate: Bearer."""
+        resp = build_domain_error_response(AuthenticationError("bad token"), "req-shared-1")
+        assert resp.status_code == status.HTTP_401_UNAUTHORIZED
+        assert resp.headers["www-authenticate"] == "Bearer"
+
+    def test_non_401_has_no_www_authenticate(self):
+        """验证非 401 响应不带 WWW-Authenticate."""
+        resp = build_domain_error_response(NotFoundError("gone"), "req-shared-1")
+        assert "www-authenticate" not in resp.headers
+
+    def test_429_with_positive_integer_retry_after_adds_retry_after_header(self):
+        """验证 429 且 context.retry_after 为正整数时追加 Retry-After（值与 context 相等）."""
+        exc = GatewayRateLimitedError(tier="ip", limit=100, retry_after=30, reset_at="2026-12-05T00:01:00Z")
+        resp = build_domain_error_response(exc, "req-shared-1")
+        assert resp.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert resp.headers["retry-after"] == "30"
+        assert resp.headers["x-error-code"] == "EXCEPTION_501"
+
+    def test_429_without_retry_after_has_no_header(self):
+        """验证 429 但 context 无 retry_after 时不带 Retry-After（既有出站限流语义不变）."""
+        resp = build_domain_error_response(DataSourceRateLimitError("newsapi quota"), "req-shared-1")
+        assert resp.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert "retry-after" not in resp.headers
+
+    @pytest.mark.parametrize("retry_after", [0, -5, "30", 1.5, True, None])
+    def test_429_with_non_positive_integer_retry_after_has_no_header(self, retry_after):
+        """验证 retry_after 非正整数（零/负/字符串/浮点/布尔/None）时不带 Retry-After."""
+        exc = DataSourceRateLimitError("quota", context={"retry_after": retry_after})
+        resp = build_domain_error_response(exc, "req-shared-1")
+        assert resp.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert "retry-after" not in resp.headers
+
+    def test_non_429_with_retry_after_has_no_header(self):
+        """验证非 429 响应即使 context 含 retry_after 也不带 Retry-After."""
+        exc = ValidationError("bad", context={"retry_after": 5})
+        resp = build_domain_error_response(exc, "req-shared-1")
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST
+        assert "retry-after" not in resp.headers
+
+    def test_to_dict_failure_falls_back_to_manual_serialization(self):
+        """验证 to_dict() 抛错时回退为手工序列化（code/消息/context/cause）."""
+        exc = StorageError("storage fail", cause=ValueError("original error"))
+
+        def broken_to_dict():
+            raise RuntimeError("serialization failed")
+
+        exc.to_dict = broken_to_dict
+        resp = build_domain_error_response(exc, "req-shared-1")
+        error = _body_of(resp)["error"]
+        assert error["code"] == "EXCEPTION_103"
+        assert error["message"] == "storage fail"
+        assert error["context"] == {}
+        assert error["cause"] == {"type": "ValueError", "message": "original error"}
+
+    def test_metrics_records_exception_once_with_type_and_code(self):
+        """验证传入 metrics 时按（类型名, code）计数恰一次."""
+        metrics = mock.Mock(spec=ExceptionMetricsPort)
+        build_domain_error_response(NotFoundError("x"), "req-shared-1", metrics=metrics)
+        metrics.record_exception.assert_called_once_with("NotFoundError", "EXCEPTION_202")
+
+    def test_metrics_none_does_not_record(self):
+        """验证未提供 metrics 时正常构造、不计数."""
+        resp = build_domain_error_response(NotFoundError("x"), "req-shared-1", metrics=None)
+        assert resp.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_metrics_records_none_code_when_code_missing(self):
+        """验证异常 code 为空时以 None 计数（与处理器既有口径一致；BaseException 别名的类真名为 DomainError）."""
+        exc = BaseException("unknown issue")
+        exc.code = None
+        metrics = mock.Mock(spec=ExceptionMetricsPort)
+        build_domain_error_response(exc, "req-shared-1", metrics=metrics)
+        metrics.record_exception.assert_called_once_with("DomainError", None)
+
+
+class TestHandlerUsesSharedBuilder:
+    """验证 _handle_exception 经共享构造函数产出响应且每个异常只计数一次."""
+
+    def _app_with_route(self, exc: BaseException, metrics: ExceptionMetricsPort | None = None) -> FastAPI:
+        """创建注册了异常处理器与异常抛出路由的应用."""
+        app = FastAPI()
+        register_exception_handlers(app, metrics)
+
+        @app.get("/test")
+        def route():
+            raise exc
+
+        return app
+
+    def test_handler_delegates_to_shared_builder(self):
+        """验证处理器把领域异常交给共享构造函数，HTTP 响应体即其产物."""
+        from src.interfaces.api import exception_handlers as module
+
+        app = self._app_with_route(NotFoundError("delegated"))
+        with mock.patch.object(module, "build_domain_error_response", wraps=module.build_domain_error_response) as spy:
+            resp = TestClient(app, raise_server_exceptions=False).get("/test")
+
+        spy.assert_called_once()
+        raised, request_id = spy.call_args.args
+        assert isinstance(raised, NotFoundError)
+        assert request_id == "unknown"
+        assert spy.call_args.kwargs["metrics"] is None
+        assert resp.status_code == status.HTTP_404_NOT_FOUND
+        rebuilt = build_domain_error_response(raised, request_id, **spy.call_args.kwargs)
+        assert resp.json() == _body_of(rebuilt)
+
+    def test_handler_passes_metrics_and_records_exactly_once(self):
+        """验证处理器以关键字实参传入 metrics，且每个异常只计数一次（不双计）."""
+        from src.interfaces.api import exception_handlers as module
+
+        metrics = mock.Mock(spec=ExceptionMetricsPort)
+        app = self._app_with_route(NotFoundError("once"), metrics)
+        with mock.patch.object(module, "build_domain_error_response", wraps=module.build_domain_error_response) as spy:
+            TestClient(app, raise_server_exceptions=False).get("/test")
+
+        assert spy.call_args.kwargs["metrics"] is metrics
+        metrics.record_exception.assert_called_once_with("NotFoundError", "EXCEPTION_202")
+
+    def test_locked_branch_keeps_own_response_and_single_count(self):
+        """验证 HTTP 423 Locked 分支不经共享构造函数，且仍只计数一次."""
+        from src.interfaces.api import exception_handlers as module
+
+        metrics = mock.Mock(spec=ExceptionMetricsPort)
+        exc = AuthenticationError("locked", context={"locked": True})
+        app = self._app_with_route(exc, metrics)
+        with mock.patch.object(module, "build_domain_error_response", wraps=module.build_domain_error_response) as spy:
+            resp = TestClient(app, raise_server_exceptions=False).get("/test")
+
+        spy.assert_not_called()
+        assert resp.status_code == status.HTTP_423_LOCKED
+        metrics.record_exception.assert_called_once_with("AuthenticationError", "EXCEPTION_205")
+
+    def test_429_renders_retry_after_through_http(self):
+        """验证 429 领域异常经 HTTP 路径携带 Retry-After 与 X-Error-Code."""
+        exc = GatewayRateLimitedError(tier="user", limit=5, retry_after=12, reset_at="2026-12-05T00:01:00Z")
+        resp = TestClient(self._app_with_route(exc), raise_server_exceptions=False).get("/test")
+        assert resp.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert resp.headers["retry-after"] == "12"
+        assert resp.headers["x-error-code"] == "EXCEPTION_501"
+        assert resp.json() == {"error": exc.to_dict(), "request_id": "unknown"}
+
+
+class TestSharedBuilderPreservesHandlerOutput:
+    """既有异常经共享构造函数与经处理器产出的响应逐字段相等（零变化锁定）."""
+
+    @pytest.mark.parametrize(
+        "make_exc",
+        [
+            pytest.param(lambda: NotFoundError("missing"), id="not-found-404"),
+            pytest.param(lambda: ValidationError("bad input"), id="validation-400"),
+            pytest.param(lambda: PermissionDeniedError("no"), id="forbidden-403"),
+            pytest.param(lambda: AuthenticationError("bad token"), id="unauthorized-401"),
+            pytest.param(lambda: ConflictError("dup"), id="conflict-409"),
+            pytest.param(lambda: BusinessRuleViolationError("rule"), id="business-rule-422"),
+            pytest.param(lambda: StorageError("storage failed", cause=ValueError("db refused")), id="storage-500-with-cause"),
+            pytest.param(lambda: DataSourceRateLimitError("quota"), id="rate-limited-429"),
+            pytest.param(lambda: ServiceUnavailableError("down"), id="unavailable-503"),
+            pytest.param(lambda: UnknownError("oops"), id="unknown-500"),
+        ],
+    )
+    def test_builder_output_equals_handler_output(self, make_exc):
+        """验证同一异常经两条路径产出的状态码、错误体与响应头逐字段相等."""
+        exc = make_exc()
+        app = FastAPI()
+        register_exception_handlers(app)
+        handler = app.exception_handlers[DomainError]
+        from_handler = asyncio.run(handler(_make_state_request("req-zero-diff"), exc))
+        built = build_domain_error_response(exc, "req-zero-diff")
+        assert built.status_code == from_handler.status_code
+        assert _body_of(built) == _body_of(from_handler)
+        assert dict(built.headers) == dict(from_handler.headers)
 
 
 # ---------------------------------------------------------------------------

@@ -17,6 +17,7 @@ from src.domain.exceptions import NotFoundError, PermissionDeniedError
 from src.domain.ports.auth_service import AuthenticationError, AuthServicePort
 from src.domain.ports.permission_service import PermissionServicePort
 from src.domain.value_objects.token_payload import TokenPayload
+from src.interfaces.api.auth_context import get_published_auth_result
 from src.interfaces.api.shared_models import ErrorResponse
 
 
@@ -193,6 +194,9 @@ def get_current_user_dependency(
         """
         if not token:
             raise AuthenticationError(message="Not authenticated")
+        published = get_published_auth_result(token)
+        if published is not None:
+            return published
         try:
             payload = await auth_service.verify_token(token)
         except AuthenticationError:

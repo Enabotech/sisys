@@ -217,6 +217,20 @@ CODE_RANGES: dict[str, tuple[int, int]] = {
     #   分立；500 语义；并发双 INSERT 撞 UNIQUE 的 IntegrityError 防御归仓储)
     # 490-493 语义归属 business（报告失败是调用方可处理结果）；494/495 6-11 实占；496-499 预留 report 域
     "report": (490, 499),
+    # 网关子域（500-509）—— Story 7-3 API 网关统一入口新开 1 批 6 个
+    # （report 段 490-499 之后十代开段先例第十段：5xx 段此前全空——网关拒绝是入口层的
+    #  独立语义[调用方的请求不被接受]，与报告/规划等业务域语义分立）:
+    # EXCEPTION_500 GatewayError (Story 7-3, 网关拒绝兜底父类——不直接抛出；400 语义)
+    # EXCEPTION_501 GatewayRateLimitedError (Story 7-3, 超出令牌桶配额——429 语义；
+    #   context {tier, limit, retry_after, reset_at})
+    # EXCEPTION_502 GatewayMalformedRequestError (Story 7-3, 请求行/请求头体量超限
+    #   [stage=request_size] 或路径不规范/超长[stage=path_validation]；400 语义)
+    # EXCEPTION_503 GatewayInjectionDetectedError (Story 7-3, 注入特征命中——403 语义)
+    # EXCEPTION_504 GatewayPayloadTooLargeError (Story 7-3, 声明长度超路由层级上限——413 语义)
+    # EXCEPTION_505 GatewayLengthRequiredError (Story 7-3, 分块传输/声明长度不可解析——411 语义)
+    # 500-505 语义归属 business（BusinessException 子类——网关拒绝是调用方的请求不被接受）；
+    # 506-509 预留 gateway 域
+    "gateway": (500, 509),
     # 兜底（999）——未预期异常的编码，独立于所有子域
     "fallback": (999, 999),
 }
@@ -409,6 +423,13 @@ _CLASS_TO_SUBDOMAIN: dict[str, str] = {
     "ReportEvidenceStorageError": "report",
     "BrandTemplateValidationError": "report",
     "BrandTemplateStorageError": "report",
+    # gateway_exceptions.py (Story 7-3 新增 6 个异常——API 网关统一入口)
+    "GatewayError": "gateway",
+    "GatewayRateLimitedError": "gateway",
+    "GatewayMalformedRequestError": "gateway",
+    "GatewayInjectionDetectedError": "gateway",
+    "GatewayPayloadTooLargeError": "gateway",
+    "GatewayLengthRequiredError": "gateway",
 }
 
 

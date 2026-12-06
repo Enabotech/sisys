@@ -544,13 +544,49 @@ class OrchestrationService:
 
 ### 3.5 决策 5 (ADR-010): API Gateway
 
-**决策内容：** 采用 Kong/Traefik 作为 API Gateway，统一入口管理
+**决策内容（原 2026-02-25）：** 采用 Kong/Traefik 作为 API Gateway，统一入口管理
 
-**功能要求：**
-- 统一认证（OAuth 2.1/JWT）
-- 限流（令牌桶算法）
-- 路由（基于路径/方法/角色）
-- 安全控制（请求验证/注入检测）
+**修订（2026-12-05，Story 7-3 落地口径）：** 四项能力由**应用进程内的 API 网关中间件**承载——`create_app()` 装配单条 `ApiGatewayMiddleware`（`src/interfaces/api/middleware/api_gateway.py`），层序 `ExceptionContextMiddleware → ApiGatewayMiddleware → SessionMiddleware`；策略与算法住六边形四层（路由策略表、令牌桶、注入检测为领域端口，实现在基础设施层）。Kong 零落地；OSS Traefik 只承担传输层入口（Linux 安装包内随本修订配置可达），不承载认证、限流、角色路由与注入检测。
+
+**职责分层（进程内网关 vs 边缘反向代理）：**
+
+| 关注点 | 进程内网关（本决策） | 边缘反向代理（Traefik，部署形态可选） |
+|--------|---------------------|------------------------------------|
+| 统一认证 | 经认证服务单点（共享认证依赖闭包，每请求恰一次校验） | 不承载（OSS 无 JWT 插件） |
+| 限流 | Redis Lua 原子令牌桶，三层五档，跨 worker 一致 | 不承载（OSS `rateLimit` 只按 IP，无角色/用户维度） |
+| 路由 | 声明式路由策略表，默认拒绝；`admin` 角色路由 | TLS 终止、HTTP→HTTPS 重定向、按 Host/路径转发到应用 |
+| 安全控制 | 请求行/请求头/路径/查询串/请求头的体量与规范性校验、高置信注入特征拦截、安全响应头 | 请求行与请求头的**解析层**上限、未被应用捕获的 500 响应的安全头兜底、分块请求缓冲（交付加固专项） |
+
+**功能要求（落地口径）：**
+- 统一认证：除透传面（登录、刷新、登出、健康、指标 5 个操作）外全部操作要求 Bearer 访问令牌；认证只经共享认证依赖，网关不导入 `JWTService`；透传面与运行时路由表逐操作对账
+- 限流（令牌桶算法）：IP 层（按可信代理解析后的客户端地址）、认证端点层（登录与刷新，取代 IP 层）、用户层（标准档；分片上传路由另取分片上传档）；存储不可达 fail-closed（健康与指标端点豁免）
+- 路由（基于路径/方法/角色）：声明式路由策略表、默认拒绝；角色路由只做粗粒度功能级（`admin` 管理面），对象级授权留在应用层
+- 安全控制（请求验证/注入检测）：请求行 ≤ 8 KiB、请求头 ≤ 100 个且合计 ≤ 16 KiB；路径规范性；请求体三层单请求上限（标准 2 MiB、上传 100 MiB + 1 MiB、批量 512 MiB）；分块请求一律 411；路径/查询串/请求头的注入特征检出即拒（不扫请求体）
+
+**签发/验签分层：** 令牌签发在应用侧（`AuthServiceImpl` 经 `JWTService`）；网关只做验签——经认证服务单点完成，不持有签发密钥的独立分发（进程内网关与应用同进程）；网关验签不替代应用侧吊销校验（黑名单校验在认证服务内）。访问令牌携带 `iss`/`aud`/`typ=at+jwt` 并严格校验（部分对标 RFC 9068）。 Story 91-3（令牌与会话生命周期）落地时在本段之上追加其分层文本，不覆盖。
+
+**密钥形态：** 沿用 HS256 共享密钥（本仓唯一签发方；网关与应用同进程、经认证服务验签——不存在验签密钥分发）。出现外部验签方时须改非对称（RS256/JWKS）并评估换 PyJWT。认证配置在组合根接线处 fail-fast（`load_auth_config()`）：密钥缺失、短于 32 字符、签发者或受众为空即拒绝构造认证服务。
+
+**配置字段与缺省值（`GATEWAY_*`，`src/infrastructure/config/gateway.py`）：**
+
+| 环境变量 | 缺省值 | 含义 |
+|----------|--------|------|
+| `GATEWAY_RATE_LIMIT_IP_REQUESTS_PER_MINUTE` / `_BURST` | `600` / `200` | IP 层：每分钟补充令牌数 / 桶容量 |
+| `GATEWAY_RATE_LIMIT_AUTH_REQUESTS_PER_MINUTE` / `_BURST` | `20` / `10` | 认证端点层（登录、刷新） |
+| `GATEWAY_RATE_LIMIT_USER_REQUESTS_PER_MINUTE` / `_BURST` | `300` / `100` | 用户层标准档 |
+| `GATEWAY_RATE_LIMIT_USER_UPLOAD_REQUESTS_PER_MINUTE` / `_BURST` | `1200` / `400` | 分片上传档（匿名层与用户层同值，仅 `PUT /api/v1/documents/chunked/**`） |
+| `GATEWAY_TRUSTED_PROXIES` | `127.0.0.0/8,::1` | 可信代理 CIDR 列表——**缺省只信回环，不默认信任任何内网网段**；经反向代理到达的部署必须显式配置代理地址；前缀长度 < 8（IPv4）/ 16（IPv6）的网段非法 |
+| `GATEWAY_METRICS_ALLOWED_NETWORKS` | `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 指标端点允许的来源网络 |
+| `GATEWAY_MAX_BODY_BYTES` / `_UPLOAD` / `_BATCH` | `2097152` / `105906176` / `536870912` | 请求体三层单请求上限 |
+| `GATEWAY_MAX_PATH_LENGTH` | `2048` | 路径长度上限（按未解码原始路径计） |
+| `GATEWAY_HSTS_ENABLED` | `false` | 是否下发 HSTS（TLS 在边缘终止，由部署方显式开启） |
+| `GATEWAY_DOCS_ENABLED` | `true` | 文档端点开关（应用工厂与网关两层同时生效） |
+
+认证侧新增 `JWT_ISSUER`（`sisys`）、`JWT_AUDIENCE`（`sisys-api`）——空串即校验失败。客户端地址按可信代理链解析：直连对端不在可信代理列表 → 取直连对端并忽略 `X-Forwarded-For`；在列表内 → 自右向左取第一个非可信地址（逐项剥离首尾空白）；头非空但整链不可信 → 按 `0.0.0.0` 处理并限频告警。REST 启动带 `--no-proxy-headers`——代理头解析只在网关实现一处。
+
+**性能口径（MVP）：** 「Gateway 路由延迟 P95 < 50 ms」的测量对象为**入口链开销**（网关 + 会话中间件 + 零存储 IO 端点，`time.monotonic()` 采样），与 UDMR 的「路由决策延迟」（NFR-PERF-02）无关。可用性 ≥ 99% 由故障语义承载（仅限流存储不可达才 fail-closed，健康与指标端点豁免）。
+
+**交付分层：** 应用镜像入口默认启动 REST 进程（`python -m uvicorn src.entrypoints.api_app:create_app --factory`，监听 `0.0.0.0:${SISYS_APP_LISTEN_PORT:-8080}`）；仅显式 `SISYS_ENTRYPOINT_MODE=placeholder` 才启动占位服务。k3s 以显式占位模式过渡（base Deployment 写入该环境变量——集群具备应用的依赖服务与 Secret 之日移除）。Linux 安装包经 Traefik 以 HTTPS 暴露应用（默认自签证书；Traefik 取固定网段内的静态地址，应用只信任该地址发来的转发头；应用端口不映射到宿主）。
 
 ---
 
@@ -2053,7 +2089,7 @@ src/infrastructure/
 │   ├── saga_context.py                                    # Saga 上下文（不可变更新模式）
 │   └── postgresql_saga_repository.py                      # PostgreSQL Saga 仓储
 │
-├── middleware/                                            # 中间件（已实现）
+├── middleware/                                            # 中间件（规划位；SessionMiddleware 实际位于 src/interfaces/api/middleware/session.py）
 │   ├── __init__.py
 │   └── session_middleware.py                              # PostgreSQL 会话中间件（ContextVar 会话注入）
 │
@@ -2140,12 +2176,11 @@ src/interfaces/
 │   │   │   ├── report_schemas.py                          # 白标/监管报告
 │   │   │   ├── risk_schemas.py                            # 风险热力图
 │   │   │   └── system_schemas.py
-│   │   └── middleware/                                    # 中间件
+│   │   └── middleware/                                    # 中间件（已实现——Story 7-3 口径：四项入口能力由单条网关中间件承载）
 │   │       ├── __init__.py
-│   │       ├── auth_middleware.py                         # OAuth 2.1 + JWT
-│   │       ├── rate_limit_middleware.py                   # 令牌桶算法
-│   │       ├── request_validation_middleware.py           # 注入检测
-│   │       └── error_middleware.py
+│   │       ├── exception_context.py                       # 请求追踪 ID 注入（X-Request-ID）
+│   │       ├── session.py                                 # 每请求数据库会话边界（ContextVar 会话注入）
+│   │       └── api_gateway.py                             # API 网关统一入口：统一认证·令牌桶限流·路径/方法/角色路由·请求校验与注入检测（原规划的 auth_middleware / rate_limit_middleware / request_validation_middleware 三文件合并于此；error_middleware 的职责由统一异常处理器 exception_handlers.py 承担）
 │   └── dependencies/                                      # FastAPI 依赖
 │       ├── __init__.py
 │       ├── auth_deps.py
@@ -3663,10 +3698,10 @@ pytest tests/unit/domain/
 
 ### ADR-010: API Gateway
 
-- **状态：** 已采纳
+- **状态：** 已采纳（2026-12-05 修订——Story 7-3 落地口径，见 §3.5 决策 5）
 - **日期：** 2026-02-25
-- **决策：** 采用 Kong/Traefik 作为 API Gateway
-- **理由：** 统一入口管理、认证、限流、路由
+- **决策：** 原决策采用 Kong/Traefik 作为 API Gateway；修订为应用进程内网关中间件承载统一认证、令牌桶限流、默认拒绝的路径/方法/角色路由与请求校验/注入检测，Traefik 只承担传输层入口
+- **理由：** 统一入口管理、认证、限流、路由——OSS Traefik 缺角色路由、注入检测与 JWT 插件；进程内网关可复用认证服务单点（吊销与会话校验自动生效）、无额外进程与验签密钥分发
 
 ### ADR-011: 配置中心
 

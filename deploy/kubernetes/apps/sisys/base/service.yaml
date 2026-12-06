@@ -11,7 +11,7 @@ metadata:
     # Prometheus 抓取配置（Story 1.13 K8s 动态扩缩容）
     prometheus.io/scrape: "true"
     prometheus.io/port: "8080"
-    prometheus.io/path: "/metrics"
+    prometheus.io/path: "/api/v1/system/metrics"
 spec:
   type: ClusterIP
   ports:

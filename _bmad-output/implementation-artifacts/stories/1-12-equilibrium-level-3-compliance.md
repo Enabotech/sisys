@@ -711,8 +711,8 @@
 - [ ] Subtask 5.21: 🟢 绿 — 验证数据加密服务实现 ⚠️ BLOCKED
 - [ ] Subtask 5.22: 🔴 红 — 编写容器安全验证失败测试（沙箱隔离）⚠️ BLOCKED
 - [ ] Subtask 5.23: 🟢 绿 — 验证容器隔离实现 ⚠️ BLOCKED
-- [ ] Subtask 5.24: 🔴 红 — 编写接口安全验证失败测试（API认证/限流）⚠️ BLOCKED
-- [ ] Subtask 5.25: 🟢 绿 — 验证接口安全实现 ⚠️ BLOCKED
+- [ ] Subtask 5.24: 🔴 红 — 编写接口安全验证失败测试（API认证/限流）⚠️ BLOCKED 【Story 7-3 承接完成（2026-12-06）：接口安全验证（API 认证/限流）的失败测试由 `tests/acceptance/test_acceptance_api_gateway.feature`（31 场景，含「未携带令牌请求受保护端点被网关拒绝」「超出配额的请求被限流并返回重试信息」）与 `tests/integration/test_integration_api_gateway.py` 承载——幽灵端口 `api_security_service` 已随 7-3 整改至 v2.0.0 并接线；本故事的复选框状态保持原样，解禁由本故事自身核对】
+- [ ] Subtask 5.25: 🟢 绿 — 验证接口安全实现 ⚠️ BLOCKED 【Story 7-3 承接完成（2026-12-06）：接口安全实现 `APISecurityServiceImpl`（`src/infrastructure/security/api_security_service_impl.py`）落地并经真实验收——统一认证、三层令牌桶限流、路径/方法/角色路由、请求校验与注入检测；本故事的复选框状态保持原样，解禁由本故事自身核对】
 
 #### 物理安全Checklist（纯文档验证）
 

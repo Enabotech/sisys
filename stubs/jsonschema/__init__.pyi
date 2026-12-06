@@ -3,9 +3,26 @@
 为 jsonschema ^4.19 提供最小化类型定义，覆盖项目实际使用的 API 表面：
 - Story 4.1 验收测试：Draft7Validator.check_schema() 静态方法 + SchemaError
 - Story 4.3 端口实现：Draft7Validator 实例化 + iter_errors() / validate() + ValidationError
+- Story 7-3 网关契约测试：Draft202012Validator 实例化（带 registry 解析 OpenAPI 文档内 $ref）
+  + iter_errors() / is_valid()
 """
 
 from typing import Any, Iterable
+
+class Draft202012Validator:
+    """JSON Schema 2020-12 验证器（OpenAPI 3.1 schema 片段校验——项目实际使用的最小化子集）."""
+
+    def __init__(self, schema: dict[str, Any], *, registry: Any = ...) -> None:
+        """初始化验证器（registry 为 referencing.Registry——解析文档内 ``$ref`` 的根资源）"""
+        ...
+
+    def iter_errors(self, instance: Any) -> Iterable["ValidationError"]:
+        """迭代校验 instance 与 schema 的所有违规（供批量错误反馈，不立即抛错）"""
+        ...
+
+    def is_valid(self, instance: Any) -> bool:
+        """判断 instance 是否符合 schema（不抛错形态）"""
+        ...
 
 class Draft7Validator:
     """Draft-07 验证器（项目实际使用的最小化子集）."""

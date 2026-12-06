@@ -7,7 +7,36 @@
 openapi: "3.1.0"
 info:
   title: sisys API
-  description: AI 驱动的战略规划与决策智能平台 API
+  description: |
+    AI 驱动的战略规划与决策智能平台 API
+
+    ## 网关统一入口（API Gateway）
+
+    全部外部 HTTP 请求经应用进程内的 API 网关统一入口，默认拒绝：
+    - **统一认证**：除透传面外全部操作要求 `Bearer` 访问令牌，认证经认证服务单点完成
+      （每请求一次校验）；无效、过期、被篡改或已登出吊销的令牌一律 401（`EXCEPTION_205`）
+    - **透传面**（恰 5 个操作）：`POST /auth/login`、`POST /auth/refresh`、`POST /auth/logout`、
+      `GET /system/health`、`GET /system/metrics`；文档端点（`/docs`、`/redoc`、`/openapi.json`）
+      随 `GATEWAY_DOCS_ENABLED` 开关启停
+    - **角色路由**：审计管理面（`/audit/**`）与角色管理写操作要求 `admin` 角色，不足即 403
+      （`EXCEPTION_204`，`context.stage = "role_routing"`）
+    - **分层令牌桶限流**：IP 层、认证端点层（登录与刷新）、用户层（标准档；分片上传路由另取
+      分片上传档）——超出配额返回 429（`EXCEPTION_501`），响应头携带 `Retry-After`（秒）、
+      `X-RateLimit-Limit`（桶容量）、`X-RateLimit-Remaining`（本次判定后的剩余令牌数，拒绝时为 0）、
+      `X-RateLimit-Reset`（桶回满时刻的 UTC 纪元秒）；放行响应携带同一组 `X-RateLimit-*` 头
+    - **请求校验**：请求行 ≤ 8 KiB、请求头 ≤ 100 个且合计 ≤ 16 KiB（超出 400，`EXCEPTION_502`，
+      `context.stage = "request_size"`）；路径不规范或超长 → 400（`EXCEPTION_502`，
+      `context.stage = "path_validation"`）；路径、查询串或请求头命中高置信注入特征 → 403
+      （`EXCEPTION_503`，`context.stage = "injection_detection"`）
+    - **请求体上限**（单请求）：标准路由 2 MiB、上传路由 100 MiB + 1 MiB 封装开销、批量上传 512 MiB；
+      超出声明长度 → 413（`EXCEPTION_504`，`context.stage = "body_size_limit"`）；以分块方式发送
+      （带 `Transfer-Encoding`）或声明长度无法解析的请求体 → 411（`EXCEPTION_505`）
+    - **故障语义**：限流存储不可达时除健康检查与指标端点外一律 503（`EXCEPTION_303`，
+      `context.component = "rate_limiter_store"`）
+
+    网关与应用的领域异常错误体统一为 `DomainErrorResponse`（见 `components.schemas`）；
+    网关的组件级响应定义见 `components.responses`（`GatewayBadRequest`、`GatewayForbidden`、
+    `LengthRequired`、`PayloadTooLarge`、`RateLimited`）——适用于全部经网关的操作，不逐操作挂引用。
   version: "0.1.0"
   contact:
     name: sisys Team
@@ -2759,6 +2788,56 @@ components:
           description: 错误详情
 
     # --------------------------------------------------------------------------
+    # Story 7-3: API 网关统一入口——领域异常统一错误体（网关与统一异常处理器共用）
+    # --------------------------------------------------------------------------
+    DomainErrorDetail:
+      description: 领域错误明细（网关拒绝与路由级领域异常同形；嵌套 cause 递归引用本 schema）
+      type: object
+      required:
+        - code
+        - message
+        - context
+      properties:
+        code:
+          type: string
+          description: 领域异常编码（EXCEPTION_NNN）
+          examples: ["EXCEPTION_205"]
+        message:
+          type: string
+          description: 面向调用方的错误消息（不含令牌、凭证与命中规则细节）
+        context:
+          type: object
+          description: 领域上下文键值（无上下文时为空对象 {}）；429 含 tier/limit/retry_after/reset_at
+        cause:
+          description: 根因（可选）——嵌套领域异常为同形对象，其它异常为 {type, message}
+          oneOf:
+            - $ref: '#/components/schemas/DomainErrorDetail'
+            - type: object
+              required:
+                - type
+                - message
+              properties:
+                type:
+                  type: string
+                  description: 异常类名
+                message:
+                  type: string
+                  description: 异常消息
+    DomainErrorResponse:
+      description: 领域异常经统一错误响应构造渲染的错误体（路由级与网关出口逐字段一致）
+      type: object
+      required:
+        - error
+        - request_id
+      properties:
+        error:
+          $ref: '#/components/schemas/DomainErrorDetail'
+        request_id:
+          type: string
+          description: 请求追踪标识（与响应头 X-Request-ID 一致）
+          examples: ["3fa85f64-5717-4562-b3fc-2c963f66afa6"]
+
+    # --------------------------------------------------------------------------
     # Story 7-2: REST API 集成入口 schemas
     # --------------------------------------------------------------------------
     DocumentParseResponse:
@@ -3455,4 +3534,78 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: JWT Bearer token 认证
+      description: >-
+        JWT Bearer 访问令牌认证：访问令牌头 `typ` 为 `at+jwt`，携带签发者（`iss`）与受众（`aud`）声明，
+        服务端严格校验——`iss` 不符、`aud` 缺失或不符、`typ` 不是 `at+jwt` 的令牌一律 401（`EXCEPTION_205`）。
+
+  # ============================================================================
+  # Story 7-3: API 网关统一入口——组件级响应（适用于全部经网关的操作，不逐操作挂引用）
+  # 响应体统一引用 DomainErrorResponse；既有 ErrorResponse 保持不动（存量漂移归契约治理专项）
+  # ============================================================================
+  responses:
+    GatewayBadRequest:
+      description: 请求在网关被拒——请求行或请求头体量超限（`context.stage = "request_size"`），或路径不规范/超长（`context.stage = "path_validation"`）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DomainErrorResponse'
+    GatewayForbidden:
+      description: 请求在网关被拒——路径、查询串或请求头命中高置信注入特征（`EXCEPTION_503`，`context.stage = "injection_detection"`）；角色不足（`EXCEPTION_204`，`context.stage = "role_routing"`）与指标端点来源网络限制（`EXCEPTION_204`，`context.stage = "metrics_source_network"`）同为本响应形态
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DomainErrorResponse'
+    LengthRequired:
+      description: 以分块方式发送的请求体（带 Transfer-Encoding），或声明的 Content-Length 无法解析为非负整数——网关不读取请求体，无法在读取前判定大小（`EXCEPTION_505`，`context.stage = "body_size_limit"`）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DomainErrorResponse'
+    PayloadTooLarge:
+      description: 声明的请求体长度超过路由层级的上限（标准 2 MiB / 上传 101 MiB / 批量 512 MiB——`EXCEPTION_504`，`context.stage = "body_size_limit"`、`context.limit`）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DomainErrorResponse'
+    RateLimited:
+      description: 超出令牌桶配额（`EXCEPTION_501`，`context` 含 tier / limit / retry_after / reset_at）——`Retry-After` 为到下一个令牌可用所需的秒数，`X-RateLimit-Reset` 为桶回满时刻的 UTC 纪元秒
+      headers:
+        Retry-After:
+          description: 到下一个令牌可用所需的秒数（≥ 1，不超过桶回满所需秒数）
+          schema:
+            type: integer
+            minimum: 1
+        X-RateLimit-Limit:
+          description: 被拒那一层（档）的桶容量
+          schema:
+            type: integer
+            minimum: 1
+        X-RateLimit-Remaining:
+          description: 本次判定之后的剩余令牌数（拒绝时恒为 0）
+          schema:
+            type: integer
+            minimum: 0
+        X-RateLimit-Reset:
+          description: 桶回满时刻（UTC 纪元秒）
+          schema:
+            type: integer
+            minimum: 0
+        X-Error-Code:
+          $ref: '#/components/headers/XErrorCode'
+        X-Request-ID:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DomainErrorResponse'
+
+  headers:
+    XErrorCode:
+      description: 领域异常编码（与错误体 error.code 一致）
+      schema:
+        type: string
+        examples: ["EXCEPTION_501"]
+    XRequestId:
+      description: 请求追踪标识（与错误体 request_id 一致；请求自带 X-Request-ID 时原样回显）
+      schema:
+        type: string

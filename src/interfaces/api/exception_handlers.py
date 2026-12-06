@@ -66,6 +66,12 @@ from src.domain.exceptions import (
     ExecutionError,
     ExternalException,
     FinancialCalculationError,
+    GatewayError,
+    GatewayInjectionDetectedError,
+    GatewayLengthRequiredError,
+    GatewayMalformedRequestError,
+    GatewayPayloadTooLargeError,
+    GatewayRateLimitedError,
     HybridSearchError,
     InsufficientTokenError,
     InvalidStateError,
@@ -324,6 +330,13 @@ EXCEPTION_HTTP_MAP: dict[type[DomainError], int] = {
     ReportEvidenceStorageError: status.HTTP_500_INTERNAL_SERVER_ERROR,  # 493 — PDF 报告 L4 证据归档失败（Story 6.5b）
     BrandTemplateValidationError: status.HTTP_400_BAD_REQUEST,  # 494 — 品牌模板校验伞形（七形态——Story 6.11）
     BrandTemplateStorageError: status.HTTP_500_INTERNAL_SERVER_ERROR,  # 495 — 品牌配置持久化失败（l2/l4 二元——Story 6.11）
+    # 网关异常族（Story 7-3 — API 网关统一入口；BusinessException 基类兜底是 400，六类全部显式注册）
+    GatewayError: status.HTTP_400_BAD_REQUEST,  # 500 — 网关拒绝兜底父类（不直接抛出）
+    GatewayRateLimitedError: status.HTTP_429_TOO_MANY_REQUESTS,  # 501 — 超出令牌桶配额
+    GatewayMalformedRequestError: status.HTTP_400_BAD_REQUEST,  # 502 — 请求行/请求头体量超限或路径不规范
+    GatewayInjectionDetectedError: status.HTTP_403_FORBIDDEN,  # 503 — 注入特征命中
+    GatewayPayloadTooLargeError: status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,  # 504 — 声明长度超路由层级上限
+    GatewayLengthRequiredError: status.HTTP_411_LENGTH_REQUIRED,  # 505 — 分块传输 / 声明长度不可解析
     UnknownError: status.HTTP_500_INTERNAL_SERVER_ERROR,
 }
 
@@ -344,6 +357,67 @@ def _get_http_status(exc: DomainError) -> int:
         if isinstance(exc, exc_type):
             return http_status
     return status.HTTP_500_INTERNAL_SERVER_ERROR
+
+
+def build_domain_error_response(
+    exc: DomainError,
+    request_id: str,
+    *,
+    metrics: ExceptionMetricsPort | None = None,
+) -> JSONResponse:
+    """由领域异常构造统一错误响应——异常处理器与网关中间件共用的唯一出口
+
+    错误体固定为 {"error": <to_dict() 结果>, "request_id": <请求标识>}。
+    响应头按状态码补齐：所有状态码带 X-Error-Code；401 带 WWW-Authenticate
+    （供认证依赖与客户端触发重新认证）；429 且 context.retry_after 为正整数时带 Retry-After。
+    传入 metrics 时在本函数内计数恰一次，调用方不得再自行计数。
+
+    Args:
+        exc: 领域异常实例
+        request_id: 请求追踪标识
+        metrics: 可选的异常指标采集端口
+
+    Returns:
+        JSON 格式的错误响应
+    """
+    try:
+        error_dict = exc.to_dict()
+    except Exception as to_dict_err:
+        logger.warning(
+            "to_dict() failed for %s: %s, falling back to manual serialization",
+            type(exc).__name__,
+            to_dict_err,
+        )
+        code_raw = getattr(exc, "code", None)
+        error_dict = {
+            "code": code_raw if code_raw else "EXCEPTION_999",
+            "message": str(exc)[:500],
+            "context": getattr(exc, "context", None) or {},
+        }
+        cause = getattr(exc, "cause", None)
+        if cause:
+            error_dict["cause"] = {
+                "type": type(cause).__name__,
+                "message": str(cause),
+            }
+
+    status_code = _get_http_status(exc)
+    headers: dict[str, str] = {"X-Error-Code": str(getattr(exc, "code", "EXCEPTION_999") or "EXCEPTION_999")}
+    if status_code == status.HTTP_401_UNAUTHORIZED:
+        headers["WWW-Authenticate"] = "Bearer"
+    context = getattr(exc, "context", None)
+    retry_after = context.get("retry_after") if isinstance(context, dict) else None
+    if status_code == status.HTTP_429_TOO_MANY_REQUESTS and type(retry_after) is int and retry_after > 0:
+        headers["Retry-After"] = str(retry_after)
+
+    if metrics is not None:
+        metrics.record_exception(type(exc).__name__, getattr(exc, "code", None))
+
+    return JSONResponse(
+        status_code=status_code,
+        content={"error": error_dict, "request_id": request_id},
+        headers=headers,
+    )
 
 
 class ExceptionHandlers:
@@ -419,45 +493,7 @@ class ExceptionHandlers:
                     headers={"X-Error-Code": getattr(exc, "code", "EXCEPTION_205") or "EXCEPTION_205"},
                 )
 
-        try:
-            error_dict = exc.to_dict()
-        except Exception as to_dict_err:
-            logger.warning(
-                "to_dict() failed for %s: %s, falling back to manual serialization",
-                type(exc).__name__,
-                to_dict_err,
-            )
-            code_raw = getattr(exc, "code", None)
-            error_dict = {
-                "code": code_raw if code_raw else "EXCEPTION_999",
-                "message": str(exc)[:500],
-                "context": getattr(exc, "context", None) or {},
-            }
-            cause = getattr(exc, "cause", None)
-            if cause:
-                error_dict["cause"] = {
-                    "type": type(cause).__name__,
-                    "message": str(cause),
-                }
-
-        content = {
-            "error": error_dict,
-            "request_id": request_id,
-        }
-
-        self._record(exc)
-
-        headers: dict[str, str] = {"X-Error-Code": str(getattr(exc, "code", "EXCEPTION_999") or "EXCEPTION_999")}
-        # OAuth2 安全机制要求 401 响应携带 WWW-Authenticate header：
-        # 供认证依赖（Bearer token 提取）与客户端正确触发重新认证流程
-        if _get_http_status(exc) == status.HTTP_401_UNAUTHORIZED:
-            headers["WWW-Authenticate"] = "Bearer"
-
-        return JSONResponse(
-            status_code=_get_http_status(exc),
-            content=content,
-            headers=headers,
-        )
+        return build_domain_error_response(exc, request_id, metrics=self._metrics)
 
     async def _handle_validation_error(self, request: Request, exc: Exception) -> JSONResponse:
         """处理请求参数校验异常

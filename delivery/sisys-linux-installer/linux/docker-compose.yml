@@ -7,6 +7,14 @@ networks:
   sisys-network:
     driver: bridge
     name: sisys-network
+    # 只提供 IPv4：IPv6 入站经 Docker 用户态代理转入 IPv4-only 网络时，来源会被改写成网桥网关地址
+    #（全部 IPv6 客户端坍缩进同一个限流桶，且该地址落在指标端点的内网白名单里）
+    enable_ipv6: false
+    # 固定网段——Traefik 取静态地址，应用只信任它发来的 X-Forwarded-For（GATEWAY_TRUSTED_PROXIES）
+    # 安装脚本在 up -d 之前核对该网段与宿主现有路由不重叠
+    ipam:
+      config:
+        - subnet: ${SISYS_NETWORK_SUBNET:-172.31.250.0/24}
 
 volumes:
   redis-data:
@@ -39,6 +47,12 @@ volumes:
       type: none
       device: ${SISYS_DATA_PATH:-/opt/sisys/data}/neo4j
       o: bind
+  rabbitmq-data:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${SISYS_DATA_PATH:-/opt/sisys/data}/rabbitmq
+      o: bind
 
 services:
   # ========== L1 高速缓存层: Redis ==========
@@ -47,7 +61,7 @@ services:
     container_name: sisys-redis
     restart: unless-stopped
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis-data:/data
     networks:
@@ -69,7 +83,7 @@ services:
     container_name: sisys-postgres
     restart: unless-stopped
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     environment:
       POSTGRES_USER: sisys
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -96,13 +110,14 @@ services:
     container_name: sisys-qdrant
     restart: unless-stopped
     ports:
-      - "${QDRANT_PORT:-6333}:6333"
+      - "127.0.0.1:${QDRANT_PORT:-6333}:6333"
     volumes:
       - qdrant-data:/qdrant/storage
     networks:
       - sisys-network
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:6333/healthz || exit 1"]
+      # 镜像内没有 curl——用 bash 的 /dev/tcp 探 HTTP 端口（与 deploy/app/docker-compose.yml 同款）
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/6333 || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -114,12 +129,13 @@ services:
 
   # ========== L4 对象存储层: MinIO (WORM) ==========
   minio:
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    # Docker Hub 上的 minio/minio 自 2026-09-12 起不再提供拉取——镜像取自 Harbor（与 Qdrant 同一做法）
+    image: harbor.sisys.local/sisys/tools/minio:RELEASE.2025-09-07T16-13-09Z
     container_name: sisys-minio
     restart: unless-stopped
     ports:
-      - "${MINIO_API_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-sisysadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
@@ -129,8 +145,7 @@ services:
       - minio-data:/data
     networks:
       - sisys-network
-    # P1-10: 启动时启用 Object Lock 支持
-    command: server /data --console-address ":9001" --keep-etag
+    command: server /data --console-address ":9001"
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:9000/minio/health/live || exit 1"]
       interval: 10s
@@ -148,21 +163,20 @@ services:
     container_name: sisys-neo4j
     restart: unless-stopped
     ports:
-      - "${NEO4J_PORT:-7687}:7687"
+      - "127.0.0.1:${NEO4J_PORT:-7687}:7687"
     environment:
       # P1-7: 使用独立 Neo4j 密码
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD}
       # P1-11: APOC 插件增加启动延迟（APOC JAR 下载需要时间）
       NEO4J_PLUGINS: '["apoc"]'
       NEO4J_dbms_security_auth__enabled: "true"
-      # P1-11: 增加数据库启动超时，等待 APOC 插件加载
-      NEO4J_dbms_startup_timeout: "120s"
     volumes:
       - neo4j-data:/data
     networks:
       - sisys-network
     healthcheck:
-      test: ["CMD-SHELL", "nc -z localhost 7687 || exit 1"]
+      # 镜像内没有 nc——用 bash 的 /dev/tcp 探 Bolt 端口（与 deploy/app/docker-compose.yml 同款）
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/7687 || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -173,23 +187,74 @@ services:
         limits:
           memory: 2G
 
+  # ========== 可靠事件通道: RabbitMQ（REST 启动的硬依赖——启动期首连失败即退出） ==========
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: sisys-rabbitmq
+    restart: unless-stopped
+    # 不映射宿主端口：运维访问经 SSH 隧道
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+      RABBITMQ_DEFAULT_VHOST: /
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - sisys-network
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  # ========== 数据库迁移（一次性容器：应用在其成功结束后启动） ==========
+  # 必须用 /app/.venv/bin/python -m alembic：镜像依赖以 --no-root 安装、PYTHONPATH 是 /app/src 而非 /app，
+  # 直接调 alembic 可执行文件时 env.py 的 `from src.…` 必报 No module named 'src'；只有 python -m 才把
+  # 当前工作目录放进 sys.path——working_dir 显式声明，alembic.ini 的 script_location 也相对它解析
+  sisys-migrate:
+    image: ${SISYS_REGISTRY:-docker.io}/${SISYS_IMAGE_PREFIX:-sisys}/app:${SISYS_IMAGE_TAG:-latest}
+    container_name: sisys-migrate
+    restart: "no"
+    working_dir: /app
+    command: /app/.venv/bin/python -m alembic -c deploy/postgresql/alembic/alembic.ini upgrade head
+    environment:
+      POSTGRES_HOST: sisys-postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DATABASE: sisys
+      POSTGRES_USERNAME: sisys
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    networks:
+      - sisys-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   # ========== Traefik 反向代理 ==========
   traefik:
     image: traefik:v3.6
     container_name: sisys-traefik
     restart: unless-stopped
+    # 对外端口显式绑定 IPv4（不限定地址时 Docker 同时监听 [::]——见 networks 的说明）
     ports:
-      - "${TRAEFIK_HTTP_PORT:-80}:80"
-      - "${TRAEFIK_HTTPS_PORT:-443}:443"
+      - "0.0.0.0:${TRAEFIK_HTTP_PORT:-80}:80"
+      - "0.0.0.0:${TRAEFIK_HTTPS_PORT:-443}:443"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./configs/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
     networks:
-      - sisys-network
+      sisys-network:
+        # 静态地址——应用的 GATEWAY_TRUSTED_PROXIES 指向它。取网段高位：内置 IPAM 从网关后的首个地址起向上
+        # 动态分配，低位静态地址会被先启动的容器占用（Traefik 最后启动，实测启动即 Address already in use）
+        ipv4_address: ${SISYS_TRAEFIK_IP:-172.31.250.250}
     depends_on:
       - sisys-app
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:8080/ping || exit 1"]
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -206,25 +271,49 @@ services:
     image: ${SISYS_REGISTRY:-docker.io}/${SISYS_IMAGE_PREFIX:-sisys}/app:${SISYS_IMAGE_TAG:-latest}
     container_name: sisys-app
     restart: unless-stopped
-    ports:
-      - "${SISYS_APP_PORT:-8080}:8080"
+    # 不发布端口：只经 Traefik 对外（应用端口不可直连）
     environment:
-      # 数据库配置
-      DATABASE_URL: postgresql://sisys:${POSTGRES_PASSWORD}@sisys-postgres:5432/sisys
-      # Redis 配置
-      REDIS_URL: redis://sisys-redis:6379
-      # Qdrant 配置
-      QDRANT_URL: http://sisys-qdrant:6333
-      # MinIO 配置 (P1-7: 使用独立 MinIO 密码)
-      MINIO_ENDPOINT: sisys-minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-sisysadmin}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
-      # Neo4j 配置 (P1-7: 使用独立 Neo4j 密码)
-      NEO4J_URI: bolt://sisys-neo4j:7687
-      NEO4J_USER: neo4j
+      # 键集合与取值以「Linux 安装包运行契约」映射表为准（Story 7-3——各配置类实际读取的键；
+      # 旧 URL 形态的键应用不读，已被静默忽略）
+      # PostgreSQL
+      POSTGRES_HOST: sisys-postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DATABASE: sisys
+      POSTGRES_USERNAME: sisys
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # Redis（连接池上限：网关下每个在途请求占一条连接，缺省 100 低于两层突发的配额）
+      REDIS_HOST: sisys-redis
+      REDIS_PORT: "6379"
+      REDIS_MAX_CONNECTIONS: "512"
+      # Qdrant
+      QDRANT_HOST: sisys-qdrant
+      QDRANT_PORT: "6333"
+      # MinIO
+      MINIO_HOST: sisys-minio
+      MINIO_API_PORT: "9000"
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-sisysadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      # Neo4j
+      NEO4J_HOST: sisys-neo4j
+      NEO4J_BOLT_PORT: "7687"
+      NEO4J_USERNAME: neo4j
       NEO4J_PASSWORD: ${NEO4J_PASSWORD}
-      # 应用配置
-      SISYS_ADMIN_PASSWORD: ${SISYS_ADMIN_PASSWORD}
+      # RabbitMQ（凭据由安装脚本生成）
+      RABBITMQ_HOST: sisys-rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
+      # 认证（JWT_SECRET_KEY 由安装脚本生成，不少于 32 字符；应用工厂构造期即校验）
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
+      JWT_ISSUER: sisys
+      JWT_AUDIENCE: sisys-api
+      # 网关：只信任 Traefik 发来的转发头；文档端点缺省关闭；出口 NAT 之后多个用户合并计数
+      GATEWAY_TRUSTED_PROXIES: ${SISYS_TRAEFIK_IP:-172.31.250.250}/32
+      GATEWAY_DOCS_ENABLED: ${GATEWAY_DOCS_ENABLED:-false}
+      GATEWAY_RATE_LIMIT_IP_REQUESTS_PER_MINUTE: ${GATEWAY_RATE_LIMIT_IP_REQUESTS_PER_MINUTE:-600}
+      GATEWAY_RATE_LIMIT_IP_BURST: ${GATEWAY_RATE_LIMIT_IP_BURST:-200}
+      GATEWAY_RATE_LIMIT_AUTH_REQUESTS_PER_MINUTE: ${GATEWAY_RATE_LIMIT_AUTH_REQUESTS_PER_MINUTE:-20}
+      GATEWAY_RATE_LIMIT_AUTH_BURST: ${GATEWAY_RATE_LIMIT_AUTH_BURST:-10}
       TZ: Asia/Shanghai
     volumes:
       - ./configs/app:/etc/sisys:ro
@@ -241,8 +330,13 @@ services:
         condition: service_healthy
       neo4j:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      sisys-migrate:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"]
+      # 经网关的健康路由（豁免面、免认证）；/health 已不存在——经网关落缺省规则得 401，容器会恒 unhealthy
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/api/v1/system/health || exit 1"]
       interval: 15s
       timeout: 10s
       retries: 3
@@ -253,7 +347,8 @@ services:
           memory: 4G
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.sisys.rule=Host(`sisys.local`)"
-      - "traefik.http.routers.sisys.entrypoints=web"
+      - "traefik.http.routers.sisys.rule=Host(`${SISYS_HOST}`)"
+      - "traefik.http.routers.sisys.entrypoints=websecure"
+      - "traefik.http.routers.sisys.tls=true"
       - "traefik.http.routers.sisys.service=sisys"
       - "traefik.http.services.sisys.loadbalancer.server.port=8080"

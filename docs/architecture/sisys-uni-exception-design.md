@@ -765,6 +765,13 @@ def register_exception_handlers(app: FastAPI) -> None:
 | EXCEPTION_494 | BrandTemplateValidationError | BusinessException | 400 |（Story 6.11，品牌模板校验伞形——七形态=全触发面：非法 color_scheme key/非法 font_preset key/Logo magic bytes 非 PNG-JPEG/超 2MB/路径不存在/模板不存在/``--brand-template``+markdown 组合非法（消息含合法预设键清单——调用方可理解性，不泄露 SQL/堆栈）；name 空值/超长归 242 实体守卫形态非本码；CLI choices 面的非法预设 key 是 argparse exit 2 硬拦截——494 值域校验经编程面 use case 直调触达；构造器 ``field`` 必参是七形态区分键；context={field, [template_name, reason]}）|
 | EXCEPTION_495 | BrandTemplateStorageError | BusinessException | 500 |（Story 6.11，品牌配置持久化失败——brand_templates PG 读写 layer="l2"/L4 logo 对象存取 layer="l4" 二元值域（与 491 ``{l0,l2}`` 同族分立：彼为报告产物持久化、此为品牌配置持久化，触发面与消费方不同——值域分立双向判别，491 的 l0 在本类非法）；并发双 INSERT 撞 UNIQUE(name) 的 IntegrityError 防御包装归仓储；**HTTP_MAP 显式注册**——BusinessException 基类兜底是 400，495→500 必须显式[491 :320 先例]；context 单键={layer}）|
 | EXCEPTION_496~499 | （预留 report 子域）| — | — |（后续报告域异常如需新码在此段取）|
+| EXCEPTION_500 | GatewayError | BusinessException | 400 |（Story 7-3，API 网关统一入口——网关拒绝的兜底父类，不直接抛出；gateway 子域 500-509 新开——十代开段先例第十段：5xx 段此前全空，网关拒绝是入口层的独立语义[调用方的请求不被接受]，与报告/规划等业务域语义分立）|
+| EXCEPTION_501 | GatewayRateLimitedError | GatewayError | 429 |（Story 7-3，超出令牌桶配额；context 四键={tier, limit, retry_after, reset_at}——`reset_at` 为桶回满时刻，是中间件换算 `X-RateLimit-Reset` 的唯一来源）|
+| EXCEPTION_502 | GatewayMalformedRequestError | GatewayError | 400 |（Story 7-3，请求行/请求头体量超限[stage="request_size"] 或路径不规范/超长[stage="path_validation"]；context 单键={stage}）|
+| EXCEPTION_503 | GatewayInjectionDetectedError | GatewayError | 403 |（Story 7-3，路径/查询串/请求头命中高置信注入特征；命中规则与证据片段只进日志不进响应；context 单键={stage="injection_detection"}）|
+| EXCEPTION_504 | GatewayPayloadTooLargeError | GatewayError | 413 |（Story 7-3，声明的请求体长度超过路由层级上限；context={stage="body_size_limit", limit}）|
+| EXCEPTION_505 | GatewayLengthRequiredError | GatewayError | 411 |（Story 7-3，分块传输[带 Transfer-Encoding]或声明长度不可解析的请求体——RFC 9110 §15.5.12；context={stage="body_size_limit", limit}）|
+| EXCEPTION_506~509 | （预留 gateway 子域）| — | — |（后续网关域异常如需新码在此段取）|
 | EXCEPTION_999 | UnknownError | ExternalException | 500 |
 
 > **Story 4.1c 复用声明（2026-09-26）：** Story 4.1c（Skills 数据采集集成）**零新增异常**——
@@ -848,6 +855,7 @@ def register_exception_handlers(app: FastAPI) -> None:
 | `financial` | 470–479 | FinancialCalculationError（Story 5.12 财务建模与估值基础——DCF/可比/先例三方法确定性估值计算）；470 语义归属 business（数值求解失败=输入数据使计算约束不可满足，调用方可调整输入/换方法重试——BusinessRuleViolationError 422 族语义就近映射），物理段独立——六代开段先例第七段（data_source 410/debate 420/tool_version 430/agent 440/evaluation 450/sap 460——财务估值计算域语义分立）；471-479 预留 financial 域后续异常 |
 | `planning` | 480–489 | PlanningNotFoundError, PlanningExecutionError, PlanningStateError（Story 6.1 BLM 前两阶段流程——规划任务不存在/全流程失败终态/状态机非法推进[预留]）+ CheckpointCreationError, CheckpointIntegrityError（Story 6.3 Checkpoint 快照创建——五步编排强制环节失败[500]/完整性违约[409]）+ CheckpointRecoveryError, RecoveryModeConflictError（Story 6.6 Checkpoint 摘要查看与恢复——恢复执行编排强制环节失败[500]/模式强制执法拒绝[409]）；480-484+486/487 语义归属 business（BusinessException 子类——规划流程结果是调用方可处理结果），物理段独立——七代开段先例第八段（data_source 410/debate 420/tool_version 430/agent 440/evaluation 450/sap 460/financial 470——规划流程域与财务计算域语义分立）；开段依据：business 物理段 (201,209) 已满、financial 471-479 双重成文预留（_code_ranges 段条目注释+本表双处成文）不侵占；485 段内空洞维持（OD-7 永不设码）、488/489 预留 planning 域 |
 | `report` | 490–499 | ReportGenerationError, ReportStorageError（Story 6.5a Markdown 报告生成——数据源全缺[404，chain total==0 两形态同判]/持久化失败[500，layer 二元 l0/l2]）+ PdfRenderingError, ReportEvidenceStorageError（Story 6.5b PDF 报告生成——渲染失败[500，reportlab 原生异常领域包装]/L4 证据归档失败[500，开新码不扩 491 值域]）；490-493 语义归属 business（BusinessException 子类——报告失败是调用方可处理结果），物理段独立——九代开段先例第九段（data_source 410/debate 420/tool_version 430/agent 440/evaluation 450/sap 460/financial 470/planning 480——报告交付物域与规划流程域语义分立：报告是规划产物的事后聚合交付 ≠ 规划流程本身）；开段依据：planning 段 485 预留、486/487 由 6-6 实占、488/489 成文预留不可占；494-499 预留 report 域后续异常 |
+| `gateway` | 500–509 | GatewayError（Story 7-3 兜底父类，400）+ GatewayRateLimitedError（501，429）/ GatewayMalformedRequestError（502，400）/ GatewayInjectionDetectedError（503，403）/ GatewayPayloadTooLargeError（504，413）/ GatewayLengthRequiredError（505，411）；500-505 语义归属 business（BusinessException 子类——网关拒绝是调用方的请求不被接受），物理段独立——十代开段先例第十段（5xx 段此前全空，网关拒绝是入口层独立语义与报告/规划等业务域分立）；506-509 预留 gateway 域后续异常 |
 | `fallback` | 999 | UnknownError（兜底，独立于所有子域） |
 
 #### 3.3.3 CI 校验规则
@@ -1191,6 +1199,7 @@ class ExceptionContextMiddleware(BaseHTTPMiddleware):
 | 1XX | SystemException | 101 ConfigurationError, 102 NetworkError/MinIOConnectionError, 103 StorageError, 104 MessageBusError, 105 AuditError | 正常 |
 | 2XX | BusinessException | 201 ValidationError/PasswordValidationError/BucketNameValidationError/EntityValidationError, 202 NotFoundError/MemoryNotFoundError/BucketNotFoundError/RoleNotFoundError, 203 ConflictError/MemoryVersionConflictError/RoleAlreadyExistsError/CannotDeleteRoleWithUsersError/VersionError, 204 PermissionDeniedError/MemoryAccessDeniedError/InsufficientTokenError, 205 AuthenticationError, 206 InvalidStateError/ComplianceLockError, 207 BusinessRuleViolationError/CannotDeleteSystemRoleError/EntityBusinessRuleError, 208 InvalidStateTransitionError/EntityStateTransitionError | 正常（同编码类语义一致；242-244 为实体专用子类） |
 | 3XX | ExternalException | 301 ThirdPartyError/EmbeddingAPIError/EmbeddingResponseError/SandboxError/ContainerStartError/ExecutionError/ContainerStopError ⚠️碰撞, 302 TimeoutError/DataIntegrityError ⚠️碰撞, 303 ServiceUnavailableError/BackupError ⚠️碰撞, 304 EncryptionError ⚠️违规, 305 ContainerSecurityError ⚠️违规, 306 EmbeddingAPIError, 307 EmbeddingResponseError, 308 EmbeddingModelError | 存在碰撞和层次违规 |
+| 5XX | BusinessException（gateway 子域 500-509） | 500 GatewayError, 501 GatewayRateLimitedError, 502 GatewayMalformedRequestError, 503 GatewayInjectionDetectedError, 504 GatewayPayloadTooLargeError, 505 GatewayLengthRequiredError | 正常（Story 7-3 新开；HTTP 400/429/400/403/413/411 全部显式注册于 `EXCEPTION_HTTP_MAP`） |
 | 999 | UnknownError | 兜底 | 正常 |
 
 **碰撞解决状态**：
@@ -1360,7 +1369,7 @@ class ExceptionMetricsImpl(ExceptionMetricsPort):
 
 | # | 强制 | 检查项 | 说明 |
 |---|------|--------|------|
-| A1 | 🔴 | **确定归属模块** | 按职责归入 `src/domain/exceptions/` 下适当模块（`system`/`business`/`external`/`storage`/`role`/`service`/`sandbox`/`embedding`/`permission`/`event`/`transfer`）．若现有模块均不匹配，评估是否新建模块 |
+| A1 | 🔴 | **确定归属模块** | 按职责归入 `src/domain/exceptions/` 下适当模块（`system`/`business`/`external`/`storage`/`role`/`service`/`sandbox`/`embedding`/`permission`/`event`/`transfer`/`gateway`）．若现有模块均不匹配，评估是否新建模块 |
 | A2 | 🔴 | **选择正确基类** | `SystemException`（1XX）用于基础设施故障；`BusinessException`（2XX）用于业务规则违反；`ExternalException`（3XX）用于外部服务错误．禁止直接继承 Python 内置 `Exception` |
 | A3 | 🔴 | **分配唯一编码** | 从对应范围选取：系统 101-199、业务 201-299、外部 301-399．运行 `grep -r "EXCEPTION_NNN" src/domain/exceptions/` 验证无碰撞 |
 | A4 | 🔴 | **设计构造器参数** | 携带领域上下文（如 `transfer_id`、`role_id`、`user_count`），避免仅含字符串消息．参数通过 `context` 字典暴露给 API 响应和结构化日志 |

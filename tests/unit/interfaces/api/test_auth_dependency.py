@@ -90,3 +90,30 @@ class TestGetCurrentUserDependency:
         """工厂签名与既有 9 路由文件本地工厂兼容（接收 auth_service 返回依赖）。"""
         dependency = get_current_user_dependency(auth_service)
         assert callable(dependency)
+
+    async def test_published_result_with_same_token_skips_auth_service(self, auth_service: Any) -> None:
+        """Story 7-3 认证结果复用：网关已按同一令牌发布认证结果 → 直接返回同一对象，认证服务零调用."""
+        from src.interfaces.api.auth_context import publish_auth_result, reset_auth_context
+
+        published = _make_token_payload()
+        publish_auth_result("tok-1", published)
+        try:
+            dependency = get_current_user_dependency(auth_service)
+            assert await dependency(token="tok-1") is published
+            auth_service.verify_token.assert_not_called()
+        finally:
+            reset_auth_context()
+
+    async def test_published_result_with_different_token_falls_back_to_auth_service(self, auth_service: Any) -> None:
+        """令牌不一致 → 不复用，走认证服务（以其返回值为准）."""
+        from src.interfaces.api.auth_context import publish_auth_result, reset_auth_context
+
+        publish_auth_result("tok-1", _make_token_payload())
+        try:
+            expected = _make_token_payload()
+            auth_service.verify_token = AsyncMock(return_value=expected)
+            dependency = get_current_user_dependency(auth_service)
+            assert await dependency(token="tok-2") is expected
+            auth_service.verify_token.assert_awaited_once_with("tok-2")
+        finally:
+            reset_auth_context()

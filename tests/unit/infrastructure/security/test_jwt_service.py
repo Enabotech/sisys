@@ -326,3 +326,162 @@ class TestTokenPayloadMethods:
             exp=datetime.now(UTC) + timedelta(hours=1),
         )
         assert payload.has_any_role("admin", "viewer") is False
+
+
+_SECRET = "test-secret-key-at-least-32-characters-long!"  # pragma: allowlist secret
+
+
+def _service(**overrides) -> JWTService:
+    """以给定签发者/受众构造 JWT 服务（缺省取配置缺省值）."""
+    from dataclasses import replace
+
+    base = AuthConfig(jwt_secret_key=_SECRET, jwt_algorithm="HS256")
+    return JWTService(replace(base, **overrides))
+
+
+def _sign(payload: dict, headers: dict | None = None) -> str:
+    """以同一密钥手签令牌（构造声明或头被改写的样本）."""
+    from jose import jwt
+
+    return jwt.encode(payload, _SECRET, algorithm="HS256", headers=headers)
+
+
+def _access_claims(service: JWTService) -> dict:
+    """取服务签发的访问令牌的声明（未经校验的读取——带 aud 的令牌不能经不带 audience 的 decode 读取）."""
+    from jose import jwt
+
+    return jwt.get_unverified_claims(service.create_access_token(user_id=uuid4(), username="testuser", roles=["admin"]))
+
+
+class TestTokenIssuerAudienceTyp:
+    """访问令牌携带并严格校验 iss / aud / typ（Story 7-3——部分对标 RFC 9068）"""
+
+    def test_access_token_carries_iss_aud_and_at_jwt_header(self):
+        """签发产物：claims 含配置的 iss 与 aud，头 typ=at+jwt."""
+        from jose import jwt
+
+        service = _service(jwt_issuer="corp-sso", jwt_audience="corp-api")
+        token = service.create_access_token(user_id=uuid4(), username="testuser", roles=["admin"])
+        claims = jwt.get_unverified_claims(token)
+        assert claims["iss"] == "corp-sso"
+        assert claims["aud"] == "corp-api"
+        assert jwt.get_unverified_header(token)["typ"] == "at+jwt"
+        assert service.verify_token(token).username == "testuser"
+
+    def test_refresh_token_carries_iss_and_aud_with_default_header(self):
+        """刷新令牌 claims 含 iss 与 aud；头保持缺省 typ=JWT（类型互斥仍由 type 声明承担）."""
+        from jose import jwt
+
+        service = _service()
+        token = service.create_refresh_token(user_id=uuid4())
+        claims = jwt.get_unverified_claims(token)
+        assert claims["iss"] == "sisys" and claims["aud"] == "sisys-api"
+        assert jwt.get_unverified_header(token)["typ"] == "JWT"
+        assert service.verify_refresh_token(token)
+
+    def test_tokens_signed_by_other_issuer_or_audience_are_rejected(self):
+        """另一签发者或另一受众签发的访问令牌 → 401（verify_token 拒绝）."""
+        service = _service()
+        user_id = uuid4()
+        for other in (_service(jwt_issuer="corp-sso"), _service(jwt_audience="corp-api")):
+            foreign = other.create_access_token(user_id=user_id, username="testuser", roles=["admin"])
+            with pytest.raises(AuthenticationError):
+                service.verify_token(foreign)
+
+    def test_legacy_tokens_without_iss_or_aud_stop_working(self):
+        """部署前签发的无 iss/aud 令牌——访问与刷新——随之失效（含 iss 正确但缺 aud：jose 对此放行，校验须自己活着）."""
+        service = _service()
+        user_id = uuid4()
+        now = datetime.now(UTC)
+        base = {"sub": str(user_id), "iat": now, "exp": now + timedelta(hours=1)}
+        access_headers = {"typ": "at+jwt"}
+        samples = [
+            _sign({**base, "username": "u", "roles": []}, access_headers),
+            _sign({**base, "username": "u", "roles": [], "iss": "sisys"}, access_headers),
+            _sign({**base, "type": "refresh", "jti": "jti-1"}),
+            _sign({**base, "type": "refresh", "jti": "jti-1", "iss": "sisys"}),
+        ]
+        with pytest.raises(AuthenticationError):
+            service.verify_token(samples[0])
+        with pytest.raises(AuthenticationError):
+            service.verify_token(samples[1])
+        with pytest.raises(AuthenticationError):
+            service.verify_refresh_token(samples[2])
+        with pytest.raises(AuthenticationError):
+            service.verify_refresh_token(samples[3])
+
+    @pytest.mark.parametrize(
+        ("headers", "label"),
+        [
+            ({"typ": "at+jwt"}, "at+jwt"),
+            ({"typ": "application/at+jwt"}, "application/at+jwt"),
+            (None, "default-JWT"),
+            ({"typ": "refresh+jwt"}, "refresh+jwt"),
+        ],
+    )
+    def test_verify_token_accepts_only_at_jwt_typ(self, headers, label):
+        """头 typ 只接受 at+jwt：application/at+jwt、缺省 JWT 与其他取值一律拒绝."""
+        from jose import jwt
+
+        service = _service()
+        claims = _access_claims(service)
+        del claims["aud"]
+        token = _sign({**claims, "iss": "sisys", "aud": "sisys-api"}, headers)
+        assert jwt.get_unverified_header(token)["typ"] == ("JWT" if headers is None else headers["typ"])
+        if label == "at+jwt":
+            assert service.verify_token(token).username == "testuser"
+        else:
+            with pytest.raises(AuthenticationError):
+                service.verify_token(token)
+
+    def test_verify_token_accepts_list_audience_containing_configured_one(self):
+        """aud 为数组且含配置受众时通过；不含则拒绝."""
+        service = _service()
+        claims = _access_claims(service)
+        accepted = _sign({**claims, "iss": "sisys", "aud": ["sisys-api", "other-api"]}, {"typ": "at+jwt"})
+        assert service.verify_token(accepted).username == "testuser"
+        rejected = _sign({**claims, "iss": "sisys", "aud": ["other-api"]}, {"typ": "at+jwt"})
+        with pytest.raises(AuthenticationError):
+            service.verify_token(rejected)
+
+    @pytest.mark.parametrize(
+        "caller",
+        ["verify_token", "verify_refresh_token", "get_refresh_token_jti", "get_expires_at"],
+    )
+    def test_missing_audience_is_rejected_for_every_caller(self, caller):
+        """aud 存在性校验对四个调用方一致（iss 正确、仅缺 aud）."""
+        service = _service()
+        now = datetime.now(UTC)
+        base = {"sub": str(uuid4()), "iss": "sisys", "iat": now, "exp": now + timedelta(hours=1)}
+        access = _sign({**base, "username": "u", "roles": []}, {"typ": "at+jwt"})
+        refresh = _sign({**base, "type": "refresh", "jti": "jti-2"})
+        for token in (access, refresh):
+            if caller in ("get_refresh_token_jti", "get_expires_at"):
+                assert getattr(service, caller)(token) is None, caller
+            else:
+                with pytest.raises(AuthenticationError):
+                    getattr(service, caller)(token)
+
+    def test_refresh_path_keeps_working_for_new_refresh_tokens(self):
+        """verify_refresh_token 对新签发的刷新令牌照常通过、对访问令牌照常拒绝."""
+        service = _service()
+        refresh = service.create_refresh_token(user_id=uuid4())
+        assert service.verify_refresh_token(refresh)
+        assert service.get_refresh_token_jti(refresh)
+        assert service.get_expires_at(refresh) is not None
+        access = service.create_access_token(user_id=uuid4(), username="testuser", roles=[])
+        with pytest.raises(AuthenticationError):
+            service.verify_refresh_token(access)
+
+    def test_verify_token_decodes_exactly_once_with_configured_algorithm_only(self):
+        """verify_token 恰调用一次 jwt.decode，且 algorithms 恒为配置的单个算法."""
+        from jose import jwt
+
+        service = _service()
+        token = service.create_access_token(user_id=uuid4(), username="testuser", roles=["admin"])
+        with patch("src.infrastructure.security.jwt_service.jwt.decode", wraps=jwt.decode) as decode_spy:
+            assert service.verify_token(token).username == "testuser"
+        assert decode_spy.call_count == 1
+        assert decode_spy.call_args.kwargs["algorithms"] == ["HS256"]
+        assert decode_spy.call_args.kwargs["issuer"] == "sisys"
+        assert decode_spy.call_args.kwargs["audience"] == "sisys-api"

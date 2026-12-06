@@ -12,8 +12,7 @@ FROM ${DEPENDENCY_IMAGE} AS base
 # 设置环境变量
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    APP_HOME=/app \
-    APP_USER=appuser
+    APP_HOME=/app
 
 # 切换回 root 用户进行安装
 USER root
@@ -50,25 +49,29 @@ FROM base AS production
 # 设置工作目录
 WORKDIR ${APP_HOME}
 
-# 从 builder 阶段复制应用代码
-COPY --from=builder --chown=appuser:appgroup ${APP_HOME}/src ./src
-COPY --from=builder --chown=appuser:appgroup ${APP_HOME}/configs ./configs
+# 从 builder 阶段复制应用代码（属主为数值 UID/GID——基础镜像未建命名用户，与 k8s
+# securityContext 的 runAsUser/fsGroup 1000 同口径）
+COPY --from=builder --chown=1000:1000 ${APP_HOME}/src ./src
+COPY --from=builder --chown=1000:1000 ${APP_HOME}/configs ./configs
+
+# 复制数据库迁移脚本（安装包的一次性迁移服务经 command 覆盖入口执行 alembic upgrade head）
+COPY --chown=1000:1000 deploy/postgresql/alembic ./deploy/postgresql/alembic
 
 # 复制入口脚本
-COPY --chown=appuser:appgroup scripts/entrypoint.sh ./entrypoint.sh
+COPY --chown=1000:1000 scripts/entrypoint.sh ./entrypoint.sh
 RUN chmod +x ./entrypoint.sh
 
-# 切换到非 root 用户
-USER ${APP_USER}
+# 以非 root 运行（Story 7-3：数值形态——基础镜像未建命名用户）
+USER 1000:1000
 
-# 暴露端口 (根据应用配置)
-EXPOSE 8000
+# 暴露端口（入口脚本的缺省监听端口 SISYS_APP_LISTEN_PORT=8080）
+EXPOSE 8080
 
-# 健康检查
+# 健康检查：经入口链探网关的健康路由（curl -fsS——任何非 2xx 即失败）
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-    CMD python3 -c "import sys; sys.exit(0)" || exit 1
+    CMD curl -fsS "http://127.0.0.1:${SISYS_APP_LISTEN_PORT:-8080}/api/v1/system/health" || exit 1
 
-# 设置入口点（智能判断是否启动应用或占位服务器）
+# 设置入口点（三条路径互斥：带参 exec "$@" / 显式占位模式 / 缺省 REST——见 scripts/entrypoint.sh）
 ENTRYPOINT ["./entrypoint.sh"]
 
 # 由 entrypoint.sh 处理启动逻辑，无需默认 CMD
@@ -79,4 +82,4 @@ LABEL org.opencontainers.image.title="SISYS Application Image" \
       org.opencontainers.image.vendor="SISYS" \
       sisys.image.type="application" \
       sisys.image.layer="3" \
-      sisys.app.port="8000"
+      sisys.app.port="8080"

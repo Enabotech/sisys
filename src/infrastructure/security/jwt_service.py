@@ -51,6 +51,10 @@ class JWTService:
         补填充、夹带杂质、尾位非零等非规范变体——同一个令牌因此有多种通过验签的字节表示，而黑名单
         按令牌字节取哈希，变体即可绕过吊销。
 
+        验签同时校验签发者与受众（算法集恒为配置的单个算法）；受众存在性另行判定——python-jose 对
+        缺 ``aud`` 的令牌放行，这条校验在这里统一完成后，四个调用方（访问校验、刷新校验、取 jti、
+        取过期时间）行为一致。
+
         Args:
             token: JWT token 字符串
 
@@ -58,15 +62,24 @@ class JWTService:
             解码后的声明字典
 
         Raises:
-            AuthenticationError: 令牌不是规范编码
-            JWTError: 未通过验签
+            AuthenticationError: 令牌不是规范编码，或缺少受众声明
+            JWTError: 未通过验签，或签发者、受众、过期时间等声明不符
         """
         from src.domain.ports.auth_service import AuthenticationError
 
         segments = token.split(".")
         if len(segments) != 3 or not all(_is_canonical_segment(segment) for segment in segments):
             raise AuthenticationError("Invalid token: Token is not in canonical encoding")
-        return jwt.decode(token, self._secret_key, algorithms=[self._algorithm])
+        claims = jwt.decode(
+            token,
+            self._secret_key,
+            algorithms=[self._algorithm],
+            audience=self._config.jwt_audience,
+            issuer=self._config.jwt_issuer,
+        )
+        if "aud" not in claims:
+            raise AuthenticationError("Invalid token: aud claim is required")
+        return claims
 
     def create_access_token(
         self,
@@ -76,6 +89,8 @@ class JWTService:
         expires_delta: timedelta | None = None,
     ) -> str:
         """创建 JWT access token
+
+        声明携带签发者与受众，头 ``typ`` 为 ``at+jwt``（RFC 9068 的访问令牌类型标识）。
 
         Args:
             user_id: 用户 UUID
@@ -96,11 +111,13 @@ class JWTService:
             "sub": str(user_id),
             "username": username,
             "roles": roles,
+            "iss": self._config.jwt_issuer,
+            "aud": self._config.jwt_audience,
             "iat": now,
             "exp": expire,
         }
 
-        return jwt.encode(payload, self._secret_key, algorithm=self._algorithm)
+        return jwt.encode(payload, self._secret_key, algorithm=self._algorithm, headers={"typ": "at+jwt"})
 
     def create_refresh_token(
         self,
@@ -108,6 +125,8 @@ class JWTService:
         expires_delta: timedelta | None = None,
     ) -> str:
         """创建 JWT refresh token
+
+        声明携带签发者与受众；头保持缺省 ``typ: JWT``——类型互斥由 ``type`` 声明承担。
 
         Args:
             user_id: 用户 UUID
@@ -126,6 +145,8 @@ class JWTService:
             "sub": str(user_id),
             "type": "refresh",
             "jti": str(uuid4()),  # JWT ID for rotation tracking
+            "iss": self._config.jwt_issuer,
+            "aud": self._config.jwt_audience,
             "iat": now,
             "exp": expire,
         }
@@ -135,6 +156,9 @@ class JWTService:
     def verify_token(self, token: str) -> TokenPayload:
         """验证 JWT token 并返回 TokenPayload
 
+        头 ``typ`` 只接受 ``at+jwt``（RFC 9068 另允许 ``application/at+jwt``——本仓唯一签发方固定签发
+        ``at+jwt``，不放宽）。
+
         Args:
             token: JWT token 字符串
 
@@ -142,12 +166,15 @@ class JWTService:
             TokenPayload 领域值对象
 
         Raises:
-            AuthenticationError: token 无效或过期
+            AuthenticationError: token 无效或过期，或头 typ 不是 at+jwt
         """
         from src.domain.ports.auth_service import AuthenticationError
 
         try:
             claims = self._decode(token)
+
+            if jwt.get_unverified_header(token).get("typ") != "at+jwt":
+                raise AuthenticationError("Invalid token: typ header must be at+jwt")
 
             # 检查 token 类型（如果是 refresh token，拒绝用于 access）
             if claims.get("type") == "refresh":

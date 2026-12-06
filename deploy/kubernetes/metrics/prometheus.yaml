@@ -170,6 +170,8 @@ data:
       #   - Pod 标签: app.kubernetes.io/name=sisys-app
       # -------------------------------------------------------------------------
       - job_name: 'sisys-app-pods'
+        # 指标路径（经网关的指标路由——Story 7-3）
+        metrics_path: /api/v1/system/metrics
         # K8s 服务发现 - 自动发现所有 namespace 的 pods
         kubernetes_sd_configs:
           - role: pod
@@ -199,6 +201,7 @@ data:
       # sisys 应用服务（可选 - 业务指标）
       # -------------------------------------------------------------------------
       - job_name: 'sisys-app'
+        metrics_path: /api/v1/system/metrics
         kubernetes_sd_configs:
           - role: service
             namespaces:

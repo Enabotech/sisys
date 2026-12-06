@@ -1,11 +1,14 @@
 # Traefik 静态配置
 api:
-  dashboard: true
-  # P0-3: 禁用 insecure API，生产环境必须关闭
-  # MVP 阶段限制 Dashboard 仅可通过内网访问（通过防火墙规则）
+  # Dashboard 不对外提供（安装包只暴露应用入口；排障经 docker logs 与容器内 healthcheck --ping）
+  dashboard: false
   insecure: false
 
 entryPoints:
+  # 容器内的健康检查入口点（不映射到宿主）——traefik healthcheck --ping 探它
+  traefik:
+    address: ":8080"
+
   web:
     address: ":80"
     http:
@@ -22,6 +25,10 @@ providers:
     endpoint: "unix:///var/run/docker.sock"
     exposedByDefault: false
     network: sisys-network
+
+# 健康检查端点（Traefik v3：ping 绑定到 traefik 入口点）
+ping:
+  entryPoint: traefik
 
 log:
   level: INFO

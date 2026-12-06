@@ -350,3 +350,87 @@ class TestAuthRequired:
         )
 
         assert resp.status_code == 401
+
+
+def _json_object_of(length: int) -> str:
+    """恰为 length 个字符的合法 JSON 对象串（metadata 单文件形态）."""
+    payload = '{"k":"' + "a" * (length - 8) + '"}'
+    assert len(payload) == length
+    return payload
+
+
+def _json_array_of(length: int) -> str:
+    """恰为 length 个字符的合法 JSON 数组串（metadata 批量形态）."""
+    payload = '[{"k":"' + "a" * (length - 10) + '"}]'
+    assert len(payload) == length
+    return payload
+
+
+class TestMetadataLengthLimit:
+    """metadata 表单字段的长度上限 65536（Story 7-3——请求体的字节上限挡不住该字段解析后的内存放大）"""
+
+    def test_single_upload_metadata_at_limit_reaches_handler(self) -> None:
+        """恰为 65536 → 201，替身服务被调用一次."""
+        client, service, _, _ = _make_app()
+        service.upload = AsyncMock(return_value=_make_doc())
+
+        resp = client.post(
+            "/api/v1/documents",
+            files={"file": ("test.pdf", io.BytesIO(b"content"), "application/pdf")},
+            data={"metadata": _json_object_of(65536)},
+            headers={"X-Tenant-ID": "t1"},
+        )
+
+        assert resp.status_code == 201, resp.text
+        assert service.upload.await_count == 1
+
+    def test_single_upload_metadata_over_limit_is_400(self) -> None:
+        """65537 → 400 + EXCEPTION_201（请求校验失败的统一形态），替身服务未被调用."""
+        client, service, _, _ = _make_app()
+        service.upload = AsyncMock(return_value=_make_doc())
+
+        resp = client.post(
+            "/api/v1/documents",
+            files={"file": ("test.pdf", io.BytesIO(b"content"), "application/pdf")},
+            data={"metadata": _json_object_of(65537)},
+            headers={"X-Tenant-ID": "t1"},
+        )
+
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["error"]["code"] == "EXCEPTION_201"
+        errors = resp.json()["error"]["context"]["validation_errors"]
+        assert any(error["field"] == "body.metadata" and error["type"] == "string_too_long" for error in errors), errors
+        service.upload.assert_not_awaited()
+
+    def test_batch_upload_metadata_at_limit_reaches_handler(self) -> None:
+        """恰为 65536 → 200，替身服务被调用一次."""
+        client, service, _, _ = _make_app()
+        service.upload_batch = AsyncMock(return_value={"total": 1, "success": 1, "failed": 0, "details": []})
+
+        resp = client.post(
+            "/api/v1/documents/batch",
+            files=[("files", ("a.pdf", io.BytesIO(b"content"), "application/pdf"))],
+            data={"metadata": _json_array_of(65536)},
+            headers={"X-Tenant-ID": "t1"},
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert service.upload_batch.await_count == 1
+
+    def test_batch_upload_metadata_over_limit_is_400(self) -> None:
+        """65537 → 400 + EXCEPTION_201，替身服务未被调用."""
+        client, service, _, _ = _make_app()
+        service.upload_batch = AsyncMock(return_value={"total": 1, "success": 1, "failed": 0, "details": []})
+
+        resp = client.post(
+            "/api/v1/documents/batch",
+            files=[("files", ("a.pdf", io.BytesIO(b"content"), "application/pdf"))],
+            data={"metadata": _json_array_of(65537)},
+            headers={"X-Tenant-ID": "t1"},
+        )
+
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["error"]["code"] == "EXCEPTION_201"
+        errors = resp.json()["error"]["context"]["validation_errors"]
+        assert any(error["field"] == "body.metadata" and error["type"] == "string_too_long" for error in errors), errors
+        service.upload_batch.assert_not_awaited()

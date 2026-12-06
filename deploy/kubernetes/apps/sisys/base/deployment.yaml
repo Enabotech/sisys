@@ -34,9 +34,10 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
+          # 探针走网关的健康路由（Story 7-3——网关挂载后 /health、/ready 不再存在）
           livenessProbe:
             httpGet:
-              path: /health
+              path: /api/v1/system/health
               port: http
             initialDelaySeconds: 30
             periodSeconds: 10
@@ -44,7 +45,7 @@ spec:
             failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /ready
+              path: /api/v1/system/health
               port: http
             initialDelaySeconds: 5
             periodSeconds: 5
@@ -74,7 +75,13 @@ spec:
             - name: METRICS_PORT
               value: "8080"
             - name: METRICS_PATH
-              value: "/metrics"
+              value: "/api/v1/system/metrics"
+            # k3s 占位模式的移除触发条件（Story 7-3 / ADR-010 交付分层）：集群具备应用的依赖服务与
+            # Secret 之日（k3s 运行环境专项），删除下面这条环境变量——入口脚本缺省即启动 REST；
+            # 删除即红（tests/unit/infrastructure/config/test_k8s_config.py 锚定本注释），提醒同步更新断言。
+            # 届时 GATEWAY_TRUSTED_PROXIES 须指向入口控制器的地址段（OD-13）。
+            - name: SISYS_ENTRYPOINT_MODE
+              value: "placeholder"
           volumeMounts:
             - name: tmp-volume
               mountPath: /tmp

@@ -14,20 +14,47 @@ readonly NC='\033[0m'
 PASS_COUNT=0
 FAIL_COUNT=0
 
-# P0-5: 从 .env 文件读取实际端口，避免与安装脚本的自动避让不匹配
+# .env 逐键回读（与安装脚本同一写法——不用 source：set -u 下含 ${未定义变量} 的手写值会让本脚本直接退出，
+# 含空格的值会报 command not found，含 $、反引号、; 的值会被展开或执行）
+env_file_has_key() {
+    grep -qE "^[[:space:]]*(export[[:space:]]+)?$1=" "$2"
+}
+
+env_file_get() {
+    local key="$1" file="$2" raw
+    raw="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?${key}=(.*)$/\\2/p" "$file" 2>/dev/null | tail -n 1 || true)"
+    if [[ "$raw" == \"*\" && ${#raw} -ge 2 ]]; then
+        raw="${raw:1:${#raw}-2}"
+    elif [[ "$raw" == \'*\' && ${#raw} -ge 2 ]]; then
+        raw="${raw:1:${#raw}-2}"
+    else
+        raw="${raw#"${raw%%[![:space:]]*}"}"
+        raw="${raw%"${raw##*[![:space:]]}"}"
+    fi
+    printf '%s' "$raw"
+}
+
+# P0-5: 从 .env 逐键读取实际端口与入口，避免与安装脚本的自动避让不匹配
 ENV_FILE="$(cd "$(dirname "$0")/.." && pwd)/linux/.env"
 if [ -f "$ENV_FILE" ]; then
-    # shellcheck source=/dev/null
-    source "$ENV_FILE"
-else
-    # 默认端口
-    REDIS_PORT=6379
-    POSTGRES_PORT=5432
-    QDRANT_PORT=6333
-    MINIO_API_PORT=9000
-    NEO4J_PORT=7687
-    SISYS_APP_PORT=8080
+    REDIS_PORT="$(env_file_get REDIS_PORT "$ENV_FILE")"
+    POSTGRES_PORT="$(env_file_get POSTGRES_PORT "$ENV_FILE")"
+    QDRANT_PORT="$(env_file_get QDRANT_PORT "$ENV_FILE")"
+    MINIO_API_PORT="$(env_file_get MINIO_API_PORT "$ENV_FILE")"
+    NEO4J_PORT="$(env_file_get NEO4J_PORT "$ENV_FILE")"
+    TRAEFIK_HTTPS_PORT="$(env_file_get TRAEFIK_HTTPS_PORT "$ENV_FILE")"
+    SISYS_HOST="$(env_file_get SISYS_HOST "$ENV_FILE")"
+    SERVER_IP="$(env_file_get SERVER_IP "$ENV_FILE")"
 fi
+# 缺省值（.env 不存在或键缺失时）
+TRAEFIK_HTTPS_PORT="${TRAEFIK_HTTPS_PORT:-443}"
+SISYS_HOST="${SISYS_HOST:-sisys.local}"
+SERVER_IP="${SERVER_IP:-127.0.0.1}"
+REDIS_PORT="${REDIS_PORT:-6379}"
+POSTGRES_PORT="${POSTGRES_PORT:-5432}"
+QDRANT_PORT="${QDRANT_PORT:-6333}"
+MINIO_API_PORT="${MINIO_API_PORT:-9000}"
+NEO4J_PORT="${NEO4J_PORT:-7687}"
 
 # 验证函数
 check_service() {
@@ -68,8 +95,20 @@ check_service "sisys-postgres" "docker inspect --format='{{.State.Health.Status}
 check_service "sisys-qdrant" "docker inspect --format='{{.State.Health.Status}}' sisys-qdrant | grep -q healthy" "Qdrant"
 check_service "sisys-minio" "docker inspect --format='{{.State.Health.Status}}' sisys-minio | grep -q healthy" "MinIO"
 check_service "sisys-neo4j" "docker inspect --format='{{.State.Health.Status}}' sisys-neo4j | grep -q healthy" "Neo4j"
+check_service "sisys-rabbitmq" "docker inspect --format='{{.State.Health.Status}}' sisys-rabbitmq | grep -q healthy" "RabbitMQ"
 check_service "sisys-app" "docker inspect --format='{{.State.Health.Status}}' sisys-app 2>/dev/null | grep -q healthy || docker ps --format '{{.Names}}' | grep -q sisys-app" "SISYS App"
 check_service "sisys-traefik" "docker inspect --format='{{.State.Health.Status}}' sisys-traefik 2>/dev/null | grep -q healthy || docker ps --format '{{.Names}}' | grep -q sisys-traefik" "Traefik"
+
+# 数据库迁移一次性容器：已退出且退出码为 0
+echo -n "检查数据库迁移... "
+MIGRATE_EXIT="$(docker inspect --format '{{.State.ExitCode}}' sisys-migrate 2>/dev/null || echo "unknown")"
+if [ "$MIGRATE_EXIT" = "0" ]; then
+    echo -e "${GREEN}✅ 迁移完成（退出码 0）${NC}"
+    PASS_COUNT=$((PASS_COUNT + 1))
+else
+    echo -e "${RED}❌ 迁移未成功（退出码 ${MIGRATE_EXIT}）。日志: docker logs sisys-migrate${NC}"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+fi
 
 echo
 echo "--- 组件健康检查 ---"
@@ -126,14 +165,25 @@ else
     FAIL_COUNT=$((FAIL_COUNT + 1))
 fi
 
-# SISYS App 首页访问
-echo -n "检查 SISYS App 首页... "
-if curl -sf "http://localhost:${SISYS_APP_PORT}/" &>/dev/null; then
-    echo -e "${GREEN}✅ 可访问${NC}"
+# 应用健康端点——经 Traefik（--resolve 把入口主机名解析到本机；证书是 Traefik 自动生成的默认证书，-k 跳过校验）
+echo -n "检查应用健康端点（经 Traefik）... "
+if curl -k --resolve "${SISYS_HOST}:${TRAEFIK_HTTPS_PORT}:${SERVER_IP}" \
+    --fail --silent "https://${SISYS_HOST}:${TRAEFIK_HTTPS_PORT}/api/v1/system/health" &>/dev/null; then
+    echo -e "${GREEN}✅ 200 OK${NC}"
     PASS_COUNT=$((PASS_COUNT + 1))
 else
-    echo -e "${YELLOW}⚠️  无法访问 (可能正在启动中)${NC}"
+    echo -e "${RED}❌ 无法经 https://${SISYS_HOST}:${TRAEFIK_HTTPS_PORT} 访问${NC}"
     FAIL_COUNT=$((FAIL_COUNT + 1))
+fi
+
+# 应用端口直连——应当不可达（应用端口未映射到宿主，只经 Traefik 对外）
+echo -n "检查应用端口直连（应当不可达）... "
+if curl -sf --max-time 3 "http://localhost:8080/" &>/dev/null; then
+    echo -e "${RED}❌ 宿主可直接访问应用端口 8080（端口暴露边界被破坏）${NC}"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+else
+    echo -e "${GREEN}✅ 不可达${NC}"
+    PASS_COUNT=$((PASS_COUNT + 1))
 fi
 
 # 4. 输出验证报告

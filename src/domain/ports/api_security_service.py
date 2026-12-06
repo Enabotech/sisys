@@ -1,99 +1,59 @@
-"""领域层 API 安全服务端口模块
+"""领域层 API 安全服务端口模块（v2.0.0 — 网关准入决策）
 
-定义 API 安全服务的抽象接口，遵循六边形架构端口协议
-用于等保2.0三级接口安全
+定义 API 网关对一个入口请求做完整准入判定的抽象接口，遵循六边形架构端口协议。
 
 设计原则：
-- check_rate_limit(): 速率限制检查
-- validate_api_auth(): API 认证验证
-- detect_injection_attack(): 注入攻击检测
-- add_security_headers(): 安全响应头
+- evaluate(): 单一入口——路由策略 → 路径规范性 → 请求体上限 → 注入检测 → 匿名层限流
+  → 认证 → 用户层限流 → 角色路由，全部通过返回 GatewayDecision，拒绝一律抛领域异常
+- 认证以 TokenAuthenticator 回调注入：接口层复用共享认证依赖的闭包，端口不依赖 HTTP 框架
+- 实现类以构造注入组合 RateLimiterPort 与 InjectionDetectorPort 两个基础端口（R2）
 
-注意：validate_api_auth 和 add_security_headers 方法使用 Any 类型
-避免领域层引入 HTTP 框架依赖（fastapi.Request/Response）
-具体框架类型在 infrastructure 层适配器中处理
+版本记录：
+- v1.0.0：check_rate_limit / validate_api_auth / detect_injection_attack / add_security_headers
+  （等保 2.0 三级接口安全四方法；全仓无消费方，注册中心长期为幽灵端口）
+- v2.0.0：方法集整体变更为 evaluate——不兼容变更，递增主版本（ContractGate 判定见
+  tests/contracts/test_port_contract_api_gateway.py）
 """
 
 from __future__ import annotations
 
-from typing import Any, Protocol, runtime_checkable
+from collections.abc import Awaitable, Callable
+from typing import Protocol, runtime_checkable
 
-from src.domain.value_objects.api_security_result import (
-    AuthValidationResult,
-    InjectionDetectionResult,
-    RateLimitResult,
-)
+from src.domain.value_objects.gateway_decision import GatewayDecision
+from src.domain.value_objects.gateway_request import GatewayRequest
+from src.domain.value_objects.token_payload import TokenPayload
+
+TokenAuthenticator = Callable[[str], Awaitable[TokenPayload]]
+"""认证回调：接收 Bearer 令牌、返回已认证主体；令牌无效时抛 AuthenticationError."""
 
 
 @runtime_checkable
 class APISecurityServicePort(Protocol):
-    """API 安全服务抽象端口
+    """API 安全服务抽象端口（网关准入决策）
 
-    等保2.0三级接口安全要求的核心服务端口，负责：
-    - 速率限制（令牌桶算法）
-    - API 认证验证
-    - 注入攻击检测（SQL/XSS/命令注入）
-    - 安全响应头注入
+    对一个入口请求执行完整的准入判定；阶段顺序是实现契约：
+    纯计算的校验与检测先于任何存储往返，匿名层限流先于认证。
 
-    实现类必须遵循此接口契约，确保端口的可替换性
+    实现类必须遵循此接口契约，确保端口的可替换性。
     """
 
-    async def check_rate_limit(
-        self,
-        client_id: str,
-        endpoint: str = "",
-    ) -> RateLimitResult:
-        """检查客户端速率限制
+    async def evaluate(self, request: GatewayRequest, authenticate: TokenAuthenticator) -> GatewayDecision:
+        """对一个入口请求做完整准入判定
 
         Args:
-            client_id: 客户端标识符
-            endpoint: API 端点路径（可选）
+            request: 网关准入判定的输入（方法、路径、客户端地址、请求体声明、检视目标等）
+            authenticate: 认证回调——仅当路由策略要求认证时调用，且每个请求至多一次；
+                其抛出的领域异常原样上抛（不包装、不吞）
 
         Returns:
-            RateLimitResult 包含是否允许、剩余配额、重置时间等
-        """
-        ...
+            全部阶段通过后的决策结果（命中规则、已认证主体、限流结果）
 
-    async def validate_api_auth(
-        self,
-        request: Any,
-    ) -> AuthValidationResult:
-        """验证 API 请求认证
-
-        Args:
-            request: HTTP 请求对象（使用 Any 避免领域层引入 HTTP 框架依赖）
-
-        Returns:
-            AuthValidationResult 包含认证结果和用户信息
-        """
-        ...
-
-    async def detect_injection_attack(
-        self,
-        input_data: str,
-        context: str = "",
-    ) -> InjectionDetectionResult:
-        """检测输入数据中的注入攻击
-
-        Args:
-            input_data: 待检测的输入数据
-            context: 输入上下文（query/body/header/url）
-
-        Returns:
-            InjectionDetectionResult 包含检测结果和清洗后的输入
-        """
-        ...
-
-    async def add_security_headers(
-        self,
-        response: Any,
-    ) -> Any:
-        """为 HTTP 响应添加安全头
-
-        Args:
-            response: HTTP 响应对象（使用 Any 避免领域层引入 HTTP 框架依赖）
-
-        Returns:
-            添加了安全头的响应对象
+        Raises:
+            GatewayError: 网关拒绝（限流、路径不规范、请求体超限、注入检出）
+            AuthenticationError: 认证失败
+            PermissionDeniedError: 角色不足或来源网络不允许
+            NotFoundError: 文档开关关闭时的文档路由
+            ServiceUnavailableError: 限流存储不可达（fail-closed）
         """
         ...

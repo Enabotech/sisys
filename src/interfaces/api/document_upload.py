@@ -170,7 +170,7 @@ def create_document_upload_router(
     )
     async def upload_document(
         file: UploadFile,
-        metadata: str = Form(default="{}"),
+        metadata: str = Form(default="{}", max_length=65536),
         x_tenant_id: str = Header(..., alias="X-Tenant-ID"),
         current_user: TokenPayload = Depends(get_current_user),
     ) -> DocumentResponse:
@@ -216,7 +216,7 @@ def create_document_upload_router(
     )
     async def upload_batch(
         files: list[UploadFile],
-        metadata: str = Form(default="[]"),
+        metadata: str = Form(default="[]", max_length=65536),
         x_tenant_id: str = Header(..., alias="X-Tenant-ID"),
         current_user: TokenPayload = Depends(get_current_user),
     ) -> BatchUploadResponse:

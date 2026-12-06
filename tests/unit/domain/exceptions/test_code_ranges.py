@@ -142,6 +142,8 @@ def test_subclass_code_in_same_subdomain_as_parent() -> None:
         ("retrieval", "business"),
         # 子域 → business 基类（摘要生成）
         ("summary", "business"),
+        # 网关子域 → business 基类（Story 7-3 网关拒绝是调用方的请求不被接受；按 Rule 2 算法非必需，为一致性而加）
+        ("gateway", "business"),
         # 子域 → external 基类
         ("embedding", "external"),
         ("sandbox", "external"),
@@ -328,3 +330,29 @@ def test_all_subdomain_ranges_are_valid() -> None:
             covered[n] = subdomain
 
     assert not violations, f"子域范围定义违规 ({len(violations)} 项):\n" + "\n".join(f"  - {v}" for v in violations)
+
+
+def test_gateway_subdomain_range_and_registration() -> None:
+    """gateway 子域（Story 7-3）：范围 (500, 509)，六类全部登记且编码落在范围内."""
+    from src.domain.exceptions import (
+        GatewayError,
+        GatewayInjectionDetectedError,
+        GatewayLengthRequiredError,
+        GatewayMalformedRequestError,
+        GatewayPayloadTooLargeError,
+        GatewayRateLimitedError,
+    )
+    from src.domain.exceptions._code_ranges import get_range_for_subdomain
+
+    assert get_range_for_subdomain("gateway") == (500, 509)
+    for cls in (
+        GatewayError,
+        GatewayRateLimitedError,
+        GatewayMalformedRequestError,
+        GatewayInjectionDetectedError,
+        GatewayPayloadTooLargeError,
+        GatewayLengthRequiredError,
+    ):
+        assert get_subdomain_for_class(cls.__name__) == "gateway", cls.__name__
+        code = _extract_numeric_code(cls.code)
+        assert code is not None and 500 <= code <= 509, f"{cls.__name__}: {cls.code}"

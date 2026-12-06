@@ -28,23 +28,6 @@ class RateLimitResult:
 
 
 @dataclass(frozen=True)
-class AuthValidationResult:
-    """API 认证验证结果
-
-    Attributes:
-        valid: 认证是否通过
-        user_id: 已认证用户标识符
-        error_code: 错误码
-        error_message: 错误信息
-    """
-
-    valid: bool = False
-    user_id: str = ""
-    error_code: str = ""
-    error_message: str = ""
-
-
-@dataclass(frozen=True)
 class InjectionDetectionResult:
     """注入攻击检测结果
 

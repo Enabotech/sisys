@@ -88,6 +88,7 @@ def bootstrap() -> None:
     # Event ports
     from src.domain.ports.event_publisher import EventPublisher
     from src.domain.ports.hash_router_protocol import HashRouterProtocol
+    from src.domain.ports.injection_detector import InjectionDetectorPort
     from src.domain.ports.intrusion_detection_service import IntrusionDetectionServicePort
     from src.domain.ports.l0_storage import L0StoragePort
     from src.domain.ports.l1_cache import L1CachePort
@@ -96,6 +97,7 @@ def bootstrap() -> None:
     from src.domain.ports.password_validation_service import PasswordValidationServicePort
     from src.domain.ports.permission_service import PermissionServicePort
     from src.domain.ports.pipl_compliance_service import PIPLComplianceServicePort
+    from src.domain.ports.rate_limiter import RateLimiterPort
     from src.domain.ports.role_repository import RoleRepositoryPort
     from src.domain.ports.saga import SagaRepositoryProtocol
 
@@ -122,6 +124,7 @@ def bootstrap() -> None:
 
     # === Storage Layer ===
     from src.infrastructure.config.auto_route import AutoRouteConfig
+    from src.infrastructure.config.gateway import GatewayConfig
     from src.infrastructure.config.redis import RedisConfig
     from src.infrastructure.config.sandbox import SandboxConfig
     from src.infrastructure.external_services.sandbox.session_namespace_manager import (
@@ -133,11 +136,13 @@ def bootstrap() -> None:
     )
     from src.infrastructure.saga.saga_repository import PostgreSQLSagaRepository
     from src.infrastructure.scheduler.heartbeat_scheduler import HeartbeatScheduler
+    from src.infrastructure.security.api_security_service_impl import APISecurityServiceImpl
     from src.infrastructure.security.audit_service_impl import AuditServiceImpl
     from src.infrastructure.security.auth_service_impl import AuthServiceImpl
     from src.infrastructure.security.encryption_service import EncryptionService
     from src.infrastructure.security.jwt_service import JWTService
     from src.infrastructure.security.token_blacklist import RedisTokenBlacklist
+    from src.infrastructure.security.token_bucket_rate_limiter import RedisTokenBucketRateLimiter
     from src.infrastructure.storage.redis.redis_manager import RedisManager
 
     register_port(
@@ -508,16 +513,17 @@ def bootstrap() -> None:
     )
 
     # === Auth Ports ===
-    from src.infrastructure.config.auth import AuthConfig
+    from src.infrastructure.config.auth import load_auth_config
 
     # token_blacklist 注入：登出吊销与验签/刷新的黑名单校验以此为前提（未注入时 logout 空操作、
-    # 令牌至到期前仍有效）
+    # 令牌至到期前仍有效）。认证配置经 load_auth_config() 受校验加载（Story 7-3——配置不完整
+    # 即在接线处 fail-fast，不以空密钥签发令牌）
     register_port(
         name="auth_service",
         version="v1.0.0",
         interface=AuthServicePort,
         impl=lambda resolver: AuthServiceImpl(
-            jwt_service=JWTService(AuthConfig.from_env()),
+            jwt_service=JWTService(load_auth_config()),
             encryption_service=EncryptionService(),
             user_repository=resolver.resolve("user_repo"),
             user_role_repository=resolver.resolve("user_role_repo"),
@@ -789,10 +795,36 @@ def bootstrap() -> None:
     )
 
     register_port(
-        name="api_security_service",
+        name="injection_detector",
         version="v1.0.0",
+        interface=InjectionDetectorPort,
+        impl="src.infrastructure.security.injection_detector_impl.RegexInjectionDetector",
+        module="src.infrastructure.security.injection_detector_impl",
+        lifetime=Lifetime.SINGLETON,
+        owner="security-team",
+        tags=("security", "gateway", "injection-detection"),
+    )
+
+    register_port(
+        name="rate_limiter",
+        version="v1.0.0",
+        interface=RateLimiterPort,
+        impl=lambda resolver: RedisTokenBucketRateLimiter(cache=resolver.resolve("redis_adapter")),
+        module="src.infrastructure.security.token_bucket_rate_limiter",
+        lifetime=Lifetime.SINGLETON,
+        owner="security-team",
+        tags=("security", "gateway", "rate-limit"),
+    )
+
+    register_port(
+        name="api_security_service",
+        version="v2.0.0",
         interface=APISecurityServicePort,
-        impl="src.infrastructure.security.api_security_service_impl.APISecurityServiceImpl",
+        impl=lambda resolver: APISecurityServiceImpl(
+            rate_limiter=resolver.resolve("rate_limiter"),
+            injection_detector=resolver.resolve("injection_detector"),
+            config=GatewayConfig.from_env(),
+        ),
         module="src.infrastructure.security.api_security_service_impl",
         lifetime=Lifetime.SINGLETON,
         owner="compliance-team",
@@ -3984,6 +4016,48 @@ def session_middleware_wiring() -> dict:
         "session_factory": _factory,
         "session_setter": set_session,
         "session_resetter": reset_session,
+    }
+
+
+def api_gateway_wiring() -> dict[str, Any]:
+    """ApiGatewayMiddleware 装配参数（Story 7-3——网关中间件的端口绑定与配置）
+
+    返回时零解析：get_service / get_metrics 只构造 getter；authenticate 以共享认证依赖的闭包承接
+    惰性代理（请求到来才 resolve auth_service）——create_app() 在 bootstrap 之前可调用。
+    config 在此处即由环境变量构造：create_app() 每次调用都重新读取，文档开关随之在构造应用时决定。
+
+    Returns:
+        {"get_service", "authenticate", "get_metrics", "config", "render_error"} 五键——
+        与 ApiGatewayMiddleware 的关键字参数一一对应
+    """
+    from typing import cast
+
+    from src.domain.ports.auth_service import AuthServicePort
+    from src.domain.ports.resolver import get_resolver
+    from src.domain.value_objects.token_payload import TokenPayload
+    from src.infrastructure.config.gateway import GatewayConfig
+    from src.interfaces.api.auth import get_current_user_dependency
+    from src.interfaces.api.exception_handlers import build_domain_error_response
+
+    def _get_service() -> Any:
+        return get_resolver().resolve("api_security_service")
+
+    def _get_metrics() -> Any:
+        return get_resolver().resolve("exception_metrics")
+
+    class _LazyAuthService:
+        """auth_service 的惰性代理——共享认证依赖只调用 verify_token，请求到来才解析."""
+
+        async def verify_token(self, token: str) -> TokenPayload:
+            payload: TokenPayload = await get_resolver().resolve("auth_service").verify_token(token)
+            return payload
+
+    return {
+        "get_service": _get_service,
+        "authenticate": get_current_user_dependency(cast(AuthServicePort, _LazyAuthService())),
+        "get_metrics": _get_metrics,
+        "config": GatewayConfig.from_env(),
+        "render_error": build_domain_error_response,
     }
 
 

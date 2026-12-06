@@ -721,6 +721,25 @@ def _sync_config_to_environ(config: TestEnvConfig) -> None:
     if config.app.secret_key:
         os.environ.setdefault("SECRET_KEY", config.app.secret_key)
 
+    # 网关限流配额（Story 7-3）：八个键以 setdefault 补宽松缺省——pytest 进程内不因配额产生 429。
+    # 根目录 .env 不得含 GATEWAY_RATE_LIMIT_* 键（tests/unit/infrastructure/config/test_gateway_config.py
+    # 回归锁）：.env 会经 conftest 模块导入链的 litellm load_dotenv 进入进程环境，写入的限流键会绕过这里
+    for _gateway_quota_key in (
+        "GATEWAY_RATE_LIMIT_IP_REQUESTS_PER_MINUTE",
+        "GATEWAY_RATE_LIMIT_IP_BURST",
+        "GATEWAY_RATE_LIMIT_AUTH_REQUESTS_PER_MINUTE",
+        "GATEWAY_RATE_LIMIT_AUTH_BURST",
+        "GATEWAY_RATE_LIMIT_USER_REQUESTS_PER_MINUTE",
+        "GATEWAY_RATE_LIMIT_USER_BURST",
+        "GATEWAY_RATE_LIMIT_USER_UPLOAD_REQUESTS_PER_MINUTE",
+        "GATEWAY_RATE_LIMIT_USER_UPLOAD_BURST",
+    ):
+        os.environ.setdefault(_gateway_quota_key, "1000000")
+    # Redis 连接池上限强制覆盖（不用 setdefault）：网关下每个在途请求占一条 Redis 连接，根目录 .env
+    # 的 20 经 litellm load_dotenv 进入进程环境后 setdefault 是空操作——百并发场景落在 20 连接的池上
+    # 会以 503 收场（池耗尽时 get_connection 立即抛 Too many connections，限流器按存储不可达处理）
+    os.environ["REDIS_MAX_CONNECTIONS"] = "256"
+
     # Embedding API 配置
     os.environ.setdefault("EMBEDDING_API_URL", config.embedding.api_url)
 

@@ -34,9 +34,9 @@ spec:
   # 端点配置
   endpoints:
     - port: http
-      path: /metrics
+      path: /api/v1/system/metrics
       scheme: http
-      # 指标路径（根据 MetricsConfig.METRICS_PATH 配置）
+      # 指标路径（经网关的指标路由——Story 7-3；与 Deployment 的 METRICS_PATH 同口径）
       # 认证配置（METRICS_AUTH_ENABLED=true 时启用）
       # tlsConfig:
       #   insecureSkipVerify: false
