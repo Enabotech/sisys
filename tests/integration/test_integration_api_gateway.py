@@ -406,7 +406,10 @@ class TestFullStackRejections:
                     await server.wait_closed()
 
         token = loop.run_until_complete(_login_phase())
-        # 配置切换在循环空闲时进行：双清须 run_until_complete 关池与 dispose 引擎
+        # 配置切换在循环空闲时进行：双清须 run_until_complete 关池与 dispose 引擎。
+        # 存储地址显式指向本进程回环：配置里的 Redis 主机未必是本机地址（CI 为 host.docker.internal，即宿主网关），
+        # 而模拟存储恢复的转发器只能在测试进程内监听
+        monkeypatch.setenv("REDIS_HOST", "127.0.0.1")
         monkeypatch.setenv("REDIS_PORT", str(outage_port))
         _clear_resolver_caches()
         loop.run_until_complete(_outage_phase(token))

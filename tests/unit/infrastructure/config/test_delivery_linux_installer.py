@@ -2,7 +2,8 @@
 
 载体：``delivery/sisys-linux-installer``。compose、Traefik 静态配置与 ``.env.example`` 以 ``yaml.safe_load``
 解析；安装脚本的文本以逐字断言锁定；行为断言在临时目录生成加载副本（按行首模式改写六处副作用）后
-``source``，外部命令以 PATH 前置目录里的替身脚本顶替——不得写 ``/opt/sisys`` 与 ``/var/log/sisys``。
+``source``，外部命令以 shell 函数替身顶替（先于加载副本在同一个 bash 里 ``source``——不依赖临时目录
+可执行：CI 的 job 容器把 ``/tmp`` 挂成 noexec 的 tmpfs）——不得写 ``/opt/sisys`` 与 ``/var/log/sisys``。
 """
 
 from __future__ import annotations
@@ -290,7 +291,7 @@ class TestNetworkShape:
 
 
 # ===================================================================
-# 安装脚本的行为断言载体：临时目录内的加载副本 + PATH 前置替身
+# 安装脚本的行为断言载体：临时目录内的加载副本 + shell 函数替身
 # ===================================================================
 
 # 按行首模式改写 install.sh 的六处副作用（与 sed 表达式逐字对应——文本守护用例锁定原文）
@@ -311,82 +312,73 @@ _REWRITTEN_ANCHORS: tuple[str, ...] = (
     'main "$@"',
 )
 
-# 替身脚本：sudo 原样执行其后的命令（真实 sudo 的 secure_path 不继承测试 PATH）；sleep 立即返回；
+# 替身函数体（fixture 拼成 ``名称() { 函数体 }`` 写入 stubs.sh，先于加载副本 source）：函数优先于 PATH 查找，
+# 命令替换、管道与 ``( … ) &`` 子 shell 均继承；函数体内不得用 exit / exec（会结束承载安装脚本的 bash）。
+# sudo 原样执行其后的命令（真实 sudo 的 secure_path 不继承测试 PATH）；sleep 立即返回；
 # at 吞掉调度；hostname / openssl / ss / ip / docker 由用例经 STUB_* 环境变量定制
 _STUBS: dict[str, str] = {
-    "sudo": '#!/bin/bash\nexec "$@"\n',
-    "sleep": "#!/bin/bash\nexit 0\n",
-    "at": '#!/bin/bash\ncat >/dev/null\necho "stub: scheduled"\nexit 0\n',
+    "sudo": '"$@"',
+    "sleep": "return 0",
+    "at": 'cat >/dev/null\necho "stub: scheduled"\nreturn 0',
     "hostname": (
-        "#!/bin/bash\n"
-        'if [ "$1" = "-I" ]; then printf "%s\\n" "${STUB_HOSTNAME_I:-192.168.1.10 10.0.0.5}"; '
-        "else echo stubhost; fi\n"
+        'if [ "$1" = "-I" ]; then printf "%s\\n" "${STUB_HOSTNAME_I:-192.168.1.10 10.0.0.5}"; else echo stubhost; fi\n'
     ),
     "openssl": (
-        "#!/bin/bash\n"
         "# openssl rand -hex N → N 字节的十六进制串\n"
-        'bytes="${3:-16}"\n'
+        'local bytes="${3:-16}"\n'
         'head -c "$bytes" /dev/urandom | od -An -tx1 | tr -d " \\n"\n'
-        "echo\n"
+        "echo"
     ),
     "ss": (
-        "#!/bin/bash\n"
         'if [ -n "${STUB_SS_OUT:-}" ]; then printf "%b\\n" "$STUB_SS_OUT"; '
-        'else echo "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process"; fi\n'
+        'else echo "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process"; fi'
     ),
     "ip": (
-        "#!/bin/bash\n"
         'if [ "$1" = "-o" ]; then printf "%b\\n" "${STUB_IP_ROUTES:-'
         '192.168.1.0/24 dev eth0 proto kernel scope link src 192.168.1.10\\n}"; '
-        'else printf "%s\\n" "${STUB_IPV4:-192.168.1.10}"; fi\n'
+        'else printf "%s\\n" "${STUB_IPV4:-192.168.1.10}"; fi'
     ),
     "docker": (
-        "#!/bin/bash\n"
         'echo "docker $*" >> "$PWD/docker.calls"\n'
         'case " $* " in\n'
         '  *" network inspect "*)\n'
         '    if [ -n "${STUB_DOCKER_NETWORK:-}" ]; then printf "%s\\n" "$STUB_DOCKER_NETWORK"; '
-        'else echo "Error: No such network" >&2; exit 1; fi ;;\n'
+        'else echo "Error: No such network" >&2; return 1; fi ;;\n'
         '  *" pull "*)\n'
         '    if [ -n "${STUB_DOCKER_PULL_FAIL:-}" ] && [[ " $* " == *" $STUB_DOCKER_PULL_FAIL "* ]]; then '
-        'echo "pull failed" >&2; exit 1; fi ;;\n'
+        'echo "pull failed" >&2; return 1; fi ;;\n'
         '  *" compose "*)\n'
-        '    if [ -n "${STUB_DOCKER_UP_RC:-}" ]; then echo "up failed" >&2; exit "$STUB_DOCKER_UP_RC"; fi ;;\n'
+        '    if [ -n "${STUB_DOCKER_UP_RC:-}" ]; then echo "up failed" >&2; return "$STUB_DOCKER_UP_RC"; fi ;;\n'
         '  *" ps "*) printf "%s\\n" "${STUB_DOCKER_PS:-}" ;;\n'
         '  *" inspect "*)\n'
         '    if [[ " $* " == *"sisys-migrate"* ]] && [ "${STUB_DOCKER_MIGRATE_EXISTS:-1}" = "0" ]; then '
-        'echo "No such object" >&2; exit 1; fi\n'
+        'echo "No such object" >&2; return 1; fi\n'
         '    if [[ " $* " == *"{{.State.Health.Status}}"* ]]; then echo "${STUB_DOCKER_HEALTH:-healthy}";\n'
         '    elif [[ " $* " == *"{{.State.ExitCode}}"* ]]; then echo "${STUB_DOCKER_MIGRATE_EXIT:-0}";\n'
         '    else echo "${STUB_DOCKER_MIGRATE_STATUS:-exited}"; fi ;;\n'
         '  *" logs "*) printf "%s\\n" "${STUB_DOCKER_LOGS:-migration log line}" ;;\n'
-        "esac\nexit 0\n"
+        "esac\nreturn 0"
     ),
 }
 
 
 @pytest.fixture
 def installer_dir(tmp_path: Path) -> Path:
-    """临时目录：加载副本、安装包 .env.example 与替身目录."""
+    """临时目录：加载副本、安装包 .env.example 与替身函数文件."""
     command = ["sed"]
     for expression in _SED_PROGRAM:
         command += ["-e", expression]
     loaded = subprocess.run([*command, str(_INSTALL_SH)], capture_output=True, text=True, check=True).stdout
     (tmp_path / "install.sh").write_text(loaded, encoding="utf-8")
     shutil.copy(_ENV_EXAMPLE, tmp_path / ".env.example")
-    stubs = tmp_path / "stubs"
-    stubs.mkdir()
-    for name, body in _STUBS.items():
-        script = stubs / name
-        script.write_text(body, encoding="utf-8")
-        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    (tmp_path / "stubs.sh").write_text("".join(f"{name}() {{\n{body}\n}}\n" for name, body in _STUBS.items()), encoding="utf-8")
     return tmp_path
 
 
 def _bash(cwd: Path, statements: str, **env: str) -> subprocess.CompletedProcess[str]:
-    """在替身 PATH 下运行一段 bash（source 加载副本后执行 statements）."""
+    """运行一段 bash（source 替身函数与加载副本后执行 statements）."""
     environment = {
-        "PATH": f"{cwd / 'stubs'}:{os.environ['PATH']}",
+        "PATH": os.environ["PATH"],
         "HOME": str(cwd),
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
@@ -396,8 +388,8 @@ def _bash(cwd: Path, statements: str, **env: str) -> subprocess.CompletedProcess
 
 
 def _source(statements: str) -> str:
-    """source 加载副本并执行断言用语句（加载副本失败即整段失败）."""
-    return f"source ./install.sh >/dev/null 2>&1; {statements}"
+    """source 替身函数与加载副本并执行断言用语句（任一加载失败即整段失败）."""
+    return f"source ./stubs.sh >/dev/null 2>&1; source ./install.sh >/dev/null 2>&1; {statements}"
 
 
 def _after_setup(statements: str) -> str:
