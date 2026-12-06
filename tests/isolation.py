@@ -25,6 +25,9 @@ class TestTenant:
     - PostgreSQL schemas: test_{uuid}_
     """
 
+    # 名字以 Test 开头的非测试类：显式声明不参与 pytest 收集（python_classes = Test*），被测试模块直接 import 时不发收集告警
+    __test__ = False
+
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     name: str = field(default_factory=lambda: f"tenant_{uuid.uuid4().hex[:8]}")
 
