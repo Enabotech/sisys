@@ -889,7 +889,8 @@ class TestInternalError:
 
 
 class TestRejectionLogging:
-    """拒绝日志：六字段、不含令牌、路径截断与控制字符转义."""
+    """拒绝日志：六个基础字段不含令牌；取自请求的三个字段（请求 ID、路径、证据）截断后加引号、引号内转义
+    反斜杠、双引号与控制字符；注入命中另带 rule 与 evidence（证据经凭据类参数脱敏）；客户端地址转义控制字符."""
 
     @pytest.mark.parametrize("name", sorted(_rejections()))
     async def test_rejection_logs_six_fields_without_token(self, name: str, caplog: pytest.LogCaptureFixture) -> None:

@@ -44,8 +44,9 @@ _MIB = 1024 * 1024
 _AUTH_ENABLED_SYMBOLS = frozenset({"auth_enabled", "METRICS_AUTH_ENABLED"})
 _MATRIX_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 
-# 本 Story 交付面的源码模块（相对路径 → 模块名）：新增 13 个 + 改动 2 个
-# （`api_security_service.py` 改为 v2 单一入口、`api_security_result.py` 增 `rule` 字段并移除 `AuthValidationResult`）
+# 本 Story 交付面的源码模块（相对路径 → 模块名）：新增 13 个 + 改动 3 个
+# （`api_security_service.py` 改为 v2 单一入口、`api_security_result.py` 增 `rule` 字段并移除 `AuthValidationResult`、
+#   `base_exceptions.py` 的共享脱敏正则补行首锚点与凭据类参数名集合）
 _NEW_MODULES: dict[str, str] = {
     "src/domain/ports/rate_limiter.py": "src.domain.ports.rate_limiter",
     "src/domain/ports/injection_detector.py": "src.domain.ports.injection_detector",
@@ -56,6 +57,7 @@ _NEW_MODULES: dict[str, str] = {
     "src/domain/value_objects/rate_limit_policy.py": "src.domain.value_objects.rate_limit_policy",
     "src/domain/services/gateway_route_policy.py": "src.domain.services.gateway_route_policy",
     "src/domain/exceptions/gateway_exceptions.py": "src.domain.exceptions.gateway_exceptions",
+    "src/domain/exceptions/base_exceptions.py": "src.domain.exceptions.base_exceptions",
     "src/infrastructure/config/gateway.py": "src.infrastructure.config.gateway",
     "src/infrastructure/security/api_security_service_impl.py": "src.infrastructure.security.api_security_service_impl",
     "src/infrastructure/security/token_bucket_rate_limiter.py": "src.infrastructure.security.token_bucket_rate_limiter",
@@ -365,7 +367,7 @@ class TestNoCircularImports:
     """新增模块间的循环依赖检测：模块级 import 的有向图深度优先判环（不引入新工具）."""
 
     def test_new_modules_form_a_directed_acyclic_graph(self) -> None:
-        """本 Story 交付面的 15 个模块之间无循环依赖（函数体内的延迟 import 不计入加载期依赖）."""
+        """本 Story 交付面的 16 个模块之间无循环依赖（函数体内的延迟 import 不计入加载期依赖）."""
         modules = set(_NEW_MODULES.values())
         graph = {
             module: {m for m in _module_level_imports(_tree(relative)) if m in modules}

@@ -1476,6 +1476,7 @@ _EXTENDED_TEST_FILES: tuple[str, ...] = (
     "tests/isolation.py",
     "tests/acceptance/test_acceptance_document_parse_extended.py",
     "tests/contracts/test_port_contract_equilibrium.py",
+    "tests/unit/domain/exceptions/test_base_exceptions.py",
     "tests/unit/domain/exceptions/test_code_ranges.py",
     "tests/unit/infrastructure/config/test_auth_config.py",
     "tests/unit/infrastructure/config/test_k8s_config.py",

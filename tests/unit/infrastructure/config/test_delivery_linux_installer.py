@@ -321,10 +321,12 @@ _REWRITTEN_ANCHORS: tuple[str, ...] = (
 # 替身函数体（fixture 拼成 ``名称() { 函数体 }`` 写入 stubs.sh，先于加载副本 source）：函数优先于 PATH 查找，
 # 命令替换、管道与 ``( … ) &`` 子 shell 均继承；函数体内不得用 exit / exec（会结束承载安装脚本的 bash）。
 # sudo 原样执行其后的命令（真实 sudo 的 secure_path 不继承测试 PATH）；sleep 立即返回（STUB_SLEEP_RC 非空时
-# 以该码返回，模拟被信号打断）；at 吞掉调度；hostname / openssl / ss / ip / docker / curl 由用例经 STUB_* 定制。
+# 以该码返回，模拟被信号打断；STUB_SLEEP_MARKER 非空时落一个标记文件，供「先 starting、轮询一次后才健康」的
+# 替身分支判断）；at 吞掉调度；hostname / openssl / ss / ip / docker / curl 由用例经 STUB_* 定制。
 # docker：`--version` 恒有应答；`info` 在 STUB_DOCKER_INFO_FAIL 非空时失败；`inspect` 的组合格式
 # 「运行状态|健康状态」按 STUB_DOCKER_UNHEALTHY 点名回 unhealthy、运行状态与 `ps` 清单对齐（清单非空且不含该容器
-# 即 exited——停止的容器保留陈旧的 healthy，其余取 STUB_DOCKER_HEALTH / STUB_DOCKER_STATUS）；迁移容器的
+# 即 exited——停止的容器保留陈旧的 healthy，其余取 STUB_DOCKER_HEALTH / STUB_DOCKER_STATUS）；
+# STUB_DOCKER_STARTING_ONCE 点名的容器在 sleep 标记出现之前回 running|starting；迁移容器的
 # 「运行状态|退出码」取 STUB_DOCKER_MIGRATE_STATUS / STUB_DOCKER_MIGRATE_EXIT；`logs` 在 STUB_DOCKER_LOGS_RAW
 # 非空时不带尾换行；`port` 按 STUB_DOCKER_PORT 输出、STUB_DOCKER_PORT_RC 非零模拟容器不存在；`exec` 回组件探测的应答
 _STUBS: dict[str, str] = {
@@ -988,8 +990,8 @@ class TestInstallScriptText:
         [
             (
                 _HEALTH_SUBSTRING_PATTERN,
-                'if ! grep -q "healthy" <<< "$(container_health "$service")"; then',
-                'if [ "$(container_health "$service")" != "healthy" ]; then',
+                'if ! grep -q "healthy" <<< "$(container_state "$service")"; then',
+                'if [ "$(container_state "$service")" != "running|healthy" ]; then',
             ),
             (
                 _CONTAINER_NAME_SUBSTRING_PATTERN,
@@ -1156,6 +1158,22 @@ class TestStartServicesFailure:
         assert result.returncode == 0, result.stdout + result.stderr
         assert _last_line(result) == "done"
         assert "compose" in (installer_dir / "docker.calls").read_text(encoding="utf-8")
+
+    def test_failed_up_prints_migration_log_line_without_trailing_newline(self, installer_dir: Path) -> None:
+        """up -d 失败分支打印迁移日志：末行没有尾换行时同样进诊断输出（与收尾核对的日志循环同一写法）."""
+        _write_env(installer_dir, TestEnvFileTopUp._EXISTING)
+        result = _bash(
+            installer_dir,
+            _source("setup_env_file && start_services"),
+            STUB_DOCKER_UP_RC="1",
+            STUB_DOCKER_LOGS="ERROR: migration failed\nLAST LINE WITHOUT NEWLINE",
+            STUB_DOCKER_LOGS_RAW="1",
+            STUB_IP_ROUTES="",
+        )
+        combined = result.stdout + result.stderr
+        assert result.returncode != 0, combined
+        assert "ERROR: migration failed" in combined, combined
+        assert "LAST LINE WITHOUT NEWLINE" in combined, combined
 
 
 _LONG_RUNNING_CONTAINERS = (

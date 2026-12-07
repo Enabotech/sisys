@@ -852,7 +852,7 @@ start_services() {
         if sudo docker inspect sisys-migrate --format '{{.State.Status}}' >/dev/null 2>&1; then
             log "ERROR" "数据库迁移容器状态: $(sudo docker inspect --format '{{.State.Status}}' sisys-migrate 2>/dev/null || true)，退出码: $(sudo docker inspect --format '{{.State.ExitCode}}' sisys-migrate 2>/dev/null || true)"
             log "ERROR" "数据库迁移日志（末 50 行）:"
-            sudo docker logs sisys-migrate 2>&1 | tail -n 50 | while IFS= read -r line; do
+            sudo docker logs sisys-migrate 2>&1 | tail -n 50 | while IFS= read -r line || [ -n "$line" ]; do
                 log "ERROR" "  $line"
             done || true
         fi
