@@ -2,9 +2,12 @@
 
 单条 Lua 脚本经 L1CachePort.eval 执行：读状态 → 按流逝时间补充 → 判定 → 扣减 → 写回，一次往返、不可分割。
 
-算法口径（整数微秒域）：
+算法口径（整数微秒域，与「小数令牌」教科书模型等价）：
 - 令牌按整补充，不足一个令牌的时间余量留在时间戳里——二进制浮点误差不进入判定
   （容量 5、每 49 秒 1 令牌的空桶前推 49 秒恰放行 1 次；每分钟 1 令牌前推 20 秒 retry_after 恰为 40）
+- 补充后余量触及容量时，时间戳对齐到当前时刻、余量丢弃——桶已回满，补充间隔自此重新起算；
+  否则静置期的零头会折成下一次补充（容量 3、每分钟 1 令牌的桶静置 200 秒回满后被连取 3 次，
+  第 4 次应等满 60 秒，而非 40 秒）
 - 时钟以构造参数注入（脚本内的时间由调用方传入）；流逝时间取 max(0, now − last)——回拨不产生负补充，
   已存时间戳不被改小
 - 桶状态以 Hash 保存：tokens（整数令牌余量）、ts（上次补充基准时刻，epoch 秒，%.17g 格式——不用 tostring，
@@ -46,6 +49,9 @@ if state[1] and state[2] then
     if added > 0 then
       tokens = tokens + added
       last_us = last_us + added * interval_us
+      if tokens >= capacity then
+        last_us = now_us
+      end
     end
   end
 else

@@ -93,14 +93,35 @@ class GatewayMalformedRequestError(GatewayError):
 
 
 class GatewayInjectionDetectedError(GatewayError):
-    """注入特征命中（EXCEPTION_503——403 语义）：命中规则与证据片段只进日志."""
+    """注入特征命中（EXCEPTION_503——403 语义）：命中特征与证据片段只进日志.
+
+    Attributes:
+        rule: 命中的特征级标识（如 sql/time_based）——只进结构化日志，不进 ``context``（响应体不含）
+        evidence: 命中的证据片段（至多 200 字符，调用方已脱敏）——只进结构化日志，不进 ``context``
+    """
 
     code = "EXCEPTION_503"
     message = "Request blocked by security policy"
 
-    def __init__(self, *, message: str | None = None, cause: Exception | None = None) -> None:
-        """构造注入拦截异常（context 固定 stage=injection_detection）."""
+    def __init__(
+        self,
+        *,
+        message: str | None = None,
+        cause: Exception | None = None,
+        rule: str = "",
+        evidence: str = "",
+    ) -> None:
+        """构造注入拦截异常（context 固定 stage=injection_detection）.
+
+        Args:
+            message: 覆写消息（缺省回落类静态文案）.
+            cause: 底层异常（可选）.
+            rule: 命中的特征级标识.
+            evidence: 命中的证据片段（至多 200 字符）.
+        """
         super().__init__(message=message, cause=cause, context={"stage": "injection_detection"})
+        self.rule = rule
+        self.evidence = evidence
 
 
 class GatewayPayloadTooLargeError(GatewayError):

@@ -256,6 +256,25 @@ class TestPathMatching:
         assert table.resolve("GET", "/api/v1/items/x").rule_id == "long"
         assert table.resolve("GET", "/api/v1/other").rule_id == "short"
 
+    def test_matched_prefix_length_reports_the_prefix_that_matched(self) -> None:
+        """matched_prefix_length 取路径实际命中的最长前缀；未命中为 -1."""
+        rule = _rule(paths=("/api/v1", "/api/v1/legacy/x"))
+        assert rule.matched_prefix_length("/api/v1/legacy/x/1") == len("/api/v1/legacy/x")
+        assert rule.matched_prefix_length("/api/v1/items/x") == len("/api/v1")
+        assert rule.matched_prefix_length("/other") == -1
+
+    def test_the_prefix_that_actively_matched_decides_priority(self) -> None:
+        """前缀优先级按路径实际命中的前缀长度比较，不按规则自带的最长前缀：
+        规则 a 另带长前缀 /api/v1/legacy/x，但对 /api/v1/items/* 只命中短前缀 /api/v1，应输给规则 b."""
+        table = _table(
+            _rule(rule_id="a", paths=("/api/v1", "/api/v1/legacy/x")),
+            _rule(rule_id="b", paths=("/api/v1/items",)),
+        )
+        assert table.resolve("GET", "/api/v1/items/x").rule_id == "b"
+        assert table.resolve("GET", "/api/v1/items").rule_id == "b"
+        assert table.resolve("GET", "/api/v1/legacy/x/1").rule_id == "a"
+        assert table.resolve("GET", "/api/v1/other").rule_id == "a"
+
     @pytest.mark.parametrize("method", _ALL_METHODS)
     def test_rule_without_method_domain_matches_any_method(self, method: str) -> None:
         """方法域为空的规则（全部方法）对任何方法命中——含小写与自定义方法名."""

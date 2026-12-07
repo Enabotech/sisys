@@ -1467,11 +1467,14 @@ _NEW_TEST_PY_FILES: tuple[str, ...] = (
     "tests/unit/infrastructure/security/test_token_bucket_rate_limiter.py",
     "tests/unit/interfaces/api/middleware/test_api_gateway_middleware.py",
     "tests/unit/interfaces/api/test_auth_context.py",
+    "tests/integration/test_integration_linux_installer_images.py",
 )
 
 # 文件清单中本 Story 扩展的既有测试文件（存在性断言）
 _EXTENDED_TEST_FILES: tuple[str, ...] = (
     "tests/environments.py",
+    "tests/isolation.py",
+    "tests/acceptance/test_acceptance_document_parse_extended.py",
     "tests/contracts/test_port_contract_equilibrium.py",
     "tests/unit/domain/exceptions/test_code_ranges.py",
     "tests/unit/infrastructure/config/test_auth_config.py",
@@ -1739,7 +1742,7 @@ def verify_each_new_test_file_collects(context: dict[str, Any]) -> None:
 
 # ===================================================================
 # Scenario Bindings
-# 31 场景——@scenario 显式逐场景绑定（与验收模板一致），禁用 scenarios()。
+# 29 场景——@scenario 显式逐场景绑定（与验收模板一致），禁用 scenarios()。
 # 需要 Redis 的场景挂 redis marker（「限流存储不可达」「认证配置不完整」两个除外）。
 # ===================================================================
 

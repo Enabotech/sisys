@@ -23,7 +23,8 @@ class InjectionDetectorPort(Protocol):
 
         Returns:
             未命中时 detected=False；命中时 detected=True、injection_type 取
-            sql / xss / command / path_traversal 之一、severity="high"、
-            original_input 截断至 200 字符、sanitized_input 为空（检出即拒，不做清洗放行）
+            sql / xss / command / path_traversal 之一、rule 为具体特征标识（如 sql/time_based）、
+            severity="high"、original_input 为命中起点居中的证据片段（至多 200 字符、必含命中起点）、
+            sanitized_input 为空（检出即拒，不做清洗放行）
         """
         ...

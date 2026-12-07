@@ -1,7 +1,7 @@
 #!/bin/bash
 ###############################################################################
 # SISYS 企业应用 - 安装验证脚本
-# 用法: bash verify_install.sh
+# 用法: sudo bash verify_install.sh（.env 由安装脚本以 600 权限写入，属主是 root）
 ###############################################################################
 
 set -uo pipefail  # P0-4: 移除 -e，避免首个检查失败时直接退出
@@ -36,6 +36,11 @@ env_file_get() {
 
 # P0-5: 从 .env 逐键读取实际端口与入口，避免与安装脚本的自动避让不匹配
 ENV_FILE="$(cd "$(dirname "$0")/.." && pwd)/linux/.env"
+# .env 存在但读不了（权限 600，属主是 root）：逐键回读会静默得到空值并落到缺省端口，必须提示改用 sudo
+if [ -f "$ENV_FILE" ] && ! [ -r "$ENV_FILE" ]; then
+    echo -e "${RED}❌ 无法读取 $ENV_FILE：请用 sudo 运行本脚本${NC}"
+    exit 1
+fi
 if [ -f "$ENV_FILE" ]; then
     REDIS_PORT="$(env_file_get REDIS_PORT "$ENV_FILE")"
     POSTGRES_PORT="$(env_file_get POSTGRES_PORT "$ENV_FILE")"
@@ -58,26 +63,30 @@ NEO4J_PORT="${NEO4J_PORT:-7687}"
 
 # 验证函数
 check_service() {
+    # $1=容器名 $2=描述：容器在运行，且 Docker 健康状态恰为 healthy（精确相等——unhealthy 含 healthy 子串；
+    # 没有健康检查或容器不存在时 docker inspect 输出为空，同样不通过）
     local service_name="$1"
-    local health_check="$2"
-    local description="$3"
+    local description="$2"
 
     echo -n "检查 $description... "
 
-    # 检查容器是否运行
-    if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${service_name}$"; then
+    # 检查容器是否运行（整行相等；输出缓存后判定，不与 grep 构成管道）
+    local running
+    running="$(docker ps --format '{{.Names}}' 2>/dev/null)"
+    if ! grep -qx "$service_name" <<< "$running"; then
         echo -e "${RED}❌ 失败 (容器未运行)${NC}"
         FAIL_COUNT=$((FAIL_COUNT + 1))
         return 1
     fi
 
-    # 执行健康检查
-    if eval "$health_check" &>/dev/null; then
+    local health
+    health="$(docker inspect --format '{{.State.Health.Status}}' "$service_name" 2>/dev/null)"
+    if [ "$health" = "healthy" ]; then
         echo -e "${GREEN}✅ 通过${NC}"
         PASS_COUNT=$((PASS_COUNT + 1))
         return 0
     else
-        echo -e "${YELLOW}⚠️  警告 (健康检查未通过)${NC}"
+        echo -e "${YELLOW}⚠️  警告 (健康检查未通过，状态: ${health:-无健康检查})${NC}"
         FAIL_COUNT=$((FAIL_COUNT + 1))
         return 1
     fi
@@ -90,14 +99,14 @@ echo
 
 # 1. 检查所有 Docker 容器运行状态
 echo "--- Docker 容器状态 ---"
-check_service "sisys-redis" "docker inspect --format='{{.State.Health.Status}}' sisys-redis | grep -q healthy" "Redis"
-check_service "sisys-postgres" "docker inspect --format='{{.State.Health.Status}}' sisys-postgres | grep -q healthy" "PostgreSQL"
-check_service "sisys-qdrant" "docker inspect --format='{{.State.Health.Status}}' sisys-qdrant | grep -q healthy" "Qdrant"
-check_service "sisys-minio" "docker inspect --format='{{.State.Health.Status}}' sisys-minio | grep -q healthy" "MinIO"
-check_service "sisys-neo4j" "docker inspect --format='{{.State.Health.Status}}' sisys-neo4j | grep -q healthy" "Neo4j"
-check_service "sisys-rabbitmq" "docker inspect --format='{{.State.Health.Status}}' sisys-rabbitmq | grep -q healthy" "RabbitMQ"
-check_service "sisys-app" "docker inspect --format='{{.State.Health.Status}}' sisys-app 2>/dev/null | grep -q healthy || docker ps --format '{{.Names}}' | grep -q sisys-app" "SISYS App"
-check_service "sisys-traefik" "docker inspect --format='{{.State.Health.Status}}' sisys-traefik 2>/dev/null | grep -q healthy || docker ps --format '{{.Names}}' | grep -q sisys-traefik" "Traefik"
+check_service "sisys-redis" "Redis"
+check_service "sisys-postgres" "PostgreSQL"
+check_service "sisys-qdrant" "Qdrant"
+check_service "sisys-minio" "MinIO"
+check_service "sisys-neo4j" "Neo4j"
+check_service "sisys-rabbitmq" "RabbitMQ"
+check_service "sisys-app" "SISYS App"
+check_service "sisys-traefik" "Traefik"
 
 # 数据库迁移一次性容器：已退出且退出码为 0
 echo -n "检查数据库迁移... "
@@ -176,14 +185,17 @@ else
     FAIL_COUNT=$((FAIL_COUNT + 1))
 fi
 
-# 应用端口直连——应当不可达（应用端口未映射到宿主，只经 Traefik 对外）
-echo -n "检查应用端口直连（应当不可达）... "
-if curl -sf --max-time 3 "http://localhost:8080/" &>/dev/null; then
-    echo -e "${RED}❌ 宿主可直接访问应用端口 8080（端口暴露边界被破坏）${NC}"
-    FAIL_COUNT=$((FAIL_COUNT + 1))
-else
-    echo -e "${GREEN}✅ 不可达${NC}"
+# 应用端口发布——应当没有宿主端口映射（应用只经 Traefik 对外）。以 docker port 的输出判定：容器存在且未发布端口时
+# 退出码为 0 且无输出；改用 curl 探 8080 会被宿主上恰好监听 8080 的其他服务误报
+echo -n "检查应用端口未发布到宿主... "
+APP_PORT_OUTPUT="$(docker port sisys-app 2>/dev/null)"
+APP_PORT_RC=$?
+if [ "$APP_PORT_RC" -eq 0 ] && [ -z "$APP_PORT_OUTPUT" ]; then
+    echo -e "${GREEN}✅ 未发布${NC}"
     PASS_COUNT=$((PASS_COUNT + 1))
+else
+    echo -e "${RED}❌ 应用容器发布了宿主端口（端口暴露边界被破坏）: ${APP_PORT_OUTPUT:-容器不存在}${NC}"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
 fi
 
 # 4. 输出验证报告

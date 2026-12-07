@@ -3,7 +3,7 @@
 # SISYS 企业应用 - Linux 一键安装脚本
 # 版本: 1.0.0
 # 支持系统: Ubuntu 22.04+/Debian 11+/CentOS Stream 9/RHEL 9
-# 用法: curl -sSL https://sisys.example.com/install.sh | bash
+# 用法: sudo bash install.sh（在安装包目录内执行——compose 文件路径取自脚本所在目录，不支持 curl | bash）
 ###############################################################################
 
 set -euo pipefail
@@ -39,6 +39,12 @@ TOTAL_STEPS=8
 
 # 安装阶段记录
 declare -a COMPLETED_STAGES=()
+
+# 本趟已分配出去的宿主端口（":<端口> " 逐个追加）——端口避让把它们与 ss 的监听清单一并视为占用
+RESERVED_PORTS=""
+
+# 后续步骤依赖、缺失即中止的外部命令：端口避让用 ss，凭据生成用 openssl
+REQUIRED_COMMANDS=(ss openssl)
 
 # ===========================================================================
 # 工具函数
@@ -175,8 +181,25 @@ detect_os() {
 # ===========================================================================
 # 2. 资源预检
 # ===========================================================================
+require_command() {
+    # $1=命令名：不在位即中止（后续步骤依赖它，不带着空结果继续）
+    if ! command -v "$1" >/dev/null 2>&1; then
+        error_exit "缺少必需命令: $1。请先安装后重试"
+    fi
+}
+
+check_required_commands() {
+    # REQUIRED_COMMANDS 逐一预检
+    local command_name
+    for command_name in "${REQUIRED_COMMANDS[@]}"; do
+        require_command "$command_name"
+    done
+}
+
 check_resources() {
     next_step "正在检查系统资源..."
+
+    check_required_commands
 
     # 磁盘空间检查
     local available_disk_kb
@@ -239,9 +262,12 @@ show_check_report_and_confirm() {
     # 端口检测
     local port_warnings=()
     local check_ports=(80 443 6379 5432 6333 9000 9001 7687)
+    # P2-13: ss -tln 不需要 root 权限（-tlnp 需要 root 才能查看进程）；输出缓存后再判定——
+    # set -o pipefail 下 `ss | grep -q` 在 grep 提前退出时让 ss 以 SIGPIPE 结束（141），端口被误报为空闲
+    local ss_out
+    ss_out="$(ss -tln 2>/dev/null || true)"
     for port in "${check_ports[@]}"; do
-        # P2-13: ss -tln 不需要 root 权限（-tlnp 需要 root 才能查看进程）
-        if ss -tln 2>/dev/null | grep -q ":${port} "; then
+        if grep -q ":${port} " <<< "$ss_out"; then
             port_warnings+=("⚠️  端口 $port 被占用（将自动避让）")
         fi
     done
@@ -364,12 +390,16 @@ detect_and_resolve_ports() {
     # 结束（141），被 ! 取反后会误判端口空闲
     local ss_out
     ss_out="$(ss -tln 2>/dev/null || true)"
+    # 本趟前面各组件刚分配到的端口同样是占用：它们此刻尚未监听，ss 看不见——MinIO API 避让到 9001 时，
+    # 缺省取 9001 的 MinIO Console 若不避让，compose up 即端口分配失败
+    ss_out="${ss_out}"$'\n'"LISTEN reserved ${RESERVED_PORTS}"
 
     # port_ref 是普通变量（值为调用方的变量名）：${!port_ref} 为间接展开，取到端口值
     local original_port="${!port_ref}"
 
     if ! grep -q ":${original_port} " <<< "$ss_out"; then
         log "INFO" "$component_name 端口 $original_port 可用"
+        RESERVED_PORTS="${RESERVED_PORTS}:${original_port} "
         return 0
     fi
 
@@ -383,11 +413,31 @@ detect_and_resolve_ports() {
         if ! grep -q ":${port} " <<< "$ss_out"; then
             log "WARN" "$component_name 端口 $original_port 被占用，已自动改用 $port"
             printf -v "$port_ref" '%s' "$port"
+            RESERVED_PORTS="${RESERVED_PORTS}:${port} "
             return 0
         fi
     done
 
     error_exit "$component_name 无法找到可用端口（范围 $range_ref）"
+}
+
+resolve_env_port() {
+    # $1：端口变量名；$2：避让区间；$3：组件名；$4：该键在 .env 中的既有取值——有取值则原样保留
+    # （下方只补缺失键，避让结果不会写回；它已随 .env 既有端口登记为本趟占用），缺失才避让
+    if [ -n "$4" ]; then
+        return 0
+    fi
+    detect_and_resolve_ports "$1" "$2" "$3"
+}
+
+ensure_ports_distinct() {
+    # $1…：八个宿主端口。两两不同——.env 里手工改出的重复值会让 compose up 以端口分配失败收场（.env 已含全部端口键时
+    # 不走避让，这是唯一还能产生重复的来路）
+    local unique_count
+    unique_count="$(printf '%s\n' "$@" | sort -u | wc -l)"
+    if [ "$unique_count" -ne "$#" ]; then
+        error_exit "八个宿主端口须两两不同（当前: $*）——请修改 .env 中重复的端口后重试"
+    fi
 }
 
 # ===========================================================================
@@ -449,6 +499,20 @@ env_file_ensure_key() {
         return 0
     fi
     env_file_set "$key" "$value" "$file"
+}
+
+ensure_secret() {
+    # $1=键 $2=随机字节数 $3=文件：键已存在且取值非空则不动；缺失才生成。生成失败或结果为空一律中止——
+    # openssl 输出空串时写进去的是空密码：下次运行补缺逻辑把它当成"仍缺失"重新生成，与已初始化的数据目录永久失配。
+    # secret 的声明与赋值必须分开写：local secret="$(…)" 的退出码恒为 0，吞掉 openssl 的失败
+    local key="$1" bytes="$2" file="$3"
+    local secret
+    if env_file_has_key "$key" "$file" && [ -n "$(env_file_get "$key" "$file")" ]; then
+        return 0
+    fi
+    secret="$(openssl rand -hex "$bytes")" || error_exit "生成 $key 失败：openssl rand 执行出错。请确认 openssl 可用后重试"
+    [ -n "$secret" ] || error_exit "生成 $key 失败：openssl rand 输出为空。请确认 openssl 可用后重试"
+    env_file_set "$key" "$secret" "$file"
 }
 
 # ===========================================================================
@@ -572,42 +636,50 @@ EOF
     # 端口：.env 已存在且各端口键均有值时跳过避让（取值一律来自 .env——否则宿主端口全忙时重跑会被一个
     # 用不上的结果中止）。局部名用小写，回读后再以 export KEY="$value" 导出——同名的 local 会掩蔽导出
     local traefik_http_port traefik_https_port redis_port postgres_port qdrant_port minio_api_port minio_console_port neo4j_port
-    local ports_present=true key
+    local ports_present=true key ports_in_env=""
     for key in TRAEFIK_HTTP_PORT TRAEFIK_HTTPS_PORT REDIS_PORT POSTGRES_PORT QDRANT_PORT MINIO_API_PORT MINIO_CONSOLE_PORT NEO4J_PORT; do
-        if ! env_file_has_key "$key" "$env_file" || [ -z "$(env_file_get "$key" "$env_file")" ]; then
+        if env_file_has_key "$key" "$env_file" && [ -n "$(env_file_get "$key" "$env_file")" ]; then
+            ports_in_env="${ports_in_env}:$(env_file_get "$key" "$env_file") "
+        else
             ports_present=false
         fi
     done
+    # .env 既有端口先登记为本趟占用：缺失端口的避让不得占用它们
+    RESERVED_PORTS="${RESERVED_PORTS}${ports_in_env}"
+    traefik_http_port="$(env_file_get TRAEFIK_HTTP_PORT "$env_file")"
+    [ -n "$traefik_http_port" ] || traefik_http_port=80
+    traefik_https_port="$(env_file_get TRAEFIK_HTTPS_PORT "$env_file")"
+    [ -n "$traefik_https_port" ] || traefik_https_port=443
+    redis_port="$(env_file_get REDIS_PORT "$env_file")"
+    [ -n "$redis_port" ] || redis_port=6379
+    postgres_port="$(env_file_get POSTGRES_PORT "$env_file")"
+    [ -n "$postgres_port" ] || postgres_port=5432
+    qdrant_port="$(env_file_get QDRANT_PORT "$env_file")"
+    [ -n "$qdrant_port" ] || qdrant_port=6333
+    minio_api_port="$(env_file_get MINIO_API_PORT "$env_file")"
+    [ -n "$minio_api_port" ] || minio_api_port=9000
+    minio_console_port="$(env_file_get MINIO_CONSOLE_PORT "$env_file")"
+    [ -n "$minio_console_port" ] || minio_console_port=9001
+    neo4j_port="$(env_file_get NEO4J_PORT "$env_file")"
+    [ -n "$neo4j_port" ] || neo4j_port=7687
     if [ "$ports_present" = true ]; then
         log "INFO" ".env 已含全部端口配置，跳过端口避让"
     else
         log "INFO" "正在检测端口占用..."
-        traefik_http_port="$(env_file_get TRAEFIK_HTTP_PORT "$env_file")"
-        [ -n "$traefik_http_port" ] || traefik_http_port=80
-        traefik_https_port="$(env_file_get TRAEFIK_HTTPS_PORT "$env_file")"
-        [ -n "$traefik_https_port" ] || traefik_https_port=443
-        redis_port="$(env_file_get REDIS_PORT "$env_file")"
-        [ -n "$redis_port" ] || redis_port=6379
-        postgres_port="$(env_file_get POSTGRES_PORT "$env_file")"
-        [ -n "$postgres_port" ] || postgres_port=5432
-        qdrant_port="$(env_file_get QDRANT_PORT "$env_file")"
-        [ -n "$qdrant_port" ] || qdrant_port=6333
-        minio_api_port="$(env_file_get MINIO_API_PORT "$env_file")"
-        [ -n "$minio_api_port" ] || minio_api_port=9000
-        minio_console_port="$(env_file_get MINIO_CONSOLE_PORT "$env_file")"
-        [ -n "$minio_console_port" ] || minio_console_port=9001
-        neo4j_port="$(env_file_get NEO4J_PORT "$env_file")"
-        [ -n "$neo4j_port" ] || neo4j_port=7687
 
-        detect_and_resolve_ports traefik_http_port "81-90" "Traefik HTTP"
-        detect_and_resolve_ports traefik_https_port "444-450" "Traefik HTTPS"
-        detect_and_resolve_ports redis_port "6380-6389" "Redis"
-        detect_and_resolve_ports postgres_port "5433-5442" "PostgreSQL"
-        detect_and_resolve_ports qdrant_port "6334-6343" "Qdrant"
-        detect_and_resolve_ports minio_api_port "9001-9010" "MinIO API"
-        detect_and_resolve_ports minio_console_port "9002-9011" "MinIO Console"
-        detect_and_resolve_ports neo4j_port "7688-7697" "Neo4j"
+        resolve_env_port traefik_http_port "81-90" "Traefik HTTP" "$(env_file_get TRAEFIK_HTTP_PORT "$env_file")"
+        resolve_env_port traefik_https_port "444-450" "Traefik HTTPS" "$(env_file_get TRAEFIK_HTTPS_PORT "$env_file")"
+        resolve_env_port redis_port "6380-6389" "Redis" "$(env_file_get REDIS_PORT "$env_file")"
+        resolve_env_port postgres_port "5433-5442" "PostgreSQL" "$(env_file_get POSTGRES_PORT "$env_file")"
+        resolve_env_port qdrant_port "6334-6343" "Qdrant" "$(env_file_get QDRANT_PORT "$env_file")"
+        resolve_env_port minio_api_port "9001-9010" "MinIO API" "$(env_file_get MINIO_API_PORT "$env_file")"
+        resolve_env_port minio_console_port "9002-9011" "MinIO Console" "$(env_file_get MINIO_CONSOLE_PORT "$env_file")"
+        resolve_env_port neo4j_port "7688-7697" "Neo4j" "$(env_file_get NEO4J_PORT "$env_file")"
     fi
+
+    # 写入之前核对八个端口两两不同——此刻八个局部变量就是最终会写进 .env 的值（既有取值保留、缺失键取避让结果）
+    ensure_ports_distinct "$traefik_http_port" "$traefik_https_port" "$redis_port" "$postgres_port" "$qdrant_port" \
+        "$minio_api_port" "$minio_console_port" "$neo4j_port"
 
     # 只补缺失键（键不存在或取值为空），不覆盖既有值——重装或失败重跑时不得重新生成密码，
     # 否则与已初始化的数据目录永久失配（被手工改过的端口、密码、镜像三元组原样保留）
@@ -624,14 +696,14 @@ EOF
         env_file_ensure_key MINIO_CONSOLE_PORT "$minio_console_port" "$env_file"
         env_file_ensure_key NEO4J_PORT "$neo4j_port" "$env_file"
     fi
-    env_file_ensure_key POSTGRES_PASSWORD "$(openssl rand -hex 16)" "$env_file"
-    env_file_ensure_key SISYS_ADMIN_PASSWORD "$(openssl rand -hex 12)" "$env_file"
+    ensure_secret POSTGRES_PASSWORD 16 "$env_file"
+    ensure_secret SISYS_ADMIN_PASSWORD 12 "$env_file"
     env_file_ensure_key MINIO_ROOT_USER "sisysadmin" "$env_file"
-    env_file_ensure_key MINIO_ROOT_PASSWORD "$(openssl rand -hex 16)" "$env_file"
-    env_file_ensure_key NEO4J_PASSWORD "$(openssl rand -hex 16)" "$env_file"
+    ensure_secret MINIO_ROOT_PASSWORD 16 "$env_file"
+    ensure_secret NEO4J_PASSWORD 16 "$env_file"
     env_file_ensure_key RABBITMQ_USERNAME "sisys" "$env_file"
-    env_file_ensure_key RABBITMQ_PASSWORD "$(openssl rand -hex 16)" "$env_file"
-    env_file_ensure_key JWT_SECRET_KEY "$(openssl rand -hex 32)" "$env_file"
+    ensure_secret RABBITMQ_PASSWORD 16 "$env_file"
+    ensure_secret JWT_SECRET_KEY 32 "$env_file"
     env_file_ensure_key SISYS_DATA_PATH "$DATA_DIR" "$env_file"
     env_file_ensure_key SISYS_HOST "sisys.local" "$env_file"
     env_file_ensure_key SISYS_NETWORK_SUBNET "172.31.250.0/24" "$env_file"
@@ -780,51 +852,63 @@ start_services() {
 
     log "INFO" "服务启动完成，正在执行健康检查..."
 
-    # 健康检查（一次性迁移容器不在等待清单内）
-    local services=("sisys-redis" "sisys-postgres" "sisys-qdrant" "sisys-minio" "sisys-neo4j" "sisys-rabbitmq" "sisys-traefik")
-    local max_retries=3
-    local retry_interval=10
-
-    for service in "${services[@]}"; do
-        local retry=0
-        local healthy=false
-
-        while [ $retry -lt $max_retries ]; do
-            if sudo docker inspect --format='{{.State.Health.Status}}' "$service" 2>/dev/null | grep -q "healthy"; then
-                healthy=true
-                break
-            fi
-            retry=$((retry + 1))
-            log "INFO" "等待 $service 健康... ($retry/$max_retries)"
-            sleep $retry_interval
-        done
-
-        if [ "$healthy" = true ]; then
-            log "INFO" "✅ $service 健康检查通过"
-        else
-            log "WARN" "⚠️  $service 健康检查未通过，但将继续安装"
-        fi
-    done
-
-    # 应用的等待上限须覆盖容器 healthcheck 的 start_period 加一个 interval（REST 进程启动还要拉起依赖连接）
-    wait_app_healthy
+    # 八个长驻容器全部 healthy 才算启动完成（一次性迁移容器不在等待清单内）
+    local services=("sisys-redis" "sisys-postgres" "sisys-qdrant" "sisys-minio" "sisys-neo4j" "sisys-rabbitmq" "sisys-traefik" "sisys-app")
+    wait_services_healthy "${services[@]}"
+    verify_services_healthy "${services[@]}"
 
     COMPLETED_STAGES+=("服务启动")
 }
 
-wait_app_healthy() {
-    # 应用容器 start_period（30s）加一个 interval（15s）是下限；实机验收的启动耗时回写此上限
-    local APP_HEALTH_TIMEOUT=120
-    local waited=0
-    while [ "$waited" -lt "$APP_HEALTH_TIMEOUT" ]; do
-        if sudo docker inspect --format '{{.State.Health.Status}}' sisys-app 2>/dev/null | grep -q "healthy"; then
-            log "INFO" "✅ sisys-app 健康检查通过（等待 ${waited}s）"
-            return 0
+container_health() {
+    # $1=容器名：输出 Docker 健康状态（starting / healthy / unhealthy）；容器不存在或没有健康检查时输出为空
+    sudo docker inspect --format '{{.State.Health.Status}}' "$1" 2>/dev/null || true
+}
+
+services_not_healthy() {
+    # $@=容器名：输出未处于 healthy 的容器名（每行一个）——健康状态与 healthy 精确相等，不做子串匹配
+    local service
+    for service in "$@"; do
+        if [ "$(container_health "$service")" != "healthy" ]; then
+            printf '%s\n' "$service"
+        fi
+    done
+}
+
+wait_services_healthy() {
+    # $@=容器名：每 5 秒轮询，直到全部 healthy 或超出统一上限。上限覆盖依赖链上最慢的健康路径——基础设施里
+    # Neo4j 的 start_period（60s）加一个 interval 最慢，应用要等基础设施与迁移全部就绪后才起（start_period 30s
+    # 加一个 interval），再留出迁移与拉起依赖连接的余量
+    local HEALTH_WAIT_TIMEOUT=300
+    local waited=0 pending
+    pending="$(services_not_healthy "$@")"
+    while [ -n "$pending" ] && [ "$waited" -lt "$HEALTH_WAIT_TIMEOUT" ]; do
+        if [ $((waited % 30)) -eq 0 ]; then
+            log "INFO" "等待容器健康（已等待 ${waited}s）: $(printf '%s ' $pending)"
         fi
         sleep 5
         waited=$((waited + 5))
+        pending="$(services_not_healthy "$@")"
     done
-    log "WARN" "⚠️  sisys-app 在 ${APP_HEALTH_TIMEOUT}s 内未通过健康检查，但将继续安装"
+}
+
+verify_services_healthy() {
+    # $@=容器名：逐一核对 Docker 健康状态恰为 healthy（精确相等——unhealthy 含 healthy 子串）。
+    # 未健康的容器打印其日志末 50 行后中止：带着不健康的基础设施打印"安装成功"，故障会延后到首次使用时才暴露
+    local service pending status
+    pending="$(services_not_healthy "$@")"
+    if [ -z "$pending" ]; then
+        log "INFO" "✅ ${#} 个长驻容器全部健康"
+        return 0
+    fi
+    for service in $pending; do
+        status="$(container_health "$service")"
+        log "ERROR" "$service 未通过健康检查（状态: ${status:-容器不存在或无健康检查}），日志（末 50 行）:"
+        sudo docker logs "$service" 2>&1 | tail -n 50 | while IFS= read -r line; do
+            log "ERROR" "  $line"
+        done || true
+    done
+    error_exit "服务健康检查未通过: $(printf '%s ' $pending)。请查看日志后执行 sudo docker compose -f $COMPOSE_FILE down 清理并重试"
 }
 
 # ===========================================================================
@@ -889,8 +973,11 @@ EOF
 # 9. 幂等性检查
 # ===========================================================================
 check_idempotency() {
-    # 检测 SISYS 是否已安装
-    if sudo docker ps --format '{{.Names}}' 2>/dev/null | grep -q "sisys-app"; then
+    # 检测 SISYS 是否已安装：容器名整行相等（子串匹配会把 sisys-app-backup 之类的外部容器名也算进来）；
+    # docker ps 输出缓存后再判定，不与 grep 构成管道
+    local running
+    running="$(sudo docker ps --format '{{.Names}}' 2>/dev/null || true)"
+    if grep -qx "sisys-app" <<< "$running"; then
         echo -e "${GREEN}=== 当前 SISYS 状态 ===${NC}"
 
         # 检查 Docker
@@ -903,7 +990,7 @@ check_idempotency() {
         # 检查服务状态（一次性迁移容器不在清单内）
         local services=("sisys-redis" "sisys-postgres" "sisys-qdrant" "sisys-minio" "sisys-neo4j" "sisys-rabbitmq" "sisys-app" "sisys-traefik")
         for service in "${services[@]}"; do
-            if sudo docker ps --format '{{.Names}}' 2>/dev/null | grep -q "$service"; then
+            if grep -qx "$service" <<< "$running"; then
                 local service_name="${service#sisys-}"
                 echo "✅ $service_name 已运行"
             fi

@@ -74,6 +74,17 @@ class TestGatewayExceptionFamily:
         """GatewayInjectionDetectedError 的 context 只含 stage=injection_detection（命中规则与证据不进 context）."""
         assert GatewayInjectionDetectedError().context == {"stage": "injection_detection"}
 
+    def test_injection_detected_rule_and_evidence_only_on_attributes(self) -> None:
+        """rule 与 evidence 作为属性保留、缺省为空串，且不进 context 与 to_dict()（响应体不外泄）."""
+        error = GatewayInjectionDetectedError(rule="sql/time_based", evidence="1' AND SLEEP(5)")
+        assert error.rule == "sql/time_based"
+        assert error.evidence == "1' AND SLEEP(5)"
+        assert dict(error.context) == {"stage": "injection_detection"}
+        assert set(error.to_dict()) == {"code", "message", "context"}
+        assert "SLEEP" not in repr(error.to_dict())
+        assert GatewayInjectionDetectedError().rule == ""
+        assert GatewayInjectionDetectedError().evidence == ""
+
     def test_payload_too_large_context(self) -> None:
         """GatewayPayloadTooLargeError 的 context 含 stage=body_size_limit 与 limit."""
         assert GatewayPayloadTooLargeError(limit=2097152).context == {"stage": "body_size_limit", "limit": 2097152}

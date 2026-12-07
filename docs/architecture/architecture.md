@@ -228,15 +228,22 @@ graph TB
         LLM_Local["本地 LLM<br/>Ollama+Qwen2.5"]
         VectorDB["向量数据库<br/>Qdrant 1.7+"]
         FileStorage["对象存储<br/>MinIO WORM"]
+        Client["API 客户端<br/>浏览器 / 企业内网客户端"]
+        EdgeProxy["边缘反向代理（部署形态可选）<br/>Traefik：TLS 终止与转发"]
     end
 
     %% ========== 接口层 ==========
     subgraph "接口层 (Interfaces)"
         CLI["CLI 接口<br/>typer 0.24+"]
         API["REST API<br/>FastAPI 0.111+"]
-        API_GW["API Gateway<br/>Kong/Traefik"]
+        API_GW["API 网关（应用进程内中间件）<br/>统一认证·令牌桶限流·路由·注入检测"]
         EventListener["事件监听器<br/>RabbitMQ+aio-pika"]
     end
+
+    Client --> EdgeProxy
+    Client -. "不经边缘代理的直连形态" .-> API_GW
+    EdgeProxy --> API_GW
+    API_GW --> API
 
     %% ========== 应用层 ==========
     subgraph "应用层 (Application)"
@@ -555,7 +562,7 @@ class OrchestrationService:
 | 统一认证 | 经认证服务单点（共享认证依赖闭包，每请求恰一次校验） | 不承载（OSS 无 JWT 插件） |
 | 限流 | Redis Lua 原子令牌桶，三层五档，跨 worker 一致 | 不承载（OSS `rateLimit` 只按 IP，无角色/用户维度） |
 | 路由 | 声明式路由策略表，默认拒绝；`admin` 角色路由 | TLS 终止、HTTP→HTTPS 重定向、按 Host/路径转发到应用 |
-| 安全控制 | 请求行/请求头/路径/查询串/请求头的体量与规范性校验、高置信注入特征拦截、安全响应头 | 请求行与请求头的**解析层**上限、未被应用捕获的 500 响应的安全头兜底、分块请求缓冲（交付加固专项） |
+| 安全控制 | 请求行/请求头/路径/查询串的体量与规范性校验、高置信注入特征拦截（特征正则线性回溯）、强制下发的安全响应头（`X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy` 与 CSP 覆写下游取值；`Cache-Control: no-store` 仅在未自带时补） | 请求行与请求头的**解析层**上限、未被应用捕获的 500 响应的安全头兜底、分块请求缓冲（交付加固专项） |
 
 **功能要求（落地口径）：**
 - 统一认证：除透传面（登录、刷新、登出、健康、指标 5 个操作）外全部操作要求 Bearer 访问令牌；认证只经共享认证依赖，网关不导入 `JWTService`；透传面与运行时路由表逐操作对账
@@ -575,14 +582,14 @@ class OrchestrationService:
 | `GATEWAY_RATE_LIMIT_AUTH_REQUESTS_PER_MINUTE` / `_BURST` | `20` / `10` | 认证端点层（登录、刷新） |
 | `GATEWAY_RATE_LIMIT_USER_REQUESTS_PER_MINUTE` / `_BURST` | `300` / `100` | 用户层标准档 |
 | `GATEWAY_RATE_LIMIT_USER_UPLOAD_REQUESTS_PER_MINUTE` / `_BURST` | `1200` / `400` | 分片上传档（匿名层与用户层同值，仅 `PUT /api/v1/documents/chunked/**`） |
-| `GATEWAY_TRUSTED_PROXIES` | `127.0.0.0/8,::1` | 可信代理 CIDR 列表——**缺省只信回环，不默认信任任何内网网段**；经反向代理到达的部署必须显式配置代理地址；前缀长度 < 8（IPv4）/ 16（IPv6）的网段非法 |
-| `GATEWAY_METRICS_ALLOWED_NETWORKS` | `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 指标端点允许的来源网络 |
+| `GATEWAY_TRUSTED_PROXIES` | `127.0.0.0/8,::1` | 可信代理 CIDR 列表——**缺省只信回环，不默认信任任何内网网段**；经反向代理到达的部署必须显式配置代理地址；前缀长度 < 8（IPv4）/ 16（IPv6）的网段非法；IPv4 映射形态书写的网段（如 `::ffff:10.0.0.0/104`）同属非法——地址归一会把映射地址转成 IPv4，须写成 IPv4 CIDR |
+| `GATEWAY_METRICS_ALLOWED_NETWORKS` | `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 指标端点允许的来源网络（按未折叠的客户端地址逐项包含判断） |
 | `GATEWAY_MAX_BODY_BYTES` / `_UPLOAD` / `_BATCH` | `2097152` / `105906176` / `536870912` | 请求体三层单请求上限 |
 | `GATEWAY_MAX_PATH_LENGTH` | `2048` | 路径长度上限（按未解码原始路径计） |
 | `GATEWAY_HSTS_ENABLED` | `false` | 是否下发 HSTS（TLS 在边缘终止，由部署方显式开启） |
 | `GATEWAY_DOCS_ENABLED` | `true` | 文档端点开关（应用工厂与网关两层同时生效） |
 
-认证侧新增 `JWT_ISSUER`（`sisys`）、`JWT_AUDIENCE`（`sisys-api`）——空串即校验失败。客户端地址按可信代理链解析：直连对端不在可信代理列表 → 取直连对端并忽略 `X-Forwarded-For`；在列表内 → 自右向左取第一个非可信地址（逐项剥离首尾空白）；头非空但整链不可信 → 按 `0.0.0.0` 处理并限频告警。REST 启动带 `--no-proxy-headers`——代理头解析只在网关实现一处。
+认证侧新增 `JWT_ISSUER`（`sisys`）、`JWT_AUDIENCE`（`sisys-api`）——空串即校验失败。客户端地址按可信代理链解析：直连对端不在可信代理列表 → 取直连对端并忽略 `X-Forwarded-For`；在列表内 → 自右向左取第一个非可信地址（逐项剥离首尾空白）；头非空但整链不可信 → 按 `0.0.0.0` 处理并限频告警。信任判定与解析得到的地址都基于跳地址本身（IPv4 映射地址归一为 IPv4，IPv6 不折叠 /64）——/64 折叠只发生在拼限流键时。REST 启动带 `--no-proxy-headers`——代理头解析只在网关实现一处。
 
 **性能口径（MVP）：** 「Gateway 路由延迟 P95 < 50 ms」的测量对象为**入口链开销**（网关 + 会话中间件 + 零存储 IO 端点，`time.monotonic()` 采样），与 UDMR 的「路由决策延迟」（NFR-PERF-02）无关。可用性 ≥ 99% 由故障语义承载（仅限流存储不可达才 fail-closed，健康与指标端点豁免）。
 
@@ -1709,7 +1716,7 @@ _session_ctx: ContextVar[AsyncSession | None] = ContextVar("pg_session", default
 |------|------|---------|------|------|
 | **接口层** | CLI 框架 | typer | 0.24+ | ✅ 低 |
 | | Web 框架 | FastAPI | 0.111+ | ✅ 低 |
-| | API Gateway | Kong/Traefik | 最新 | ✅ 低 |
+| | API Gateway | 应用进程内网关中间件（Starlette `BaseHTTPMiddleware`）+ 边缘反向代理 Traefik（传输层入口，部署形态可选；OSS 版不承载认证/限流/注入检测） | 见 `pyproject.toml` / Traefik v3 | ✅ 低 |
 | **应用层** | 编排服务 | 自定义 | - | 🟡 中 |
 | **领域层** | 数据验证 | Python `dataclasses(frozen=True)` + `typing` | 3.11+ | ✅ 低（**领域层零外部依赖**，CLAUDE.md §5 硬约束） |
 | **基础设施** | 工作流引擎 | Prefect | 3.6.16+ | 🟡 中 |
@@ -1812,7 +1819,10 @@ src/domain/
 │   ├── citation.py                                        # 引用索引值对象
 │   ├── confidence.py                                      # 置信度值对象
 │   ├── cost.py                                            # 成本值对象
-│   └── isolation_access.py                                # 三重隔离判定核心 ⭐（Story 5.5——IsolationResource 11 成员/decide_isolation_access 矩阵/decide_tool_access 纯函数，PDP 唯一真源从 ISOLATION_POLICIES 派生）
+│   ├── isolation_access.py                                # 三重隔离判定核心 ⭐（Story 5.5——IsolationResource 11 成员/decide_isolation_access 矩阵/decide_tool_access 纯函数，PDP 唯一真源从 ISOLATION_POLICIES 派生）
+│   ├── gateway_request.py                                 # 网关准入判定输入 ⭐（Story 7-3——含客户端地址两个归一函数：地址形态不做前缀聚合，限流键形态在其上折叠 /64）
+│   ├── gateway_decision.py                                # 网关准入决策结果 ⭐（Story 7-3）
+│   └── rate_limit_policy.py                               # 令牌桶策略（补充速率 + 容量）⭐（Story 7-3）
 │
 ├── services/                                              # 领域服务接口
 │   ├── __init__.py
@@ -1824,7 +1834,8 @@ src/domain/
 │   ├── routing_service.py                                 # UDMR 路由服务接口 ⭐
 │   ├── isolation_service.py                               # EIP 隔离服务接口 ⭐（MVP 落位注记 Story 5.4: 实际落位 application/ports/isolation_management.py——隔离管理需编排仓储读写与事件发布属应用编排关注点，纯策略表已留 domain/value_objects/isolation_policy.py——偏离声明 D-2；Story 5.5 三重隔离守卫落位 application/ports/isolation_guard.py——IsolationGuardPort 三方法守卫[PEP]，判定消费 domain 纯函数矩阵）
 │   ├── evaluation_service.py                              # 评估服务接口
-│   └── visualization_service.py                           # 可视化服务接口
+│   ├── visualization_service.py                           # 可视化服务接口
+│   └── gateway_route_policy.py                            # 网关路由策略表 ⭐（Story 7-3——声明式规则、默认拒绝；前缀优先级按路径实际命中的前缀长度）
 │
 ├── ports/                                                 # 领域层端口（需要由基础设施实现的抽象）
 │   ├── __init__.py
@@ -1860,7 +1871,8 @@ src/domain/
     ├── event_exceptions.py                                 # 事件相关异常
     ├── storage_exceptions.py                               # 存储相关异常
     ├── sandbox_exceptions.py                               # 沙箱相关异常
-    └── service_exceptions.py                               # 服务相关异常
+    ├── service_exceptions.py                               # 服务相关异常
+    └── gateway_exceptions.py                               # 网关拒绝六类异常（gateway 子域 500–505；Story 7-3）
 ```
 
 ---
@@ -2058,7 +2070,8 @@ src/infrastructure/
 │   # 当前状态：未实现
 │
 ├── config/                                                # 配置管理（已实现）
-│   └── settings.py                                        # Pydantic Settings + 环境变量
+│   ├── settings.py                                        # Pydantic Settings + 环境变量
+│   └── gateway.py                                         # API 网关配置 `GATEWAY_*`（Story 7-3——解析期拒绝非法 CIDR，含 IPv4 映射形态）
 │
 ├── security/                                              # 安全服务（已实现）
 │   ├── audit_service_impl.py                              # 审计服务实现
@@ -2067,7 +2080,10 @@ src/infrastructure/
 │   ├── password_validation_service_impl.py                # 密码验证服务
 │   ├── jwt_service.py                                     # JWT 服务
 │   ├── mfa_service.py                                     # MFA 服务
-│   └── sensitive_data_detector_impl.py                    # 敏感数据检测实现
+│   ├── sensitive_data_detector_impl.py                    # 敏感数据检测实现
+│   ├── api_security_service_impl.py                       # 网关准入决策服务（Story 7-3——路由策略 → 请求校验 → 注入检测 → 分层限流 → 认证 → 角色路由）
+│   ├── token_bucket_rate_limiter.py                       # Redis Lua 原子令牌桶（Story 7-3）
+│   └── injection_detector_impl.py                         # 高置信注入特征正则检测（Story 7-3——线性回溯，命中特征与证据片段只进日志）
 │
 ├── monitoring/                                            # 监控服务（已实现）
 │   ├── __init__.py

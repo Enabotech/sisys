@@ -316,6 +316,7 @@ _REWRITTEN_ANCHORS: tuple[str, ...] = (
 # 命令替换、管道与 ``( … ) &`` 子 shell 均继承；函数体内不得用 exit / exec（会结束承载安装脚本的 bash）。
 # sudo 原样执行其后的命令（真实 sudo 的 secure_path 不继承测试 PATH）；sleep 立即返回；
 # at 吞掉调度；hostname / openssl / ss / ip / docker 由用例经 STUB_* 环境变量定制
+# （docker 的健康状态按容器名区分：STUB_DOCKER_UNHEALTHY 列出的容器名回 unhealthy，其余取 STUB_DOCKER_HEALTH）
 _STUBS: dict[str, str] = {
     "sudo": '"$@"',
     "sleep": "return 0",
@@ -353,7 +354,11 @@ _STUBS: dict[str, str] = {
         '  *" inspect "*)\n'
         '    if [[ " $* " == *"sisys-migrate"* ]] && [ "${STUB_DOCKER_MIGRATE_EXISTS:-1}" = "0" ]; then '
         'echo "No such object" >&2; return 1; fi\n'
-        '    if [[ " $* " == *"{{.State.Health.Status}}"* ]]; then echo "${STUB_DOCKER_HEALTH:-healthy}";\n'
+        '    if [[ " $* " == *"{{.State.Health.Status}}"* ]]; then\n'
+        '      case " ${STUB_DOCKER_UNHEALTHY:-} " in\n'
+        '        *" ${*: -1} "*) echo unhealthy ;;\n'
+        '        *) echo "${STUB_DOCKER_HEALTH:-healthy}" ;;\n'
+        "      esac\n"
         '    elif [[ " $* " == *"{{.State.ExitCode}}"* ]]; then echo "${STUB_DOCKER_MIGRATE_EXIT:-0}";\n'
         '    else echo "${STUB_DOCKER_MIGRATE_STATUS:-exited}"; fi ;;\n'
         '  *" logs "*) printf "%s\\n" "${STUB_DOCKER_LOGS:-migration log line}" ;;\n'
@@ -693,6 +698,42 @@ class TestPortAvoidance:
         assert result.returncode == 0, result.stderr
         assert _last_line(result) == "8081"
 
+    def test_ports_taken_earlier_in_the_run_count_as_occupied(self, installer_dir: Path) -> None:
+        """同一趟内先定下的端口视为占用（它们此刻尚未监听，ss 看不见）：MinIO API 自 9000 避让到 9001 后，
+        缺省取 9001 的 MinIO Console 继而避让到 9002；.env 里手工写成 6379 的 PostgreSQL 先登记，
+        缺省取 6379 的 Redis 让开它."""
+        _write_env(installer_dir, "POSTGRES_PORT=6379\n")
+        result = _bash(
+            installer_dir,
+            _source("setup_env_file"),
+            STUB_SS_OUT=r"LISTEN 0 128 0.0.0.0:9000 0.0.0.0:*",
+            STUB_IP_ROUTES="",
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        env = _dotenv_of(installer_dir)
+        assert (env["MINIO_API_PORT"], env["MINIO_CONSOLE_PORT"]) == ("9001", "9002")
+        assert (env["REDIS_PORT"], env["POSTGRES_PORT"]) == ("6380", "6379")
+
+    def test_port_present_in_env_is_kept_even_when_occupied(self, installer_dir: Path) -> None:
+        """.env 里已有的端口取值原样保留（避让结果不写回）：宿主上已被占用也不改写，
+        且不再打印「已自动改用」的告警——占用者可能是本项目上一次安装的容器，compose up -d 会原位替换."""
+        _write_env(installer_dir, "REDIS_PORT=6379\n")
+        ss_out = r"LISTEN 0 128 0.0.0.0:6379 0.0.0.0:*"
+        result = _bash(installer_dir, _source("setup_env_file"), STUB_SS_OUT=ss_out, STUB_IP_ROUTES="")
+        combined = result.stdout + result.stderr
+        assert result.returncode == 0, combined
+        assert _dotenv_of(installer_dir)["REDIS_PORT"] == "6379"
+        assert "已自动改用" not in combined, combined
+
+    def test_duplicate_ports_in_a_complete_env_abort_before_anything_is_written(self, installer_dir: Path) -> None:
+        """.env 已含全部端口且有两键重复（跳过避让的分支）→ 写入之前中止并提示两两不同，不补任何键."""
+        _write_env(installer_dir, TestEnvFileTopUp._EXISTING.replace("NEO4J_PORT=7687", "NEO4J_PORT=6379"))
+        result = _bash(installer_dir, _source("setup_env_file"), STUB_IP_ROUTES="")
+        combined = result.stdout + result.stderr
+        assert result.returncode != 0, combined
+        assert "两两不同" in combined, combined
+        assert "JWT_SECRET_KEY" not in _dotenv_of(installer_dir), "重复端口中止前不得补缺"
+
 
 class TestNetworkLayoutValidation:
     """地址预检：Traefik 地址落在网段内且非网关/广播；网段与宿主现有路由不重叠（排除自有残留网络）."""
@@ -792,15 +833,59 @@ class TestInstallScriptText:
             assert "sisys-rabbitmq" in listed, function
             assert "sisys-migrate" not in listed, function
 
-    def test_app_health_wait_covers_start_period(self) -> None:
-        """应用健康等待总时长（APP_HEALTH_TIMEOUT）不短于容器 start_period 加一个 interval."""
-        healthcheck = _service("sisys-app")["healthcheck"]
+    def test_health_wait_covers_the_dependency_chain(self) -> None:
+        """八个长驻容器的统一等待上限覆盖依赖链：基础设施里最慢的就绪时刻（start_period 加一个 interval）、
+        应用在其依赖与迁移全部就绪后的就绪时刻，再加 60 秒迁移与拉起依赖连接的余量."""
+        services = _compose()["services"]
+
+        def ready_seconds(service: dict[str, Any]) -> int:
+            healthcheck = service["healthcheck"]
+            return int(str(healthcheck["start_period"]).rstrip("s")) + int(str(healthcheck["interval"]).rstrip("s"))
+
+        infra_latest = max(
+            ready_seconds(service) for name, service in services.items() if "healthcheck" in service and name != "sisys-app"
+        )
         text = _INSTALL_SH.read_text(encoding="utf-8")
-        match = _search(r"wait_app_healthy\(\) \{.*?\n\}", text, re.S)
-        timeout = int(_search(r"APP_HEALTH_TIMEOUT=(\d+)", match.group(0)).group(1))
-        start_period = int(str(healthcheck["start_period"]).rstrip("s"))
-        interval = int(str(healthcheck["interval"]).rstrip("s"))
-        assert timeout >= start_period + interval
+        timeout = int(
+            _search(r"HEALTH_WAIT_TIMEOUT=(\d+)", _search(r"wait_services_healthy\(\) \{.*?\n\}", text, re.S).group(0)).group(1)
+        )
+        assert timeout >= infra_latest + ready_seconds(services["sisys-app"]) + 60
+
+    def test_wait_list_covers_every_service_with_a_healthcheck(self) -> None:
+        """start_services 的等待清单恰为 compose 里带健康检查的全部服务（八个长驻容器；一次性迁移容器无健康检查）."""
+        expected = {service["container_name"] for service in _compose()["services"].values() if "healthcheck" in service}
+        assert expected == set(_LONG_RUNNING_CONTAINERS)
+        text = _INSTALL_SH.read_text(encoding="utf-8")
+        start = text.index("start_services() {")
+        listed = _search(r"local services=\(([^)]*)\)", text[start : text.index("\n}\n", start)]).group(1)
+        assert set(re.findall(r'"([^"]+)"', listed)) == expected
+
+    def test_health_status_and_container_names_are_never_substring_matched(self) -> None:
+        """健康状态与容器名不做子串匹配：unhealthy 含 healthy 子串，sisys-app 是 sisys-app-backup 的子串.
+        剩余的 grep -q 只用于键存在性（-E）、端口（带冒号与空格界定）与版本号抽取."""
+        for script in (_INSTALL_SH, _VERIFY_SH):
+            text = script.read_text(encoding="utf-8")
+            assert not re.search(r'grep -q[x]?\s+"?healthy', text), script.name
+            assert not re.search(r'grep -q(?!x)\s+"?\$(?:service|service_name)\b', text), script.name
+            assert not re.search(r'grep -q(?!x)\s+"?(?:\^)?sisys-', text), script.name
+
+    def test_secrets_are_generated_only_through_ensure_secret(self) -> None:
+        """凭据生成只经 ensure_secret（声明与赋值分开写、失败与空输出显式中止）：没有实参位置的 $(openssl …) 命令替换."""
+        text = _INSTALL_SH.read_text(encoding="utf-8")
+        assert not re.search(r'(?<!=)"\$\(openssl ', text), "凭据生成不得写在实参位置的命令替换里"
+        body = _search(r"ensure_secret\(\) \{.*?\n\}", text, re.S).group(0)
+        assert 'secret="$(openssl rand -hex "$bytes")" || error_exit ' in body
+        assert '[ -n "$secret" ] || error_exit ' in body
+        assert not re.search(r"local \w+=\$\(openssl", body), "local x=$(…) 的退出码恒为 0，吞掉 openssl 的失败"
+
+    def test_precheck_report_judges_ports_on_cached_ss_output(self) -> None:
+        """安装前检查报告的端口判定不与 ss 构成管道（pipefail 下 grep 提前退出会让 ss 以 SIGPIPE 结束，端口被误报为空闲）."""
+        text = _INSTALL_SH.read_text(encoding="utf-8")
+        code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+        assert not any(re.search(r"ss -tln[^|]*\|(?!)", line) for line in code), "ss 不得接管道（|| 除外）"
+        report = text[text.index("show_check_report_and_confirm() {") : text.index("install_docker() {")]
+        assert 'ss_out="$(ss -tln 2>/dev/null || true)"' in report
+        assert 'grep -q ":${port} " <<< "$ss_out"' in report
 
     def test_env_file_is_read_key_by_key_not_sourced(self) -> None:
         """安装脚本与验证脚本都不 source .env（逐键回读）."""
@@ -909,6 +994,133 @@ class TestStartServicesFailure:
         assert "compose" in (installer_dir / "docker.calls").read_text(encoding="utf-8")
 
 
+_LONG_RUNNING_CONTAINERS = (
+    "sisys-redis",
+    "sisys-postgres",
+    "sisys-qdrant",
+    "sisys-minio",
+    "sisys-neo4j",
+    "sisys-rabbitmq",
+    "sisys-traefik",
+    "sisys-app",
+)
+
+
+class TestLongRunningHealth:
+    """八个长驻容器全部 healthy 才算启动完成：未健康者打印日志末 50 行并中止，不再带着告警打印「安装成功」."""
+
+    @pytest.mark.parametrize("container", _LONG_RUNNING_CONTAINERS)
+    def test_unhealthy_container_aborts_with_its_logs(self, installer_dir: Path, container: str) -> None:
+        """任一长驻容器未健康 → 非零退出，输出含该容器的健康状态与日志；不走到完成信息."""
+        _write_env(installer_dir, TestEnvFileTopUp._EXISTING)
+        result = _bash(
+            installer_dir,
+            _source("setup_env_file && start_services && echo done"),
+            STUB_DOCKER_UNHEALTHY=container,
+            STUB_DOCKER_LOGS="probe failed: connection refused",
+            STUB_IP_ROUTES="",
+        )
+        combined = result.stdout + result.stderr
+        assert result.returncode != 0, combined
+        assert f"{container} 未通过健康检查（状态: unhealthy）" in combined, combined
+        assert "probe failed: connection refused" in combined, combined
+        assert "done" not in result.stdout.splitlines(), combined
+
+    def test_only_the_unhealthy_container_is_reported(self, installer_dir: Path) -> None:
+        """只报告未健康的容器：其余七个不在失败清单内."""
+        _write_env(installer_dir, TestEnvFileTopUp._EXISTING)
+        result = _bash(
+            installer_dir,
+            _source("setup_env_file && start_services && echo done"),
+            STUB_DOCKER_UNHEALTHY="sisys-neo4j",
+            STUB_IP_ROUTES="",
+        )
+        combined = result.stdout + result.stderr
+        assert result.returncode != 0, combined
+        assert combined.count("未通过健康检查") == 1, combined
+        assert "服务健康检查未通过: sisys-neo4j" in combined, combined
+
+    def test_missing_healthcheck_status_is_not_healthy(self, installer_dir: Path) -> None:
+        """docker inspect 没有输出（容器不存在或没有健康检查）→ 视为未健康并中止."""
+        _write_env(installer_dir, TestEnvFileTopUp._EXISTING)
+        result = _bash(
+            installer_dir,
+            _source("container_health() { :; }; setup_env_file && start_services && echo done"),
+            STUB_IP_ROUTES="",
+        )
+        combined = result.stdout + result.stderr
+        assert result.returncode != 0, combined
+        assert "未通过健康检查（状态: 容器不存在或无健康检查）" in combined, combined
+
+
+class TestSecretGeneration:
+    """凭据生成失败一律中止：空密码在下次运行会被补缺逻辑当成「仍缺失」重新生成，与已初始化的数据目录永久失配."""
+
+    @pytest.mark.parametrize(
+        "stub",
+        ["return 1", 'printf "%s\\n" ""', 'printf "%s\\n" ab; return 1'],
+        ids=["nonzero-exit", "empty-output", "partial-output-then-nonzero-exit"],
+    )
+    def test_failed_or_empty_generation_aborts_without_writing(self, installer_dir: Path, stub: str) -> None:
+        """openssl 执行失败、输出为空、或先有输出再失败 → 非零退出并指名，.env 里不留空凭据."""
+        result = _bash(installer_dir, _source(f"openssl() {{ {stub}; }}; setup_env_file"), STUB_IP_ROUTES="")
+        combined = result.stdout + result.stderr
+        assert result.returncode != 0, combined
+        assert "生成 POSTGRES_PASSWORD 失败" in combined and "openssl" in combined, combined
+        env = _dotenv_of(installer_dir)
+        assert "POSTGRES_PASSWORD" not in env, "失败的中止点之后不得写入凭据键"
+        assert all(env.values()), "不得留下空值键"
+
+    def test_generated_secret_is_written_when_openssl_succeeds(self, installer_dir: Path) -> None:
+        """openssl 正常输出 → 六个凭据键写入且互不相同；既有非空凭据不重新生成."""
+        _write_env(installer_dir, "NEO4J_PASSWORD=keep-this-one\n")  # pragma: allowlist secret
+        result = _bash(installer_dir, _source("setup_env_file"), STUB_IP_ROUTES="")
+        assert result.returncode == 0, result.stdout + result.stderr
+        env = _dotenv_of(installer_dir)
+        secrets = [
+            env[key]
+            for key in (
+                "POSTGRES_PASSWORD",
+                "SISYS_ADMIN_PASSWORD",
+                "MINIO_ROOT_PASSWORD",
+                "RABBITMQ_PASSWORD",
+                "JWT_SECRET_KEY",
+            )
+        ]
+        assert all(secrets) and len(set(secrets)) == len(secrets)
+        assert env["NEO4J_PASSWORD"] == "keep-this-one"  # pragma: allowlist secret
+
+
+class TestRequiredCommands:
+    """端口避让（ss）与凭据生成（openssl）依赖的命令在使用点之前预检."""
+
+    def test_present_commands_pass(self, installer_dir: Path) -> None:
+        """命令齐备 → 预检通过."""
+        result = _bash(installer_dir, _source("check_required_commands && echo all-present"), STUB_IP_ROUTES="")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _last_line(result) == "all-present"
+
+    def test_missing_command_aborts_and_names_it(self, installer_dir: Path) -> None:
+        """命令缺失 → 非零退出并指名；凭据生成与端口避让都还没发生."""
+        result = _bash(
+            installer_dir,
+            _source("REQUIRED_COMMANDS=(no-such-command-for-test); check_required_commands && echo never"),
+            STUB_IP_ROUTES="",
+        )
+        combined = result.stdout + result.stderr
+        assert result.returncode != 0, combined
+        assert "缺少必需命令: no-such-command-for-test" in combined, combined
+        assert "never" not in result.stdout.splitlines(), combined
+
+    def test_required_commands_are_ss_and_openssl_and_run_before_port_avoidance(self) -> None:
+        """必需命令清单恰为 ss 与 openssl，由资源预检调用（先于环境配置里的端口避让与凭据生成）."""
+        text = _INSTALL_SH.read_text(encoding="utf-8")
+        assert re.search(r"^REQUIRED_COMMANDS=\(ss openssl\)$", text, re.M)
+        resources = text[text.index("check_resources() {") : text.index("show_check_report_and_confirm() {")]
+        assert "check_required_commands" in resources
+        assert text.index("check_resources\n") < text.index("setup_env_file\n"), "main 内资源预检先于环境配置"
+
+
 # neo4j:5.15 实机验证可启动的环境键——NEO4J_<设置名> 形式的键须是该版本声明的设置，未声明的设置会让容器启动即退出
 _NEO4J_ENV_KEYS = frozenset({"NEO4J_AUTH", "NEO4J_PLUGINS", "NEO4J_dbms_security_auth__enabled"})
 
@@ -992,11 +1204,40 @@ class TestVerifyScript:
         assert 'curl -k --resolve "${SISYS_HOST}:${TRAEFIK_HTTPS_PORT}:${SERVER_IP}"' in text
         assert "/api/v1/system/health" in text
 
-    def test_direct_app_port_must_be_unreachable(self) -> None:
-        """宿主直连应用端口作为「应当不可达」断言."""
+    def test_app_port_boundary_is_judged_by_docker_port(self) -> None:
+        """应用端口暴露边界以 docker port sisys-app 判定：容器存在且未发布端口时退出码为 0 且无输出.
+        不用 curl 探 8080——宿主上恰好有其他服务监听 8080 时会被误报."""
         text = _VERIFY_SH.read_text(encoding="utf-8")
-        assert "应当不可达" in text
-        assert "http://localhost:8080" in text or "http://127.0.0.1:8080" in text
+        assert re.search(r'^APP_PORT_OUTPUT="\$\(docker port sisys-app 2>/dev/null\)"$', text, re.M)
+        assert 'if [ "$APP_PORT_RC" -eq 0 ] && [ -z "$APP_PORT_OUTPUT" ]; then' in text
+        assert "localhost:8080" not in text and "127.0.0.1:8080" not in text
+
+    def test_unreadable_env_file_prompts_sudo_and_exits_before_probing(self, tmp_path: Path) -> None:
+        """.env 存在但不可读 → 提示改用 sudo 并以 1 退出，不进入探测（逐键回读静默得到空值会落到缺省端口）."""
+        if os.geteuid() == 0:
+            pytest.skip("root 可读任何文件，无法构造不可读的 .env")
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "linux").mkdir()
+        shutil.copy(_VERIFY_SH, tmp_path / "tests" / "verify_install.sh")
+        env_file = tmp_path / "linux" / ".env"
+        env_file.write_text("TRAEFIK_HTTPS_PORT=8443\n", encoding="utf-8")
+        env_file.chmod(0o000)
+        result = subprocess.run(
+            ["bash", str(tmp_path / "tests" / "verify_install.sh")], capture_output=True, text=True, timeout=60
+        )
+        output = result.stdout + result.stderr
+        assert result.returncode == 1, output
+        assert "无法读取" in output and "sudo" in output, output
+        assert "SISYS 安装验证" not in output, "不可读时不得继续探测"
+
+    def test_every_container_is_checked_by_exact_health_status(self) -> None:
+        """八个长驻容器逐一以 check_service 核对（精确健康状态在函数体内判定），
+        应用与 Traefik 没有「在运行即算通过」的兜底."""
+        text = _VERIFY_SH.read_text(encoding="utf-8")
+        checked = re.findall(r'^check_service "([^"]+)" "[^"]+"$', text, re.M)
+        assert set(checked) == set(_LONG_RUNNING_CONTAINERS)
+        assert "docker ps --format '{{.Names}}' | grep -q" not in text
+        assert '[ "$health" = "healthy" ]' in text
 
     def test_default_branch_has_traefik_host_and_server_ip(self) -> None:
         """无 .env 时的缺省分支补 TRAEFIK_HTTPS_PORT、SISYS_HOST、SERVER_IP."""
@@ -1035,15 +1276,36 @@ class TestEnvExampleConsistency:
             assert var in keys, var
 
     def test_install_script_env_keys_have_entries(self) -> None:
-        """安装脚本从 .env 回读或写入 .env 的键在 .env.example 中都有键."""
+        """安装脚本从 .env 回读或写入 .env 的键（含 ensure_secret 生成的凭据键）在 .env.example 中都有键."""
         text = _INSTALL_SH.read_text(encoding="utf-8")
-        referenced = set(re.findall(r"env_file_get\s+([A-Z][A-Z0-9_]*)", text)) | set(
-            re.findall(r"env_file_ensure_key\s+([A-Z][A-Z0-9_]*)", text)
+        referenced = (
+            set(re.findall(r"env_file_get\s+([A-Z][A-Z0-9_]*)", text))
+            | set(re.findall(r"env_file_ensure_key\s+([A-Z][A-Z0-9_]*)", text))
+            | set(re.findall(r"ensure_secret\s+([A-Z][A-Z0-9_]*)", text))
         )
-        assert referenced, "安装脚本应以 env_file_get / env_file_ensure_key 逐键读写 .env"
+        assert referenced, "安装脚本应以 env_file_get / env_file_ensure_key / ensure_secret 逐键读写 .env"
         keys = _env_example_keys()
         for key in referenced | {"SERVER_IP"}:
             assert key in keys, key
+
+    def test_gateway_tunables_match_compose_defaults(self) -> None:
+        """.env.example 列出的网关可调项恰为 compose 带缺省读取的五个键，取值与 compose 缺省逐字相等；
+        可信代理不在此列——compose 固定取 ${SISYS_TRAEFIK_IP:-…}/32，列出来会让运维以为改它生效."""
+        compose = _COMPOSE.read_text(encoding="utf-8")
+        example = _ENV_EXAMPLE.read_text(encoding="utf-8")
+        listed = {key for key in _env_example_keys() if key.startswith("GATEWAY_")}
+        assert listed == {
+            "GATEWAY_DOCS_ENABLED",
+            "GATEWAY_RATE_LIMIT_IP_REQUESTS_PER_MINUTE",
+            "GATEWAY_RATE_LIMIT_IP_BURST",
+            "GATEWAY_RATE_LIMIT_AUTH_REQUESTS_PER_MINUTE",
+            "GATEWAY_RATE_LIMIT_AUTH_BURST",
+        }
+        for key in listed:
+            value = _search(rf"^{key}=(.*)$", example, re.M).group(1)
+            default = _search(rf"\$\{{{key}:-([^}}]*)\}}", compose).group(1)
+            assert value == default, key
+        assert "GATEWAY_TRUSTED_PROXIES" not in example
 
     def test_app_port_key_is_gone(self) -> None:
         """SISYS_APP_PORT 不再出现在 .env.example."""

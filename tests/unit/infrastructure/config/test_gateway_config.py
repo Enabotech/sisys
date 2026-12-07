@@ -261,6 +261,15 @@ class TestGatewayConfigValidation:
         config = _from_env_with({"GATEWAY_METRICS_ALLOWED_NETWORKS": raw})
         assert config.metrics_allowed_networks == tuple(ipaddress.ip_network(item) for item in raw.split(","))
 
+    @pytest.mark.parametrize("key", ["GATEWAY_TRUSTED_PROXIES", "GATEWAY_METRICS_ALLOWED_NETWORKS"])
+    @pytest.mark.parametrize("raw", ["::ffff:10.0.0.0/104", "::ffff:0:0/96", "127.0.0.0/8,::ffff:192.168.0.0/112"])
+    def test_ipv4_mapped_cidr_is_rejected(self, key: str, raw: str) -> None:
+        """IPv4 映射网段须写成 IPv4 网段——地址在判定前已归一为 IPv4，映射形态的条目永不命中."""
+        with pytest.raises(ConfigurationError) as exc_info:
+            _from_env_with({key: raw})
+        assert key in str(exc_info.value.message)
+        assert "IPv4-mapped" in str(exc_info.value.message)
+
     def test_error_context_carries_key_and_value(self) -> None:
         """异常上下文携带键名与原始取值，便于运维定位."""
         with pytest.raises(ConfigurationError) as exc_info:

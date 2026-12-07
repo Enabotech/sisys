@@ -161,6 +161,29 @@ class TestBearerExtraction:
             await client.send(request)
         assert harness.captured().token == "first"
 
+    @pytest.mark.parametrize(
+        "authorization",
+        ["Bearer abc.def.ghi", "Bearer  x", "bearer abc", "BEARER abc", "Bearer", "Basic abc", "BEARER\tabc", "", "Bearer a b"],
+    )
+    async def test_gateway_token_string_equals_route_level_scheme_extraction(self, authorization: str) -> None:
+        """网关提取的令牌串与路由级 OAuth2PasswordBearer 逐字节相同（空头的差异只在 None 与空串，均为假值）."""
+        from fastapi.security import OAuth2PasswordBearer
+
+        from src.interfaces.api.middleware.api_gateway import extract_bearer_token
+
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "query_string": b"",
+            "headers": [(b"authorization", authorization.encode("latin-1"))],
+        }
+        request = Request(scope)
+        route_level = await OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)(request)
+        gateway_level = extract_bearer_token(request.headers)
+        assert (gateway_level or None) == (route_level or None)
+        assert bool(gateway_level) == bool(route_level)
+
 
 # ---------------------------------------------------------------------------
 # 体量上限
@@ -277,9 +300,26 @@ class TestTrustedProxyResolution:
         """::ffff:127.0.0.1 归一后落在回环网段——被当作可信代理."""
         assert _resolve("::ffff:127.0.0.1", ["198.51.100.7"]) == "198.51.100.7"
 
-    def test_ipv6_client_is_keyed_by_prefix_64(self) -> None:
-        """IPv6 客户端按 /64 网络地址入键（小写压缩形态）."""
-        assert _resolve("10.0.0.1", ["2001:DB8:1:2:ABCD::1"], ("10.0.0.0/8",)) == "2001:db8:1:2::"
+    def test_ipv6_client_address_is_canonical_and_not_prefixed_to_64(self) -> None:
+        """IPv6 客户端地址取小写压缩的规范形态、不折叠 /64——折叠只在网关服务拼限流键时做
+        （先折叠会让指标白名单里窄于 /64 的条目永不命中）."""
+        assert _resolve("10.0.0.1", ["2001:DB8:1:2:ABCD::1"], ("10.0.0.0/8",)) == "2001:db8:1:2:abcd::1"
+
+    def test_ipv6_loopback_peer_is_a_trusted_proxy(self) -> None:
+        """IPv6 回环对端在缺省可信代理内：取转发链上的客户端地址（对端先被 /64 折叠会让 ::1 永不命中）."""
+        assert _resolve("::1", ["198.51.100.7"]) == "198.51.100.7"
+
+    def test_ipv6_loopback_peer_without_forwarded_header_is_the_client(self) -> None:
+        """IPv6 回环对端不带转发头：客户端地址即该对端（未折叠，指标限源可按 ::1 放行）."""
+        assert _resolve("::1", []) == "::1"
+
+    def test_ipv6_trusted_proxy_narrower_than_64_is_honoured_in_chain(self) -> None:
+        """可信代理是 /128 的 IPv6 地址：两跳链自右向左跳过它，取客户端地址."""
+        assert _resolve("2001:db8::10", ["198.51.100.7, 2001:db8::10"], ("2001:db8::10/128",)) == "198.51.100.7"
+
+    def test_ipv6_proxy_network_wider_than_64_keeps_full_client_address(self) -> None:
+        """可信代理为宽于 /64 的网段（/56）：对端在其内即被信任，客户端地址保留完整形态（不折叠）."""
+        assert _resolve("2001:db8:1::1", ["2001:db9::1"], ("2001:db8:1::/56",)) == "2001:db9::1"
 
     def test_fallback_warning_is_rate_limited_per_peer(self, caplog: pytest.LogCaptureFixture) -> None:
         """回退告警按对端限频：同一对端一分钟内多次回退只记一条."""
@@ -664,6 +704,28 @@ class TestAllowedResponseHeaders:
         enabled = await _Harness(config=_config(hsts_enabled=True)).request()
         assert enabled.headers["Strict-Transport-Security"] == _HSTS
 
+    async def test_gateway_overrides_weaker_security_headers_set_downstream(self) -> None:
+        """下游自设较弱的安全头与 CSP 被网关强制覆写；Cache-Control 自带时不被覆盖."""
+
+        async def probe(request: Request, published: Any) -> JSONResponse:
+            return JSONResponse(
+                {"ok": True},
+                headers={
+                    "X-Content-Type-Options": "",
+                    "X-Frame-Options": "SAMEORIGIN",
+                    "Referrer-Policy": "unsafe-url",
+                    "Content-Security-Policy": "default-src *",
+                    "Cache-Control": "max-age=60",
+                },
+            )
+
+        response = await _Harness().request(probe=probe)
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+        assert response.headers["X-Frame-Options"] == "DENY"
+        assert response.headers["Referrer-Policy"] == "no-referrer"
+        assert response.headers["Content-Security-Policy"] == _CSP
+        assert response.headers["Cache-Control"] == "max-age=60"
+
 
 class _ProbeCounter:
     """探测路由调用计数器."""
@@ -789,6 +851,14 @@ class TestInternalError:
         for name, value in _SECURITY_HEADERS.items():
             assert response.headers[name] == value
 
+    async def test_internal_error_has_neither_retry_after_nor_rate_headers(self) -> None:
+        """500 兜底出口不带 Retry-After 与 X-RateLimit-*（该组头只出现在放行响应与 429 上）."""
+        response = await _rejecting(RuntimeError("boom")).request()
+        assert "Retry-After" not in response.headers
+        assert "X-RateLimit-Limit" not in response.headers
+        assert "X-RateLimit-Remaining" not in response.headers
+        assert "X-RateLimit-Reset" not in response.headers
+
 
 class TestRejectionLogging:
     """拒绝日志：六字段、不含令牌、路径截断与控制字符转义."""
@@ -857,6 +927,43 @@ class TestRejectionLogging:
         long = "/" + "a" * 600
         truncated = format_rejection_log(request_id="r", code="c", method="GET", path=long, client_ip="10.0.0.1", stage="s")
         assert f"path={long[:512]} client=" in truncated, "路径恰为前 512 字符"
+
+    async def test_injection_rejection_logs_rule_and_escaped_evidence(self, caplog: pytest.LogCaptureFixture) -> None:
+        """注入拒绝：日志带特征级 rule 与加引号、转义控制字符的证据片段；证据不进响应体."""
+        from src.domain.exceptions import GatewayInjectionDetectedError
+
+        exc = GatewayInjectionDetectedError(rule="sql/union_select", evidence='q=x UNION SELECT 1\r\n"forged"')
+        with caplog.at_level(logging.WARNING, logger="src.interfaces.api.middleware.api_gateway"):
+            response = await _rejecting(exc).request()
+        message = caplog.records[0].getMessage()
+        assert "rule=sql/union_select" in message
+        assert 'evidence="q=x UNION SELECT 1\\r\\n\\"forged\\""' in message, message
+        assert "\r" not in message and "\n" not in message
+        assert "UNION" not in response.text
+        assert set(response.json()["error"]) == {"code", "message", "context"}
+
+    @pytest.mark.parametrize("name", sorted(set(_rejections()) - {"injection"}))
+    async def test_other_rejections_log_no_rule_or_evidence(self, name: str, caplog: pytest.LogCaptureFixture) -> None:
+        """非注入出口的日志不出现 rule= 与 evidence= 字段."""
+        with caplog.at_level(logging.WARNING, logger="src.interfaces.api.middleware.api_gateway"):
+            await _rejecting(_rejections()[name][0]).request()
+        message = caplog.records[0].getMessage()
+        assert "rule=" not in message and "evidence=" not in message, message
+
+    def test_log_formatter_escapes_client_address(self) -> None:
+        """日志格式化函数对客户端地址同样转义控制字符（规范 IP 上是空操作）."""
+        from src.interfaces.api.middleware.api_gateway import format_rejection_log
+
+        formatted = format_rejection_log(
+            request_id="req-1",
+            code="EXCEPTION_502",
+            method="GET",
+            path="/x",
+            client_ip="peer\x1b[31m",
+            stage="request_size",
+        )
+        assert "client=peer\\x1b[31m" in formatted
+        assert "\x1b" not in formatted
 
 
 class TestAuthContextRestore:

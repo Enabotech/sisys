@@ -55,7 +55,7 @@ class TestServiceMonitorConfig:
         assert config["metadata"]["name"] == "sisys-app"
 
     def test_servicemonitor_has_prometheus_scrape_endpoint(self, servicemonitor_path):
-        """🔴 RED: ServiceMonitor should specify /metrics scrape endpoint."""
+        """🔴 RED: ServiceMonitor should scrape the gateway metrics route (/api/v1/system/metrics)."""
         import yaml
 
         with open(servicemonitor_path) as f:
@@ -307,7 +307,7 @@ class TestProbeAndMetricsPaths:
         assert annotations["prometheus.io/path"] in route_paths
 
     def test_service_monitor_endpoint(self, route_paths: set[str]) -> None:
-        """ServiceMonitor 端点 path == 指标路由（:62 的 /metrics 断言随改）."""
+        """ServiceMonitor 端点 path == 指标路由（与网关限源的指标端点同一路径）."""
         endpoints = _doc("deploy/kubernetes/apps/sisys/base/prometheus-servicemonitor.yaml", "ServiceMonitor")["spec"][
             "endpoints"
         ]

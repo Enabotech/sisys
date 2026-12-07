@@ -669,3 +669,71 @@
   修复前同一形态：本地非 root 删除失败被 `except OSError` 吞掉，CI 的 root + 特权 job 容器内会真的删除）；两份文件目前没有把临时目录之外的路径写入
   `temp_path` 的步骤，故未触发 — 待办：比照 Subtask 12.11 的修法加「只清理系统临时目录下的文件」的范围守卫
   — 触发条件：测试治理专项，或任一 Story 触及这两份验收文件 — 归宿：测试治理
+
+## Deferred from: Story 7-3 代码审查 Round 1（2026-12-07，审查新增·未追认）
+
+> C1~C5 循环代码审查 Round 1 的推迟项——与故事文件 Review Findings「已推迟 Defer」的 `7-3-DF12` ~ `7-3-DF22` 逐条对应，
+> 另含落码期发现的四条（`7-3-DF23` ~ `7-3-DF26`）。均为审查过程中登记，**未经用户裁定**是否立项，优先级为审查侧评估。
+> 源码位置以符号名锚定（行号见故事文件对应条目，口径为审查起点提交 `70b9ed7f`）。
+
+- 【7-3-DF12·P3·交付加固专项】`root_path` 部署形态下网关路径口径与应用路由器不同源 — 描述：应用以 `--root-path` 部署时，
+  路由器按剥离前缀后的路径匹配，而网关路由策略用的是未剥离的请求路径（`ApiGatewayMiddleware` 的路径取值与 `_decorate` 的路径判定）——
+  全部落入缺省规则需认证，登录不可用即被发现，偏差方向安全；现网交付面均不带该参数（入口脚本未带 `--root-path`）
+  — 触发条件：首次以 `--root-path` 部署 — 归宿：交付加固专项（在适配层按 `root_path` 剥离前缀） — 承接方：届时立项
+- 【7-3-DF13·P3·配置治理专项】`AuthConfig` 取值解析宽松与 `validate()` 缺项 — 描述：`AuthConfig.from_env()` 的 `int()` 失败抛裸
+  `ValueError`、布尔取值 `"true "` / `"on"` 静默为假、刷新天数与会话超时未校验——与 `auto_execute.py`、`minio.py`、`metrics.py`
+  同为全仓配置模块的既有惯例，DC-11 把校验集限定为 `validate()` 既有项 — 触发条件：配置治理专项立项（统一严格解析并补校验项）
+  — 归宿：配置治理专项 — 承接方：届时立项
+- 【7-3-DF14·P3·安装包治理专项】安装脚本存量（四项） — 描述：非 root 的 sudoer 过免密预检后即在首条写入处退出；RHEL `VERSION_ID` 为
+  `9.x` 时被版本矩阵拒绝；自定义 `SISYS_DATA_PATH` 未被 `start_services()` 的 `mkdir` 采纳；无 `at` 时凭据删除的后台分支占住 stdout。
+  均非本 Story 改动面，不阻塞 AC-12（实机验收在 Ubuntu 完成） — 触发条件：安装包治理专项立项 — 归宿：安装包治理专项 — 承接方：届时立项
+- 【7-3-DF15·P3·安装包治理专项】基础设施镜像硬编码内网 Harbor — 描述：Qdrant 与 MinIO 镜像名不含 `SISYS_REGISTRY`，客户站点解析不到
+  `harbor.sisys.local` 时拉取失败且只告警不退出（MinIO 改引 Harbor 系用户裁定 OD-22，站点可达性未在其内）
+  — 触发条件：安装包治理专项立项，或首次在无法解析内网 Harbor 的站点部署 — 归宿：安装包治理专项 — 承接方：届时立项
+- 【7-3-DF16·P2（带时限触发）·异常设计治理】503 错误体含存储连接错误原文 — 描述：限流存储不可达时 `ServiceUnavailableError` 的
+  `cause.message`（内网主机名与端口）随统一错误体返回给未认证调用方——统一异常体系「`to_dict()` 输出 cause 链供 SRE 看根因」的既有口径，
+  非本 Story 引入；但网关的 503 是新的未认证出口 — 触发条件：异常设计治理立项时，或本部署形态首次对非内网客户端开放之前，二者先到者处理
+  （对外响应的 cause 脱敏） — 归宿：异常设计治理 — 承接方：届时立项
+- 【7-3-DF17·P3·Story 91-3】`verify_token` 对声明形态缺陷抛 `EntityValidationError`、`get_expires_at` 抛裸异常 — 描述：
+  `JWTService.verify_token` 遇 `sub` 缺失或形态缺陷时抛 `EntityValidationError`，`get_expires_at` 对解码失败抛非领域异常——只能用本仓密钥
+  签出的畸形令牌触发，经网关与路由级均被包装为 401 — 触发条件：Story 91-3 的 `jwt_service.py` 回归面 — 归宿：Story 91-3 — 承接方：Story 91-3
+- 【7-3-DF18·P3·记录不改】时钟回拨超过一个令牌间隔时 `retry_after` 变大 — 描述：令牌桶以已存时间戳为基准，时钟回拨 N 秒后
+  `retry_after` 多出 N 秒——单机回拨下该值与实现自身的令牌到位时刻一致（钳制反而让客户端提前重试）；多主机部署的时钟偏差量级为秒级
+  — 触发条件：多主机部署立项时复核 — 归宿：记录不改 — 承接方：多主机部署立项时评估
+- 【7-3-DF19·P3·交付加固 / 存储专项】应用容器无持久卷 — 描述：安装包 compose 的 `sisys-app` 没有数据卷，L0 文件存储缺省落容器层
+  `/home/sisys/.sisys/memory`，容器重建即丢；存量交付形态缺口 — 触发条件：交付加固或存储专项立项 — 归宿：交付加固 / 存储专项
+  （增数据卷并设 `MEMORY_L0_PATH`） — 承接方：届时立项
+- 【7-3-DF20·P3·各自触发条件出现时处理】不可达或仅自定义输入可达的加固点（五项） — 描述：①路由表构造期校验漏网组合（非根前缀缺省规则、
+  `exempt` 与 `AUTHENTICATED` 并存等，缺省表不触发）；②`TokenBucketPolicy` 对布尔、`inf`、非数值的注入契约（经 `GatewayConfig` 不可达）；
+  ③非 HTTP 作用域绕过网关（接口层零 websocket 路由，由架构测试守护）；④后台任务可见已发布的认证结果（无读者）；⑤`_reject` 内指标取用抛错会把
+  原拒绝变成 500（指标端口启动期解析） — 触发条件：各自触发条件出现时处理 — 归宿：按条目所属面 — 承接方：届时评估
+- 【7-3-DF21·P3·端口契约下次变更时处理】注入拒绝日志不含命中位置 — 描述：检视目标是纯字符串元组，不携带来源（路径 / 查询串 / 哪个请求头），
+  拒绝日志只有特征标识与证据片段；WAF 日志惯例含命中位置，补齐须把 `InjectionDetectorPort.inspect` 的入参改为带来源的结构并递增端口版本
+  — 触发条件：`InjectionDetectorPort` 下次契约变更 — 归宿：随该端口契约变更一并处理 — 承接方：届时立项
+- 【7-3-DF22·P3·安装包治理专项】macOS 安装包 `first-run.sh` 以子串匹配健康状态 — 描述：`delivery/sisys-macos-installer` 的
+  `first-run.sh` 用 `grep -q` 判健康状态，`unhealthy` 被判健康——与 Linux 安装包在 Round 1 修复的缺陷同型；该安装包不在本 Story 收口范围（OD-6）
+  — 触发条件：安装包治理专项立项 — 归宿：安装包治理专项 — 承接方：届时立项
+- 【7-3-DF23·P3·文档治理 / 租户注入立项时】`arch-appendix.md` §28.2.2 的租户上下文传播链仍写外置网关 — 描述：
+  `docs/architecture/arch-appendix.md` 的「租户上下文传播链」写「API Gateway (Kong/Traefik) 提取 JWT → 验证 → 注入 X-Tenant-ID」——
+  该链路属未实现的多租户设计（租户注入 OD-3），网关现已为进程内中间件；Round 1 只同步了 `architecture.md`，附录未动（落码期发现）
+  — 触发条件：租户注入立项，或文档治理专项 — 归宿：随 OD-3 的租户注入方案一并订正 — 承接方：届时立项
+- 【7-3-DF24·P3·安装包治理专项】预检报告对 `.env` 既有端口仍提示「将自动避让」（`7-3-DF6` 的部分键形态） — 描述：Round 1 起既有端口键
+  不参与避让（避让结果不写回 `.env`），但预检报告对其中宿主上被占用的端口仍打印「端口被占用（将自动避让）」——结果正确、措辞不符，与 `7-3-DF6`
+  同型（落码期发现） — 触发条件：安装包治理专项立项（与 `7-3-DF6` 一并改措辞）
+- 【7-3-DF25·P3·文档治理】`architecture.md` §13.4 目录树列有已不存在的 `src/infrastructure/config/settings.py` — 描述：
+  目录树的「`config/` 配置管理（已实现）」只列 `settings.py`，而该目录现有 41 个配置模块、没有 `settings.py`；存量失实、非本 Story 引入，
+  Round 1 只在同目录下补列了 `gateway.py`（落码期发现） — 触发条件：文档治理专项，或下次修订该目录树时
+- 【7-3-DF26·P3·安装包治理专项】验证脚本的两处组件探测仍是 `docker exec … | grep -q` 管道 — 描述：`verify_install.sh` 的 Redis `PING` 与
+  PostgreSQL `pg_isready` 探测在 `set -o pipefail` 下与 P2-13 同型（`grep -q` 提前退出可能让 `docker exec` 以 SIGPIPE 结束、探测误判为失败）；
+  两处输出都只有一行，实际不触发，Round 1 只把容器名与健康状态的判定改为缓存后判定（落码期发现）
+  — 触发条件：安装包治理专项立项
+- 【7-3-OD-22·偏离声明】MinIO 镜像引用由 Docker Hub 改为 Harbor（实机验收新增，本节补登） — 描述：`minio/minio` 自 2026-09-12 起不再能从
+  Docker Hub 拉取（`apache/gravitino#13111`），安装包 compose 与 `install.sh` 拉取清单改引用
+  `harbor.sisys.local/sisys/tools/minio:RELEASE.2025-09-07T16-13-09Z`（与 Qdrant 镜像同一做法；Harbor `sisys` 为普通项目、匿名可拉取）；
+  镜像本体未变。MinIO 社区版已归档、无后续安全更新（CVE-2026-42600）— 触发条件：替换对象存储（RustFS、Garage、SeaweedFS 等）或安装包治理专项立项
+  — 归宿：安装包治理专项 / 存储专项 — 承接方：届时评估（macOS 安装包仍引用 Docker Hub 名，归 OD-6；评估见 `7-3-DF7`）
+- 【7-3-OD-23·偏离声明】Traefik 静态地址缺省值由 `.2` 改为 `.250`（实机验收新增，本节补登） — 描述：内置 IPAM 从网关后的首个地址起向上动态分配，
+  Task 10 循环 B 给 Traefik 配的低位静态地址会被先启动的容器占用（实机被 Neo4j 占用，Traefik 启动即失败）；Compose v5.1.0 不接受
+  `ipam.config.auxiliary_addresses`，无法从机制上保留地址，改取网段高位并留注释。隐含前提：同一网络内同时运行的容器数远小于 248
+  （本栈固定 9 个）— 触发条件：compose 服务数量增长到接近 248 个，或 Compose 支持地址保留 — 归宿：Story 维护期 — 承接方：本 Story 收尾
+  （`test_traefik_static_address_stays_above_dynamic_range` 锁定下界）

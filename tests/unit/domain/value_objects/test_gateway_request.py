@@ -1,7 +1,8 @@
 """Story 7-3 — 网关请求值对象 GatewayRequest 单元测试。
 
 覆盖：合法构造、可选字段缺省值、客户端地址校验（非法 IP 抛 EntityValidationError）、
-方法名与路径不触发值对象校验、不可变性、包级导出。
+方法名与路径不触发值对象校验、不可变性、包级导出、客户端地址的两个归一函数
+（地址形态与限流键形态的分工）。
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 
 from src.domain.exceptions import EntityValidationError
-from src.domain.value_objects.gateway_request import GatewayRequest
+from src.domain.value_objects.gateway_request import GatewayRequest, normalize_client_address, normalize_client_ip
 
 
 def _make(**overrides: Any) -> GatewayRequest:
@@ -101,3 +102,43 @@ class TestGatewayRequestImmutability:
 
         assert value_objects.GatewayRequest is GatewayRequest
         assert "GatewayRequest" in value_objects.__all__
+
+
+class TestClientAddressNormalization:
+    """两个归一函数的分工：地址归一只做 IPv4 映射归一，限流键形态在其之上把 IPv6 折叠为 /64."""
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("::ffff:10.0.0.7", "10.0.0.7"),
+            ("::FFFF:0A00:0007", "10.0.0.7"),
+            ("10.0.0.7", "10.0.0.7"),
+            ("2001:DB8:1:2:ABCD::1", "2001:db8:1:2:abcd::1"),
+            ("::1", "::1"),
+        ],
+    )
+    def test_address_keeps_the_full_address(self, raw: str, expected: str) -> None:
+        """地址归一：IPv4 映射地址转为 IPv4，IPv6 取小写压缩形态且不折叠 /64."""
+        assert normalize_client_address(raw) == expected
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("::ffff:10.0.0.7", "10.0.0.7"),
+            ("10.0.0.7", "10.0.0.7"),
+            ("2001:DB8:1:2:ABCD::1", "2001:db8:1:2::"),
+            ("::1", "::"),
+            ("2001:db8::", "2001:db8::"),
+        ],
+    )
+    def test_rate_limit_key_folds_ipv6_to_prefix_64(self, raw: str, expected: str) -> None:
+        """限流键形态：IPv6 折叠为 /64 网络地址（小写压缩），IPv4 不变."""
+        assert normalize_client_ip(raw) == expected
+
+    @pytest.mark.parametrize("raw", ["bad", "10.0.0.256", "", "10.0.0.7:8080", "[::1]"])
+    def test_unparseable_address_is_rejected_by_the_stdlib_parser(self, raw: str) -> None:
+        """不可解析的输入由标准库解析器抛 ValueError——调用方（中间件适配层）按不可解析处理."""
+        with pytest.raises(ValueError):
+            normalize_client_address(raw)
+        with pytest.raises(ValueError):
+            normalize_client_ip(raw)

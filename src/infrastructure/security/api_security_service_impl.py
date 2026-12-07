@@ -21,6 +21,7 @@ from src.domain.exceptions import (
     NotFoundError,
     PermissionDeniedError,
     ServiceUnavailableError,
+    redact_url_sensitive_params,
 )
 from src.domain.ports.api_security_service import APISecurityServicePort, TokenAuthenticator
 from src.domain.ports.injection_detector import InjectionDetectorPort
@@ -186,10 +187,13 @@ class APISecurityServiceImpl(APISecurityServicePort):
         return self._config.max_body_bytes
 
     async def _inspect(self, request: GatewayRequest) -> None:
-        """注入检测：命中高置信特征即拒（证据只进异常上下文，不外泄命中细节）."""
+        """注入检测：命中高置信特征即拒（命中特征与证据片段随异常带出，只进日志、不外泄到响应）."""
         detection = await self._injection_detector.inspect(request.inspection_targets)
         if detection.detected:
-            raise GatewayInjectionDetectedError()
+            raise GatewayInjectionDetectedError(
+                rule=detection.rule or detection.injection_type,
+                evidence=redact_url_sensitive_params(detection.original_input),
+            )
 
     async def _acquire(self, tier: str, identity: str, policy: TokenBucketPolicy) -> RateLimitResult:
         """从指定层级的逻辑桶消费一个令牌；拒绝抛 429，存储不可达转为 503（fail-closed）."""

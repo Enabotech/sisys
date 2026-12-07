@@ -107,9 +107,9 @@ class RouteRule:
             return path in self.paths
         return any(_matches_prefix(path, prefix) for prefix in self.paths)
 
-    def longest_prefix_length(self) -> int:
-        """返回规则最长前缀的长度（同为前缀匹配时用于比较优先级）."""
-        return max(len(prefix) for prefix in self.paths)
+    def matched_prefix_length(self, path: str) -> int:
+        """返回路径实际命中的最长前缀的长度（未命中为 -1）——同为前缀匹配时用于比较优先级."""
+        return max((len(prefix) for prefix in self.paths if _matches_prefix(path, prefix)), default=-1)
 
 
 class GatewayRouteTable:
@@ -139,6 +139,8 @@ class GatewayRouteTable:
     def resolve(self, method: str, path: str) -> RouteRule:
         """解析方法与路径唯一命中的规则：精确路径 > 更长前缀 > 缺省规则
 
+        前缀之间按路径实际命中的前缀长度比较——规则自带的其他更长前缀若未命中，不参与比较。
+
         Args:
             method: HTTP 方法（原样，大小写敏感）
             path: 已解码的路径（不含查询串）
@@ -147,6 +149,7 @@ class GatewayRouteTable:
             命中的规则；无规则命中时返回缺省规则
         """
         best: RouteRule | None = None
+        best_length = -1
         for rule in self._candidates:
             if not rule.matches_method(method):
                 continue
@@ -154,8 +157,9 @@ class GatewayRouteTable:
                 if rule.matches_path(path):
                     return rule
                 continue
-            if rule.matches_path(path) and (best is None or rule.longest_prefix_length() > best.longest_prefix_length()):
-                best = rule
+            length = rule.matched_prefix_length(path)
+            if length > best_length:
+                best, best_length = rule, length
         return best if best is not None else self._default_rule
 
     def _validate(self) -> RouteRule:

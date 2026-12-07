@@ -6,7 +6,8 @@
 解析口径：
 - 整数须为正整数（两侧空白容忍，不接受小数）
 - 布尔只接受 true/1/yes 与 false/0/no（大小写不敏感）——其余取值即非法，不静默当作假
-- CIDR 列表以逗号分隔、每项剥离首尾空白、空项忽略，每项须是主机位为零的合法网段
+- CIDR 列表以逗号分隔、每项剥离首尾空白、空项忽略，每项须是主机位为零的合法网段；
+  IPv4 映射网段（::ffff:a.b.c.d/n）须写成 IPv4 网段——地址在判定前已归一为 IPv4，映射形态的条目永不命中
 - GATEWAY_TRUSTED_PROXIES 另要求前缀长度不小于 8（IPv4）或 16（IPv6）——/0 与
   0.0.0.0/1 + 128.0.0.0/1 这类等价于无条件采信转发头的写法一并拒绝
 """
@@ -83,7 +84,7 @@ def _boolean(env_name: str, raw: str) -> bool:
 
 
 def _networks(env_name: str, raw: str, *, min_prefix_v4: int = 0, min_prefix_v6: int = 0) -> tuple[Network, ...]:
-    """解析 CIDR 列表（逗号分隔、剥离首尾空白、空项忽略、严格模式）."""
+    """解析 CIDR 列表（逗号分隔、剥离首尾空白、空项忽略、严格模式；拒绝 IPv4 映射网段）."""
     networks: list[Network] = []
     for item in raw.split(","):
         item = item.strip()
@@ -96,6 +97,8 @@ def _networks(env_name: str, raw: str, *, min_prefix_v4: int = 0, min_prefix_v6:
         min_prefix = min_prefix_v6 if network.version == 6 else min_prefix_v4
         if network.prefixlen < min_prefix:
             _fail(env_name, raw, f"prefix length of {item!r} must be >= {min_prefix}")
+        if network.version == 6 and network.prefixlen >= 96 and network.network_address.ipv4_mapped is not None:
+            _fail(env_name, raw, f"{item!r} is an IPv4-mapped network; write it as an IPv4 CIDR")
         networks.append(network)
     return tuple(networks)
 

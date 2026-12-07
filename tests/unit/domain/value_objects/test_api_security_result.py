@@ -51,10 +51,11 @@ class TestInjectionDetectionResult:
     """验证 InjectionDetectionResult 的字段与缺省值."""
 
     def test_defaults(self) -> None:
-        """缺省：未检出、类型为空、severity 取 medium（既有缺省不动）、输入与清洗结果为空串."""
+        """缺省：未检出、类型与特征标识为空、severity 取 medium（既有缺省不动）、输入与清洗结果为空串."""
         result = InjectionDetectionResult()
         assert result.detected is False
         assert result.injection_type == ""
+        assert result.rule == ""
         assert result.severity == "medium"
         assert result.sanitized_input == ""
         assert result.original_input == ""
@@ -64,12 +65,14 @@ class TestInjectionDetectionResult:
         result = InjectionDetectionResult(
             detected=True,
             injection_type="sql",
+            rule="sql/tautology",
             severity="high",
             sanitized_input="",
             original_input="' OR 1=1",
         )
         assert result.detected is True
         assert result.injection_type == "sql"
+        assert result.rule == "sql/tautology"
         assert result.severity == "high"
         assert result.sanitized_input == ""
         assert result.original_input == "' OR 1=1"

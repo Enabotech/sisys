@@ -33,14 +33,16 @@ class InjectionDetectionResult:
 
     Attributes:
         detected: 是否检测到注入攻击
-        injection_type: 注入类型（sql/xss/command/path_traversal/prompt）
+        injection_type: 注入类别（sql/xss/command/path_traversal/prompt）
+        rule: 命中的特征级标识（如 sql/time_based、xss/script_tag——同一类别下的多条特征可辨识；未命中为空串）
         severity: 严重级别
         sanitized_input: 清洗后的输入
-        original_input: 原始输入
+        original_input: 命中的证据片段——自命中起点前 64 字符处起、至多 200 字符（必含命中起点；未命中为空串）
     """
 
     detected: bool = False
     injection_type: str = ""
+    rule: str = ""
     severity: str = "medium"
     sanitized_input: str = ""
     original_input: str = ""

@@ -1,8 +1,15 @@
 """Story 7-3 — 正则注入检测器单元测试（高置信特征、零误报、线性复杂度）。
 
-覆盖：良性语料零检出；恶意语料四类（sql / xss / command / path_traversal）各至少 3 条必检出且类型正确、
-severity 取 high；超长输入的证据截断至 200 字符；首个命中即返回；线性性行为锁（16 KiB 对抗串最小耗时 < 50 ms，
+覆盖：良性语料零检出（含含撇号的自然语言与「benchmark (2026)」「sleep (8 小时)」这类业务词）；恶意语料四类
+（sql / xss / command / path_traversal）各至少 3 条必检出、类别与特征级标识正确、severity 取 high；证据取命中起点
+居中的片段（至多 200 字符、必含命中起点）；首个命中即返回；线性性行为锁（16 KiB 对抗串最小耗时 < 50 ms，
 且与 4 KiB 的最小耗时之比 < 8——取最小值而非中位数：并行测试的抢占尖峰只抬高分子）。
+
+线性锁的对抗语料按特征逐条列出，每条特征同时覆盖两种构造：「单元重复」（整串由同一单元反复拼接）与
+「单起点长填充」（一个能进入量词区的种子，其后是长串同一填充字符）——后者才测得出「一个起点 + 二次回溯」
+的形态（`<` + 空格填充、`' or ` + 空格填充）。目标串一律不得命中：检测器首个命中即返回，命中的目标量到的是
+排在前面特征的扫描。新增或修改特征时必须在这里补对抗形态。
+
 编码变体的解码由接口层适配器完成，检测器只匹配已解码的目标。
 """
 
@@ -36,6 +43,14 @@ _BENIGN_TARGETS = (
     "q=javascript_tips_for_beginners&lang=en",
     "q=onboarding=new+hires",
     "q=price>=100&discount<=20",
+    # 业务词与攻击特征只差一个括号：括号不紧跟关键字、或实参不是数值时不是攻击形态
+    "q=对标分析 benchmark (2026) 行业标杆",
+    "q=行业 benchmark 分析",
+    "q=行业 benchmark(2026) 分析",
+    "q=对标 benchmark(5 家企业)",
+    "q=sleep (rem) phase of strategic planning",
+    "q=sleep(8 小时) 后的 REM 阶段",
+    "q=it's+or+the+board's+decision",
 )
 
 _MALICIOUS_TARGETS = (
@@ -46,6 +61,13 @@ _MALICIOUS_TARGETS = (
     ("sql", "UnIoN AlL SeLeCt null,null,null"),
     ("sql", "'; DROP TABLE users; --"),
     ("sql", "1; WAITFOR DELAY '0:0:5'"),
+    # 操作数含空白的恒真式（相邻字面量拼接）与时间基特征的真实攻击形态
+    ("sql", "' or 'a' 'b'='ab'"),
+    ("sql", "1' AND SLEEP(5)#"),
+    ("sql", "1; SELECT pg_sleep(10.5)--"),
+    ("sql", "x'BENCHMARK(1000000,MD5('a'))'"),
+    ("sql", "1' AND sleep('5')"),
+    ("sql", "1; DELETE FROM users WHERE 1=1"),
     ("xss", "<script>alert(document.cookie)</script>"),
     ("xss", "<SCRIPT SRC=http://evil.example/x.js></SCRIPT>"),
     ("xss", "<img src=x onerror=alert(1)>"),
@@ -60,12 +82,54 @@ _MALICIOUS_TARGETS = (
     ("path_traversal", "..\\..\\windows\\system32\\config\\sam"),
 )
 
-_ADVERSARIAL_PAYLOADS = {
-    "quotes": "'",
-    "spaces": " ",
-    "percents": "%",
-    "dollar-paren": "$(",
-    "script": "<script",
+# 对抗形态：名称 → (种子, 填充单元)。目标串 = 种子 + 填充单元反复拼接到指定尺寸；
+# 种子留空即「单元重复」，种子为进入量词区的前缀、填充为单字符即「单起点长填充」。
+# 目标串一律不得命中——检测器首个命中即返回，命中的目标量到的是排在前面特征的扫描，不是本特征
+# （单元写成差一个字符才命中的形态：`select0` 让词边界断言失败、`sleep(5` 缺右括号）
+_ADVERSARIAL_CASES: dict[str, tuple[str, str]] = {
+    "quotes": ("", "'"),
+    "spaces": ("", " "),
+    "percents": ("", "%"),
+    # SQL 恒真式（操作数为不含空白的有界多词元；四词元单元让每个起点都走满有界回溯）
+    "sql-or-unit": ("", "' or "),
+    "sql-and-unit": ("", "' and "),
+    "sql-or-alpha": ("", "' or a"),
+    "sql-taut-4token-unit": ("", "' or a a a a "),
+    "sql-taut-spaces": ("' or ", " "),
+    "sql-taut-tokens": ("' or ", "a "),
+    "sql-taut-quotes": ("' or a'", "'"),
+    "sql-taut-eq-spaces": ("' or a=", " "),
+    # 联合查询
+    "union-unit": ("", "union select0 "),
+    "union-all-unit": ("", "union all "),
+    "union-spaces": ("union ", " "),
+    # 堆叠语句
+    "stacked-unit": ("", "; drop table0 "),
+    "stacked-spaces": ("; ", " "),
+    # 时间基
+    "time-sleep-unit": ("", "sleep(5"),
+    "time-sleep-spaces": ("sleep(", " "),
+    "time-bench-unit": ("", "benchmark(1"),
+    # waitfor delay
+    "waitfor-unit": ("", "waitfor delay0 "),
+    "waitfor-spaces": ("waitfor ", " "),
+    # 脚本标签
+    "script-unit": ("", "<script0"),
+    "script-open-spaces": ("<", " "),
+    "script-close-spaces": ("</", " "),
+    "script-slash-spaces": ("< ", "/ "),
+    "lt-unit": ("", "<"),
+    # 事件属性
+    "event-unit": ("", "onerror x="),
+    "event-spaces": ("onerror", " "),
+    # javascript 伪协议
+    "js-unit": ("", "javascript x:"),
+    "js-spaces": ("javascript", " "),
+    # 命令替换
+    "dollar-paren-unit": ("", "$("),
+    "dollar-paren-body": ("$(", "a"),
+    # 路径穿越
+    "traversal-unit": ("", "..x/"),
 }
 _SIZES = (4096, 16384)
 _REPETITIONS = 15
@@ -135,37 +199,77 @@ class TestMaliciousCorpus:
         assert result.injection_type == "sql"
 
 
-class TestEvidenceTruncation:
-    """超长输入的证据截断至 200 字符."""
+class TestEvidenceWindow:
+    """证据取命中起点居中的片段（至多 200 字符、必含命中起点）；特征级标识随结果返回."""
 
-    async def test_original_input_is_truncated_to_200_characters(self) -> None:
-        """命中目标长于 200 字符时，original_input 截断到恰 200 字符."""
+    async def test_evidence_window_starts_64_characters_before_hit(self) -> None:
+        """命中在第 150 字符处：证据为自命中起点前 64 字符处起的 200 字符窗口，含命中片段."""
         target = "x" * 150 + "<script>alert(1)</script>" + "y" * 500
         result = await _inspect((target,))
         assert result.detected is True
         assert len(result.original_input) == 200
-        assert result.original_input == target[:200]
+        assert result.original_input == target[86:286]
+        assert "<script>alert(1)</script>" in result.original_input
+
+    async def test_late_hit_is_present_in_evidence(self) -> None:
+        """命中在第 300 字符处：目标前 200 字符与命中无关——证据必须含命中片段."""
+        target = "q=" + "x" * 300 + " UNION SELECT 1"
+        result = await _inspect((target,))
+        assert result.detected is True
+        assert "UNION SELECT 1" in result.original_input
+        assert len(result.original_input) <= 200
+
+    async def test_hit_near_start_takes_window_from_beginning(self) -> None:
+        """命中起点不足 64 字符：窗口自目标开头起，证据即目标前缀."""
+        result = await _inspect(("' OR 1=1" + "y" * 500,))
+        assert result.original_input == ("' OR 1=1" + "y" * 500)[:200]
+
+    async def test_short_target_evidence_equals_target(self) -> None:
+        """目标不足 200 字符：证据即目标本身."""
+        result = await _inspect(("<img src=x onerror=alert(1)>",))
+        assert result.original_input == "<img src=x onerror=alert(1)>"
+
+    @pytest.mark.parametrize(
+        ("target", "rule"),
+        [
+            ("' OR 1=1", "sql/tautology"),
+            ("1; SELECT pg_sleep(10)--", "sql/time_based"),
+            ("UNION SELECT a,b", "sql/union_select"),
+            ("1; DELETE FROM users", "sql/stacked_statement"),
+            ("<script>alert(1)</script>", "xss/script_tag"),
+            ("<img src=x onerror=alert(1)>", "xss/event_handler"),
+            ("javascript:alert(1)", "xss/javascript_uri"),
+            ("$(id)", "command/substitution"),
+            ("../../etc/passwd", "path_traversal/dotdot"),
+        ],
+    )
+    async def test_rule_identifies_the_matched_feature(self, target: str, rule: str) -> None:
+        """rule 细化到特征（类内多条特征可辨识）；未命中时为空串."""
+        result = await _inspect((target,))
+        assert result.rule == rule
+        assert (await _inspect((" benign ",))).rule == ""
 
 
 class TestLinearComplexity:
     """线性性行为锁：对抗串不得触发超线性回溯."""
 
-    @pytest.mark.parametrize("name", sorted(_ADVERSARIAL_PAYLOADS))
+    @pytest.mark.parametrize("name", sorted(_ADVERSARIAL_CASES))
     def test_adversarial_payload_stays_linear(self, name: str) -> None:
-        """每个尺寸重复 15 次取最小值：16 KiB < 50 ms，且 16 KiB ÷ 4 KiB < 8."""
-        unit = _ADVERSARIAL_PAYLOADS[name]
+        """目标串不命中；每个尺寸重复 15 次取最小值：16 KiB < 50 ms，且 16 KiB ÷ 4 KiB < 8."""
+        seed, filler = _ADVERSARIAL_CASES[name]
         detector = _detector()
-        minima: dict[int, float] = {}
+        targets = {size: (seed + filler * (size // len(filler) + 1))[:size] for size in _SIZES}
+        minima: dict[int, float] = dict.fromkeys(_SIZES, float("inf"))
         loop = asyncio.new_event_loop()
         try:
-            for size in _SIZES:
-                target = (unit * (size // len(unit) + 1))[:size]
-                best = float("inf")
-                for _ in range(_REPETITIONS):
+            probe = loop.run_until_complete(detector.inspect((targets[16384],)))
+            assert not probe.detected, f"{name}: 对抗目标命中 {probe.rule}——检测器立即返回，量不到回溯"
+            # 两个尺寸逐次交替采样：同一段负载（抢占、降频）同时作用于分子与分母，耗时比不被瞬时机峰单侧抬高
+            for _ in range(_REPETITIONS):
+                for size in _SIZES:
                     started = perf_counter()
-                    loop.run_until_complete(detector.inspect((target,)))
-                    best = min(best, perf_counter() - started)
-                minima[size] = best
+                    loop.run_until_complete(detector.inspect((targets[size],)))
+                    minima[size] = min(minima[size], perf_counter() - started)
         finally:
             loop.close()
         assert minima[16384] < _LINEAR_TIME_LIMIT_SECONDS, f"{name}: 16 KiB 最小耗时 {minima[16384]:.4f}s"

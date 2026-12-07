@@ -7,6 +7,7 @@ R4：负责 HTTP 与领域值对象的转换、拒绝响应与响应头的格式
   保护的是限流之前的正则检测与下游，不保护 ASGI 服务器的解析内存
 - Bearer 提取复用路由级的同一实现（Headers.get + get_authorization_scheme_param），网关与路由级看到的令牌串逐字节相同
 - 可信代理解析：转发链取全部头值、逗号拼接切分、每项剥离首尾空白再解析，先对全部项解析再自右向左选取；
+  信任判定基于跳地址本身（只做 IPv4 映射归一，不折叠 /64——折叠只在拼限流键时做），返回的客户端地址同样未折叠；
   整链不可信按 0.0.0.0 处理并按对端限频告警，不取直连对端（对端是代理地址，会让指标端点被此类请求读取）
 - 检视目标：原始与解码形态（查询串按表单规则解码、至多两层），除 Authorization 与 Cookie 外全部请求头的值
 - 请求体形态：只依据 Content-Length 与 Transfer-Encoding 头，不读取请求体
@@ -39,7 +40,7 @@ from src.domain.exceptions import (
 )
 from src.domain.ports.api_security_service import APISecurityServicePort, TokenAuthenticator
 from src.domain.value_objects.gateway_decision import GatewayDecision
-from src.domain.value_objects.gateway_request import GatewayRequest, normalize_client_ip
+from src.domain.value_objects.gateway_request import GatewayRequest, normalize_client_address
 from src.interfaces.api.auth_context import publish_auth_result, reset_auth_context
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,7 @@ MAX_REQUEST_LINE_BYTES = 8 * 1024
 MAX_HEADER_COUNT = 100
 MAX_HEADERS_TOTAL_BYTES = 16 * 1024
 _LOG_PATH_LIMIT = 512
+_LOG_EVIDENCE_LIMIT = 200
 _INSPECTION_EXEMPT_HEADERS = frozenset({"authorization", "cookie"})
 _FALLBACK_WARNING_INTERVAL_SECONDS = 60.0
 _fallback_warning_at: dict[str, float] = {}
@@ -100,8 +102,21 @@ def _write_rate_headers(response: Response, *, limit: int, remaining: int, reset
     response.headers["X-RateLimit-Reset"] = str(_epoch_seconds(reset_at))
 
 
-def format_rejection_log(*, request_id: str, code: str, method: str, path: str, client_ip: str, stage: str) -> str:
-    """格式化拒绝日志：六个字段，路径截断至 512 字符并转义控制字符，不含令牌与 Cookie.
+def format_rejection_log(
+    *,
+    request_id: str,
+    code: str,
+    method: str,
+    path: str,
+    client_ip: str,
+    stage: str,
+    rule: str = "",
+    evidence: str = "",
+) -> str:
+    """格式化拒绝日志：六个基础字段 + 注入出口的命中特征与证据，不含令牌与 Cookie.
+
+    路径截断至 512 字符；路径与客户端地址都转义控制字符（规范 IP 上是空操作）；证据加引号并截断至 200 字符，
+    引号与反斜杠先行转义，免得证据里的字符破坏日志的字段结构或伪造日志行。
 
     Args:
         request_id: 请求追踪标识
@@ -110,13 +125,19 @@ def format_rejection_log(*, request_id: str, code: str, method: str, path: str, 
         path: 请求路径
         client_ip: 解析后的客户端地址（网关请求尚未构建即被拒时为直连对端）
         stage: 拒绝阶段
+        rule: 命中的注入特征级标识（仅注入出口携带）
+        evidence: 命中的证据片段（仅注入出口携带；调用方已脱敏）
 
     Returns:
         单行日志文本
     """
+    detail = f" rule={rule}" if rule else ""
+    if evidence:
+        quoted = evidence[:_LOG_EVIDENCE_LIMIT].replace("\\", "\\\\").replace('"', '\\"')
+        detail += f' evidence="{_escape(quoted)}"'
     return (
         f"Gateway rejected request request_id={request_id} code={code} method={method} "
-        f"path={_escape(path[:_LOG_PATH_LIMIT])} client={client_ip} stage={stage}"
+        f"path={_escape(path[:_LOG_PATH_LIMIT])} client={_escape(client_ip)} stage={stage}{detail}"
     )
 
 
@@ -128,9 +149,9 @@ def _escape(value: str) -> str:
     return "".join(ch if ch.isprintable() else _CONTROL_ESCAPES.get(ch, f"\\x{ord(ch):02x}") for ch in value)
 
 
-def _normalize(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
-    """IPv4 映射地址归一为 IPv4、IPv6 取 /64 网络地址（与网关服务的限流键同口径）."""
-    return ipaddress.ip_address(normalize_client_ip(str(address)))
+def _to_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """地址字符串 → 地址对象：IPv4 映射地址归一为 IPv4，IPv6 保留完整地址（/64 折叠只在拼限流键时做）."""
+    return ipaddress.ip_address(normalize_client_address(host))
 
 
 def _is_trusted(address: ipaddress.IPv4Address | ipaddress.IPv6Address, trusted: tuple[Network, ...]) -> bool:
@@ -151,19 +172,22 @@ def _warn_fallback(peer: str) -> None:
 def resolve_client_ip(peer_host: str | None, forwarded_for: list[str], trusted_proxies: tuple[Network, ...]) -> str:
     """解析客户端地址（AC-6）
 
+    信任判定与返回的地址都基于跳地址本身：IPv4 映射地址归一为 IPv4，IPv6 不折叠 /64
+    （折叠是限流键的口径，由网关服务在拼键时做）。
+
     Args:
         peer_host: 直连对端地址（scope["client"] 的首项；None 表示非 IP 对端）
         forwarded_for: X-Forwarded-For 的全部头值（Headers.getlist）
         trusted_proxies: 可信代理网段
 
     Returns:
-        规范 IP 字符串；整链不可信或非 IP 对端时为 0.0.0.0
+        规范 IP 字符串（IPv6 为小写压缩形态）；整链不可信或非 IP 对端时为 0.0.0.0
     """
     fallback = str(_UNSPECIFIED_CLIENT_ADDRESS)
     if peer_host is None:
         return fallback
     try:
-        peer = _normalize(ipaddress.ip_address(peer_host))
+        peer = _to_address(peer_host)
     except ValueError:
         return fallback
     if not _is_trusted(peer, trusted_proxies):
@@ -179,7 +203,7 @@ def resolve_client_ip(peer_host: str | None, forwarded_for: list[str], trusted_p
             _warn_fallback(str(peer))
             return fallback
         try:
-            parsed.append(_normalize(ipaddress.ip_address(item)))
+            parsed.append(_to_address(item))
         except ValueError:
             _warn_fallback(str(peer))
             return fallback
@@ -365,6 +389,8 @@ class ApiGatewayMiddleware(BaseHTTPMiddleware):
                 path=request.scope.get("path", ""),
                 client_ip=_client_for_log(request, gateway_request),
                 stage=stage,
+                rule=str(getattr(exc, "rule", "") or ""),
+                evidence=str(getattr(exc, "evidence", "") or ""),
             )
         )
         if isinstance(exc, GatewayRateLimitedError):
@@ -373,17 +399,21 @@ class ApiGatewayMiddleware(BaseHTTPMiddleware):
         return response
 
     def _decorate(self, request: Request, response: Response, decision: GatewayDecision | None) -> None:
-        """追加安全响应头与 X-RateLimit-*（放行响应取 decision.rate；豁免路由不带）."""
+        """追加安全响应头与 X-RateLimit-*（放行响应取 decision.rate；豁免路由不带）.
+
+        三个安全头、CSP 与开启时的 HSTS 由网关强制下发（下游自设的较弱取值被覆写）；
+        只有 Cache-Control 是「未自带时补」——文档三路径不叠加 CSP（不盖掉文档页面自带的策略）。
+        """
         path = request.scope.get("path", "")
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
         if path == "/api/v1" or path.startswith("/api/v1/"):
             response.headers.setdefault("Cache-Control", "no-store")
         if path not in _DOCS_PATHS:
-            response.headers.setdefault("Content-Security-Policy", _CSP)
+            response.headers["Content-Security-Policy"] = _CSP
         if self._config.hsts_enabled:
-            response.headers.setdefault("Strict-Transport-Security", _HSTS)
+            response.headers["Strict-Transport-Security"] = _HSTS
         if decision is not None and decision.rate is not None:
             _write_rate_headers(
                 response, limit=decision.rate.limit, remaining=decision.rate.remaining, reset_at=decision.rate.reset_at

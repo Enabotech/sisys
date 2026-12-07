@@ -3,7 +3,8 @@
 覆盖：新桶连续 acquire 恰放行「容量」次；拒绝时 retry_after_seconds 按 AC-4 定义式取值且 ≥ 1；
 放行时 remaining 逐次递减、拒绝时为 0；limit 等于容量；reset_at 为 ISO 8601 UTC、拒绝时等于桶回满时刻；
 跨请求读回一致；浮点边界（每 49 秒 1 令牌 / 每分钟 1 令牌前推 20 秒 retry_after 恰为 40）；
-存储精度（时间戳按 %.17g 保存往返无损；带微秒基准前推 49 秒恰放行 1 次）。
+存储精度（时间戳按 %.17g 保存往返无损；带微秒基准前推 49 秒恰放行 1 次）；
+桶回满后的间隔重算；对照精确有理数参考实现的差分回归。
 
 算法口径：以整数微秒域计算——令牌按整补充、不足一个令牌的时间余量留在时间戳里，
 二进制浮点误差不进入判定；时间戳字段以秒为单位、%.17g 格式保存与读回。
@@ -11,8 +12,11 @@
 
 from __future__ import annotations
 
+import math
+import random
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
 from typing import Any
 
 import fakeredis.aioredis
@@ -24,6 +28,10 @@ from src.infrastructure.storage.redis.redis_adapter import RedisAdapter
 
 _EPOCH = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
 _MICROSECOND_BASELINE = datetime(2026, 1, 1, 0, 0, 0, 123456, tzinfo=UTC)
+_DIFFERENTIAL_SEED = 20261207
+_DIFFERENTIAL_CASES = 150
+_DIFFERENTIAL_STEPS = 40
+_DIFFERENTIAL_BASE_US = 1_791_000_000_000_000
 
 
 class _Clock:
@@ -64,6 +72,38 @@ async def _drain(limiter: Any, key: str, policy: TokenBucketPolicy) -> list[Any]
     for _ in range(policy.capacity + 1):
         results.append(await limiter.acquire(key, policy))
     return results
+
+
+class _Reference:
+    """教科书令牌桶的精确有理数参考实现：小数令牌，时间基准恒推进到当前时刻."""
+
+    def __init__(self, capacity: int, interval_us: int) -> None:
+        self._capacity = capacity
+        self._interval_us = interval_us
+        self._tokens: Fraction | None = None
+        self._last_us = 0
+
+    def acquire(self, now_us: int) -> tuple[bool, int, int, int]:
+        """推进到 now_us 并取一个令牌，返回 (allowed, remaining, retry_after_seconds, reset_us).
+
+        时钟回拨（now_us 早于已存时间基准）时不补充、时间基准不改小，下一个令牌仍以已存时间基准起算.
+        """
+        if self._tokens is None:
+            self._tokens = Fraction(self._capacity)
+            self._last_us = now_us
+        elapsed = now_us - self._last_us
+        if elapsed > 0:
+            self._tokens = min(Fraction(self._capacity), self._tokens + Fraction(elapsed, self._interval_us))
+            self._last_us = now_us
+        if self._tokens >= 1:
+            self._tokens -= 1
+            allowed, retry_after = True, 0
+        else:
+            until_next_us = (1 - self._tokens) * self._interval_us - min(0, elapsed)
+            allowed = False
+            retry_after = 1 if until_next_us <= 1_000_000 else math.ceil(until_next_us / 1_000_000)
+        reset_us = self._last_us + (self._capacity - self._tokens) * self._interval_us
+        return allowed, int(self._tokens), retry_after, math.ceil(reset_us)
 
 
 class TestNewBucket:
@@ -189,6 +229,36 @@ class TestStateReadback:
         assert later.retry_after_seconds == 10
 
 
+class TestIdleAtCapacity:
+    """桶回满后补充间隔自当前时刻重新起算（静置期的零头不折成令牌）."""
+
+    async def test_full_bucket_restarts_the_interval_at_the_moment_of_consumption(self, fake_cache: RedisAdapter) -> None:
+        """容量 3、每分钟 1 令牌：放空后静置 200 秒（已回满）再连取 3 次，第 4 次须等满一个间隔 60 秒.
+        200 = 3×60 + 20：零头若继续挂在时间戳上会算成 40 秒，回满时刻也会提前 20 秒."""
+        clock = _Clock(_EPOCH)
+        limiter = _limiter(fake_cache, clock)
+        policy = _policy(1 / 60, 3)
+        await _drain(limiter, "bucket:idle", policy)
+        clock.advance(200)
+        results = await _drain(limiter, "bucket:idle", policy)
+        assert [r.allowed for r in results] == [True] * 3 + [False]
+        assert results[-1].retry_after_seconds == 60
+        assert datetime.fromisoformat(results[-1].reset_at) == _EPOCH + timedelta(seconds=200 + 180)
+
+    async def test_full_bucket_grants_nothing_before_one_interval_elapses(self, fake_cache: RedisAdapter) -> None:
+        """回满后连取放空，45 秒（不足一个间隔）后再取须拒绝——静置期余量不得折成令牌."""
+        clock = _Clock(_EPOCH)
+        limiter = _limiter(fake_cache, clock)
+        policy = _policy(1 / 60, 3)
+        await _drain(limiter, "bucket:idle-short", policy)
+        clock.advance(200)
+        await _drain(limiter, "bucket:idle-short", policy)
+        clock.advance(45)
+        result = await limiter.acquire("bucket:idle-short", policy)
+        assert result.allowed is False
+        assert result.retry_after_seconds == 15
+
+
 class TestFloatBoundaries:
     """浮点边界：补充量与 retry_after 的取整不得因二进制浮点误差出错."""
 
@@ -310,3 +380,44 @@ class TestCapacityCap:
         results = await _drain(limiter, key, _policy(1 / 60, 5))
         assert [r.allowed for r in results] == [True] * 5 + [False]
         assert all(r.limit == 5 for r in results)
+
+
+class TestDifferentialAgainstReference:
+    """对照精确有理数参考实现的差分回归."""
+
+    async def test_random_sequences_match_the_reference_model(self, fake_cache: RedisAdapter) -> None:
+        """固定种子的随机序列（容量、速率、步长取自令牌间隔附近的边界值，含回拨）：
+        每一步的放行、余量、重试秒数与回满时刻都与参考实现一致.
+        参考实现的输入是限流器实际读到的整数微秒时刻（时钟值经 timestamp() 浮点路径换算）."""
+        rng = random.Random(_DIFFERENTIAL_SEED)
+        for case in range(_DIFFERENTIAL_CASES):
+            capacity = rng.choice([1, 2, 3, 5, 10, 100, 400])
+            per_minute = rng.choice([1, 3, 20, 49, 60, 600, 1200])
+            interval_us = max(1, round(1_000_000 / (per_minute / 60)))
+            steps = [0, 1, -1, 999, 1000, 1001, interval_us // 3, interval_us - 1, interval_us, interval_us + 1]
+            now_us = _DIFFERENTIAL_BASE_US + rng.randrange(1_000_000)
+            clock = _Clock(_from_microseconds(now_us))
+            limiter = _limiter(fake_cache, clock)
+            policy = _policy(per_minute / 60, capacity)
+            reference = _Reference(capacity, interval_us)
+            for step in range(_DIFFERENTIAL_STEPS):
+                now_us += rng.choice([*steps, interval_us * 7])
+                clock.now = _from_microseconds(now_us)
+                result = await limiter.acquire(f"bucket:diff:{case}", policy)
+                seen_us = _seen_microseconds(clock.now)
+                assert abs(seen_us - now_us) <= 1, (case, step, now_us, seen_us)
+                expected = reference.acquire(seen_us)
+                got = (result.allowed, result.remaining, result.retry_after_seconds)
+                assert got == expected[:3], (case, step, seen_us, expected, got)
+                got_reset_us = round(datetime.fromisoformat(result.reset_at).timestamp() * 1_000_000)
+                assert abs(got_reset_us - expected[3]) <= 1, (case, step, seen_us, expected, got_reset_us)
+
+
+def _from_microseconds(microseconds: int) -> datetime:
+    """由整数微秒时刻构造带时区的 datetime."""
+    return datetime.fromtimestamp(microseconds / 1_000_000, tz=UTC)
+
+
+def _seen_microseconds(moment: datetime) -> int:
+    """限流器实际读到的整数微秒时刻：时钟值经 timestamp() 浮点路径换算（与脚本内口径一致）."""
+    return math.floor(moment.timestamp() * 1_000_000 + 0.5)

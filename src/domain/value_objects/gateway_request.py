@@ -13,22 +13,41 @@ from dataclasses import dataclass
 from src.domain.exceptions import EntityValidationError
 
 
-def normalize_client_ip(client_ip: str) -> str:
-    """把客户端地址归一为限流键形态：IPv4 映射地址归一为 IPv4，IPv6 取 /64 网络地址.
+def normalize_client_address(client_ip: str) -> str:
+    """把客户端地址归一为规范形态：IPv4 映射地址（::ffff:a.b.c.d）归一为 IPv4，其余取规范字符串.
 
-    接口层的可信代理解析与网关服务的限流键拼装共用同一口径——解析只在一处实现。
+    可信代理判定与指标端点限源都按这个地址进行——信任与限源基于地址本身，不做前缀聚合。
+
+    Args:
+        client_ip: 客户端地址字符串
+
+    Returns:
+        规范地址字符串
+
+    Raises:
+        ValueError: 地址无法解析为 IP 地址
+    """
+    address = ipaddress.ip_address(client_ip)
+    mapped = address.ipv4_mapped if address.version == 6 else None
+    return str(mapped if mapped is not None else address)
+
+
+def normalize_client_ip(client_ip: str) -> str:
+    """把客户端地址归一为限流键形态：在规范地址之上把 IPv6 折叠为 /64 网络地址.
+
+    只在拼限流键时调用——可信代理判定、指标端点限源与拒绝日志都用未折叠的地址。
 
     Args:
         client_ip: 经可信代理解析后的客户端地址（规范 IP 或 0.0.0.0）
 
     Returns:
-        归一后的地址字符串
+        限流键形态的地址字符串
+
+    Raises:
+        ValueError: 地址无法解析为 IP 地址
     """
-    address = ipaddress.ip_address(client_ip)
+    address = ipaddress.ip_address(normalize_client_address(client_ip))
     if address.version == 6:
-        mapped = address.ipv4_mapped
-        if mapped is not None:
-            return str(mapped)
         return str(ipaddress.ip_network((address, 64), strict=False).network_address)
     return str(address)
 
@@ -41,7 +60,7 @@ class GatewayRequest:
         method: HTTP 方法（原样，不做大小写归一）
         raw_path: 未解码的原始路径（不含查询串）——路径长度上限以它计
         path: 已解码的路径（不含查询串）——路由策略的唯一匹配输入
-        client_ip: 客户端地址（经可信代理解析后的对端 IP）
+        client_ip: 客户端地址（经可信代理解析后的规范 IP——IPv4 映射地址已归一为 IPv4，IPv6 未折叠 /64）
         content_length: 声明的请求体长度（字节）；无法解析或带 Transfer-Encoding 时为 None
         chunked: 请求带 Transfer-Encoding 头，或声明长度存在但无法解析为非负整数
         token: Bearer 令牌（未提供时为 None）

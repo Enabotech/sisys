@@ -231,6 +231,14 @@ class TestPassthroughRules:
             await harness.service().evaluate(_request("POST", "/api/v1/auth/login"), harness.authenticate)
         assert harness.authenticate_calls == []
 
+    @pytest.mark.parametrize("path", ["/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/logout"])
+    async def test_passthrough_with_token_never_authenticates(self, path: str) -> None:
+        """认证端点自带令牌也不做认证判定（令牌由端点自身处理，无效令牌不产生 401）."""
+        harness = _Harness()
+        decision = await harness.service().evaluate(_request("POST", path, token="tok"), harness.authenticate)
+        assert harness.authenticate_calls == []
+        assert decision.principal is None
+
 
 class TestExemptRules:
     """健康与指标规则豁免除路由策略判定外的全部阶段."""
@@ -338,6 +346,35 @@ class TestValidationStages:
         with pytest.raises(GatewayMalformedRequestError) as exc_info:
             await harness.service().evaluate(_request("GET", "/api/v1/%zz"), harness.authenticate)
         assert dict(exc_info.value.context) == {"stage": "path_validation"}
+
+
+class TestInjectionEvidence:
+    """注入命中：特征标识与证据随异常带出（只进日志）."""
+
+    async def test_hit_carries_rule_and_redacted_evidence(self) -> None:
+        """rule 取检测结果的特征标识；证据经 URL 敏感参数脱敏；context 仍只有 stage."""
+        harness = _Harness()
+        harness.injection_detector.inspect.return_value = InjectionDetectionResult(
+            detected=True,
+            injection_type="sql",
+            rule="sql/union_select",
+            original_input="q=x' UNION SELECT 1--&api_key=abc123",
+        )
+        with pytest.raises(GatewayInjectionDetectedError) as exc_info:
+            await harness.service().evaluate(_authenticated_request("/api/v1/search"), harness.authenticate)
+        error = exc_info.value
+        assert error.rule == "sql/union_select"
+        assert error.evidence == "q=x' UNION SELECT 1--&api_key=***REDACTED***"
+        assert dict(error.context) == {"stage": "injection_detection"}
+
+    async def test_hit_without_rule_falls_back_to_category(self) -> None:
+        """检测结果不带特征标识时 rule 回落为注入类别（日志字段不为空）."""
+        harness = _Harness()
+        harness.injection_detector.inspect.return_value = InjectionDetectionResult(detected=True, injection_type="xss")
+        with pytest.raises(GatewayInjectionDetectedError) as exc_info:
+            await harness.service().evaluate(_authenticated_request("/api/v1/search"), harness.authenticate)
+        assert exc_info.value.rule == "xss"
+        assert exc_info.value.evidence == ""
 
 
 class TestAuthenticationAndRoles:
@@ -648,6 +685,19 @@ class TestMetricsSourceNetwork:
             await harness.service().evaluate(
                 _request("GET", "/api/v1/system/metrics", client_ip="10.0.0.7"), harness.authenticate
             )
+
+    async def test_ipv6_loopback_peer_resolved_by_middleware_is_allowed(self) -> None:
+        """IPv6 回环对端经中间件真实解析后仍是 ::1（未折叠 /64）——落在缺省白名单内，指标可取."""
+        from src.interfaces.api.middleware.api_gateway import resolve_client_ip
+
+        resolved = resolve_client_ip("::1", [], _config().trusted_proxies)
+        assert resolved == "::1"
+        harness = _Harness()
+        decision = await harness.service().evaluate(
+            _request("GET", "/api/v1/system/metrics", client_ip=resolved), harness.authenticate
+        )
+        assert decision.rule_id == "metrics"
+        assert decision.rate is None
 
 
 class TestDocsSwitch:
