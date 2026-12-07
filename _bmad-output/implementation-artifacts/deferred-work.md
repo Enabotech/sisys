@@ -737,3 +737,20 @@
   `ipam.config.auxiliary_addresses`，无法从机制上保留地址，改取网段高位并留注释。隐含前提：同一网络内同时运行的容器数远小于 248
   （本栈固定 9 个）— 触发条件：compose 服务数量增长到接近 248 个，或 Compose 支持地址保留 — 归宿：Story 维护期 — 承接方：本 Story 收尾
   （`test_traefik_static_address_stays_above_dynamic_range` 锁定下界）
+
+## Deferred from: Story 7-3 代码审查 Round 2（2026-12-07，审查新增·未追认）
+
+> Round 2 的推迟项，与故事文件 Review Findings「Round 2 已推迟 Defer」的 `7-3-DF27`、`7-3-DF28` 对应；**未经用户裁定**，优先级为审查侧评估。
+
+- 【7-3-DF27·P3·`RateLimiterPort` 下次契约变更时处理】`reset_at` 畸形时 `X-RateLimit-*` 的换算以裸 `ValueError` 逃逸 — 描述：
+  `ApiGatewayMiddleware._write_rate_headers` 经 `datetime.fromisoformat` 换算 `X-RateLimit-Reset`，调用点在 `dispatch` 的
+  `except` 之内——畸形值会一路逃逸到最外层、渲染为非统一的 500。`reset_at` 只能由替换的限流器实现给出畸形值；随包实现
+  的输出是 ISO 8601 UTC（`test_reset_at_is_iso8601_utc` 守护），畸形值属编程错误，逃逸是 fail-loud 的正确方向
+  （静默丢头反而掩盖）— 触发条件：`RateLimiterPort` 下次契约变更 — 归宿：随该端口契约变更在契约测试补 `reset_at` 格式断言
+  — 承接方：届时立项
+- 【7-3-DF28·P3·白标报告测试治理】白标报告验收文件在并行回归后于品牌模板表留下 1 行 — 描述：`-n 6` 整体回归后
+  `brand_templates` 表残留 1 行——`tests/acceptance/test_acceptance_white_label_report.py` 的空态断言按设计跳过
+  （「品牌模板表存在 1 行背景残留——空态断言免疫跳过」），`test_consultant_view_brand_linkage` 在单独运行时因「最新行」
+  取到残留行的字体预设而红（整体回归里被本用例之后插入的行盖过，绿）；该文件与 Story 7-3 的改动零 import 交集，
+  属落码期回归发现的他 Story 测试面问题 — 待办：定位残留行的创建者与其清理的并行次序 — 触发条件：白标报告测试治理，
+  或任一 Story 触及该验收文件 — 归宿：白标报告测试治理 — 承接方：届时立项

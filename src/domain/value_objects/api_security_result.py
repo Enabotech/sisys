@@ -37,7 +37,8 @@ class InjectionDetectionResult:
         rule: 命中的特征级标识（如 sql/time_based、xss/script_tag——同一类别下的多条特征可辨识；未命中为空串）
         severity: 严重级别
         sanitized_input: 清洗后的输入
-        original_input: 命中的证据片段——自命中起点前 64 字符处起、至多 200 字符（必含命中起点；未命中为空串）
+        original_input: 命中的证据片段——以命中起点为锚，自其前至多 64 字符处起、至多 200 字符
+            （必含命中起点；命中不超过 200 字符时含完整命中；未命中为空串）
     """
 
     detected: bool = False

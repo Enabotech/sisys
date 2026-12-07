@@ -44,10 +44,13 @@ _MIB = 1024 * 1024
 _AUTH_ENABLED_SYMBOLS = frozenset({"auth_enabled", "METRICS_AUTH_ENABLED"})
 _MATRIX_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 
-# 本 Story 新增源码模块（相对路径 → 模块名）
+# 本 Story 交付面的源码模块（相对路径 → 模块名）：新增 13 个 + 改动 2 个
+# （`api_security_service.py` 改为 v2 单一入口、`api_security_result.py` 增 `rule` 字段并移除 `AuthValidationResult`）
 _NEW_MODULES: dict[str, str] = {
     "src/domain/ports/rate_limiter.py": "src.domain.ports.rate_limiter",
     "src/domain/ports/injection_detector.py": "src.domain.ports.injection_detector",
+    "src/domain/ports/api_security_service.py": "src.domain.ports.api_security_service",
+    "src/domain/value_objects/api_security_result.py": "src.domain.value_objects.api_security_result",
     "src/domain/value_objects/gateway_request.py": "src.domain.value_objects.gateway_request",
     "src/domain/value_objects/gateway_decision.py": "src.domain.value_objects.gateway_decision",
     "src/domain/value_objects/rate_limit_policy.py": "src.domain.value_objects.rate_limit_policy",
@@ -362,7 +365,7 @@ class TestNoCircularImports:
     """新增模块间的循环依赖检测：模块级 import 的有向图深度优先判环（不引入新工具）."""
 
     def test_new_modules_form_a_directed_acyclic_graph(self) -> None:
-        """本 Story 新增的 13 个模块之间无循环依赖（函数体内的延迟 import 不计入加载期依赖）."""
+        """本 Story 交付面的 15 个模块之间无循环依赖（函数体内的延迟 import 不计入加载期依赖）."""
         modules = set(_NEW_MODULES.values())
         graph = {
             module: {m for m in _module_level_imports(_tree(relative)) if m in modules}

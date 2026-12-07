@@ -32,6 +32,8 @@ _DIFFERENTIAL_SEED = 20261207
 _DIFFERENTIAL_CASES = 150
 _DIFFERENTIAL_STEPS = 40
 _DIFFERENTIAL_BASE_US = 1_791_000_000_000_000
+# 差分序列的容量集合：40 步内能走到「放空 → 拒绝 → 回满」的全程
+_DIFFERENTIAL_CAPACITIES = (1, 2, 3, 5, 10, 20)
 
 
 class _Clock:
@@ -388,20 +390,26 @@ class TestDifferentialAgainstReference:
     async def test_random_sequences_match_the_reference_model(self, fake_cache: RedisAdapter) -> None:
         """固定种子的随机序列（容量、速率、步长取自令牌间隔附近的边界值，含回拨）：
         每一步的放行、余量、重试秒数与回满时刻都与参考实现一致.
-        参考实现的输入是限流器实际读到的整数微秒时刻（时钟值经 timestamp() 浮点路径换算）."""
+        参考实现的输入是限流器实际读到的整数微秒时刻（时钟值经 timestamp() 浮点路径换算）.
+        步长分布：间隔附近的小步长加倍（多在「不足 / 刚好 / 略超」一个令牌的边界上落点）；远步长取
+        「7 个间隔」与「容量 × 间隔 + 间隔 ÷ 3」——后者让放空后的桶一步回满且带余量（回满对齐的判定面）；
+        另有两档回拨（间隔的三分之一、两个间隔）。容量取到 20 为止：百级容量 40 步内放不空，
+        其封顶路径由 TestCapacityCap 与 test_refill_follows_rate_and_is_capped_at_capacity 守护."""
         rng = random.Random(_DIFFERENTIAL_SEED)
         for case in range(_DIFFERENTIAL_CASES):
-            capacity = rng.choice([1, 2, 3, 5, 10, 100, 400])
+            capacity = rng.choice(_DIFFERENTIAL_CAPACITIES)
             per_minute = rng.choice([1, 3, 20, 49, 60, 600, 1200])
             interval_us = max(1, round(1_000_000 / (per_minute / 60)))
-            steps = [0, 1, -1, 999, 1000, 1001, interval_us // 3, interval_us - 1, interval_us, interval_us + 1]
+            near = [0, 1, -1, 999, 1000, 1001, interval_us // 3, interval_us - 1, interval_us, interval_us + 1]
+            far = [interval_us * 7, capacity * interval_us + interval_us // 3, -(interval_us // 3), -(interval_us * 2)]
+            pool = near * 2 + far
             now_us = _DIFFERENTIAL_BASE_US + rng.randrange(1_000_000)
             clock = _Clock(_from_microseconds(now_us))
             limiter = _limiter(fake_cache, clock)
             policy = _policy(per_minute / 60, capacity)
             reference = _Reference(capacity, interval_us)
             for step in range(_DIFFERENTIAL_STEPS):
-                now_us += rng.choice([*steps, interval_us * 7])
+                now_us += rng.choice(pool)
                 clock.now = _from_microseconds(now_us)
                 result = await limiter.acquire(f"bucket:diff:{case}", policy)
                 seen_us = _seen_microseconds(clock.now)

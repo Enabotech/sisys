@@ -366,6 +366,24 @@ class TestTrustedProxyViaRequests:
             await client.get(_PROBE_PATH, headers={"X-Forwarded-For": "1.2.3.4"})
         assert harness.captured().client_ip == "0.0.0.0"
 
+    async def test_trusted_ipv6_loopback_peer_forwards_full_client_address(self) -> None:
+        """可信 IPv6 回环对端：传给准入判定的客户端地址是转发链上的完整地址（适配边界不折叠 /64）."""
+        harness = _Harness()
+        await harness.request(peer="::1", headers={"X-Forwarded-For": "2001:DB8:1:2:ABCD::1"})
+        assert harness.captured().client_ip == "2001:db8:1:2:abcd::1"
+
+    async def test_ipv6_loopback_peer_without_forwarded_header_is_the_client_address(self) -> None:
+        """IPv6 回环对端不带转发头：客户端地址就是 ::1（未折叠，指标端点限源可据此放行）."""
+        harness = _Harness()
+        await harness.request(peer="::1")
+        assert harness.captured().client_ip == "::1"
+
+    async def test_untrusted_ipv6_peer_passes_full_address(self) -> None:
+        """不可信 IPv6 对端带伪造转发头：客户端地址为对端的完整地址（接口标识不丢失）."""
+        harness = _Harness()
+        await harness.request(peer="2001:db8:1:2::9", headers={"X-Forwarded-For": "1.2.3.4"})
+        assert harness.captured().client_ip == "2001:db8:1:2::9"
+
 
 # ---------------------------------------------------------------------------
 # 检视目标
@@ -725,6 +743,15 @@ class TestAllowedResponseHeaders:
         assert response.headers["Referrer-Policy"] == "no-referrer"
         assert response.headers["Content-Security-Policy"] == _CSP
         assert response.headers["Cache-Control"] == "max-age=60"
+
+    async def test_hsts_overrides_weaker_downstream_value(self) -> None:
+        """开关开启时 HSTS 由网关强制下发：下游自设的较弱取值（max-age=0）被覆写."""
+
+        async def probe(request: Request, published: Any) -> JSONResponse:
+            return JSONResponse({"ok": True}, headers={"Strict-Transport-Security": "max-age=0"})
+
+        response = await _Harness(config=_config(hsts_enabled=True)).request(probe=probe)
+        assert response.headers["Strict-Transport-Security"] == _HSTS
 
 
 class _ProbeCounter:

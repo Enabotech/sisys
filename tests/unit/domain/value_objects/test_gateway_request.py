@@ -2,7 +2,7 @@
 
 覆盖：合法构造、可选字段缺省值、客户端地址校验（非法 IP 抛 EntityValidationError）、
 方法名与路径不触发值对象校验、不可变性、包级导出、客户端地址的两个归一函数
-（地址形态与限流键形态的分工）。
+（地址形态与限流键形态的分工；不可解析的输入抛领域异常并保留解析器的异常链）。
 """
 
 from __future__ import annotations
@@ -136,9 +136,11 @@ class TestClientAddressNormalization:
         assert normalize_client_ip(raw) == expected
 
     @pytest.mark.parametrize("raw", ["bad", "10.0.0.256", "", "10.0.0.7:8080", "[::1]"])
-    def test_unparseable_address_is_rejected_by_the_stdlib_parser(self, raw: str) -> None:
-        """不可解析的输入由标准库解析器抛 ValueError——调用方（中间件适配层）按不可解析处理."""
-        with pytest.raises(ValueError):
-            normalize_client_address(raw)
-        with pytest.raises(ValueError):
-            normalize_client_ip(raw)
+    def test_unparseable_address_raises_domain_error_with_parser_cause(self, raw: str) -> None:
+        """不可解析的输入抛领域异常——标准库解析器的 ValueError 不逃逸出领域层；
+        `__cause__` 保留解析器的原异常，调用方（中间件适配层）按不可解析处理."""
+        for normalizer in (normalize_client_address, normalize_client_ip):
+            with pytest.raises(EntityValidationError) as exc_info:
+                normalizer(raw)
+            assert isinstance(exc_info.value.__cause__, ValueError)
+            assert exc_info.value.context == {"entity": "GatewayRequest", "field": "client_ip"}

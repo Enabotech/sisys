@@ -25,9 +25,16 @@ def normalize_client_address(client_ip: str) -> str:
         规范地址字符串
 
     Raises:
-        ValueError: 地址无法解析为 IP 地址
+        EntityValidationError: 地址无法解析为 IP 地址（`__cause__` 保留标准库解析器的 `ValueError`）
     """
-    address = ipaddress.ip_address(client_ip)
+    try:
+        address = ipaddress.ip_address(client_ip)
+    except ValueError as error:
+        # 标准库解析器的 ValueError 不逃逸出领域层——失败信号走领域异常体系
+        raise EntityValidationError(
+            message=f"Invalid client_ip: {client_ip!r}",
+            context={"entity": "GatewayRequest", "field": "client_ip"},
+        ) from error
     mapped = address.ipv4_mapped if address.version == 6 else None
     return str(mapped if mapped is not None else address)
 
@@ -44,7 +51,7 @@ def normalize_client_ip(client_ip: str) -> str:
         限流键形态的地址字符串
 
     Raises:
-        ValueError: 地址无法解析为 IP 地址
+        EntityValidationError: 地址无法解析为 IP 地址（`__cause__` 保留标准库解析器的 `ValueError`）
     """
     address = ipaddress.ip_address(normalize_client_address(client_ip))
     if address.version == 6:
@@ -77,11 +84,9 @@ class GatewayRequest:
     inspection_targets: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        """校验客户端地址为合法 IP 地址，违例抛 EntityValidationError."""
-        try:
-            ipaddress.ip_address(self.client_ip)
-        except ValueError:
-            raise EntityValidationError(
-                message=f"Invalid client_ip: {self.client_ip!r}",
-                context={"entity": "GatewayRequest", "field": "client_ip"},
-            )
+        """校验客户端地址为合法 IP 地址，违例抛 EntityValidationError.
+
+        只校验、丢弃归一结果——字段原样保留传入的取值；映射归一在可信代理解析处完成，
+        /64 折叠在拼限流键时完成。
+        """
+        normalize_client_address(self.client_ip)

@@ -8,9 +8,10 @@
   对「' or 」重复是二次回溯
 - 脚本标签的可选斜杠与其前的空白并进同一分组——两个独立的空白量词经可选元素相邻同样会重叠
 - **新增或修改特征必补对抗形态**（``tests/unit/infrastructure/security/test_injection_detector.py`` 的线性锁：
-  每条特征同时覆盖「单元重复」与「单起点长填充」）
+  每条特征同时覆盖「单元重复」与「单起点长填充」，覆盖断言把语料绑定到特征清单）
 
-证据口径：``original_input`` 是以命中起点居中的片段（自命中起点前 64 字符处起、至多 200 字符），
+证据口径：``original_input`` 是以命中起点为锚的片段——自其前至多 64 字符处起、至多 200 字符，必含命中起点；
+命中不超过 200 字符时上文让位、完整命中入窗（命中更长则无上文、只含其开头）。
 ``rule`` 细化到具体特征（类内多条特征可辨识）——二者只进拒绝日志，不进响应。
 
 编码变体（查询串按表单规则、至多两层）的解码由接口层适配器在构造检视目标时完成，本检测器只做匹配。
@@ -85,14 +86,18 @@ class RegexInjectionDetector(InjectionDetectorPort):
         Returns:
             未命中时 detected=False；命中时 detected=True、injection_type 为 sql / xss / command /
             path_traversal 之一、rule 为具体特征标识（如 sql/time_based）、severity="high"、
-            original_input 为命中起点居中的证据片段（至多 200 字符、必含命中起点）、sanitized_input 为空
+            original_input 为以命中起点为锚的证据片段（至多 200 字符、必含命中起点；命中不超过 200 字符时
+            含完整命中）、sanitized_input 为空
         """
         for target in targets:
             for rule, injection_type, pattern in self.FEATURES:
                 match = pattern.search(target)
                 if match is None:
                     continue
-                window_start = max(0, match.start() - _EVIDENCE_CONTEXT_CHARS)
+                # 上文让位于命中本身：命中不超过上限时完整入窗（命中更长则无上文、只含其开头）
+                match_length = match.end() - match.start()
+                context_chars = min(_EVIDENCE_CONTEXT_CHARS, max(0, _EVIDENCE_LIMIT - match_length))
+                window_start = max(0, match.start() - context_chars)
                 return InjectionDetectionResult(
                     detected=True,
                     injection_type=injection_type,

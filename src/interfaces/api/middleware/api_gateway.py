@@ -33,6 +33,7 @@ from src.application.ports.exception_metrics_port import ExceptionMetricsPort
 from src.domain.exceptions import (
     AuthenticationError,
     DomainError,
+    EntityValidationError,
     GatewayMalformedRequestError,
     GatewayRateLimitedError,
     NotFoundError,
@@ -81,7 +82,8 @@ def _stage_of(exc: Exception) -> str:
 
 
 def _client_for_log(request: Request, gateway_request: GatewayRequest | None) -> str:
-    """拒绝日志的客户端地址：网关请求已构建则取解析出的客户端地址（与限流键同口径），构建前即被拒则取直连对端."""
+    """拒绝日志的客户端地址：网关请求已构建则取解析出的客户端地址（未折叠的规范地址——限流键的 /64 折叠
+    由网关服务在拼键时另做），构建前即被拒则取直连对端."""
     if gateway_request is not None:
         return gateway_request.client_ip
     peer = request.scope.get("client")
@@ -188,7 +190,7 @@ def resolve_client_ip(peer_host: str | None, forwarded_for: list[str], trusted_p
         return fallback
     try:
         peer = _to_address(peer_host)
-    except ValueError:
+    except EntityValidationError:
         return fallback
     if not _is_trusted(peer, trusted_proxies):
         return str(peer)
@@ -204,7 +206,7 @@ def resolve_client_ip(peer_host: str | None, forwarded_for: list[str], trusted_p
             return fallback
         try:
             parsed.append(_to_address(item))
-        except ValueError:
+        except EntityValidationError:
             _warn_fallback(str(peer))
             return fallback
     for candidate in reversed(parsed):

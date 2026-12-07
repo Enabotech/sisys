@@ -1,9 +1,11 @@
 """Story 7-3 — Linux 安装包收口的静态与行为断言（纯文件解析 + 加载副本的子 shell 行为）.
 
 载体：``delivery/sisys-linux-installer``。compose、Traefik 静态配置与 ``.env.example`` 以 ``yaml.safe_load``
-解析；安装脚本的文本以逐字断言锁定；行为断言在临时目录生成加载副本（按行首模式改写六处副作用）后
-``source``，外部命令以 shell 函数替身顶替（先于加载副本在同一个 bash 里 ``source``——不依赖临时目录
-可执行：CI 的 job 容器把 ``/tmp`` 挂成 noexec 的 tmpfs）——不得写 ``/opt/sisys`` 与 ``/var/log/sisys``。
+解析；安装脚本与验证脚本的文本以逐字断言锁定（守护正则自身由样本自检）；行为断言在临时目录生成加载副本
+（按行首模式改写六处副作用）后 ``source``，外部命令以 shell 函数替身顶替（先于加载副本在同一个 bash 里
+``source``——不依赖临时目录可执行：CI 的 job 容器把 ``/tmp`` 挂成 noexec 的 tmpfs）；验证脚本另有行为用例
+（脚本副本经 ``source`` 运行，替身覆盖 ``docker ps/inspect/exec/port`` 与 ``curl``，Neo4j 端口探测由进程内
+监听器承接）——不得写 ``/opt/sisys`` 与 ``/var/log/sisys``。
 """
 
 from __future__ import annotations
@@ -11,8 +13,12 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -316,7 +322,8 @@ _REWRITTEN_ANCHORS: tuple[str, ...] = (
 # 命令替换、管道与 ``( … ) &`` 子 shell 均继承；函数体内不得用 exit / exec（会结束承载安装脚本的 bash）。
 # sudo 原样执行其后的命令（真实 sudo 的 secure_path 不继承测试 PATH）；sleep 立即返回；
 # at 吞掉调度；hostname / openssl / ss / ip / docker 由用例经 STUB_* 环境变量定制
-# （docker 的健康状态按容器名区分：STUB_DOCKER_UNHEALTHY 列出的容器名回 unhealthy，其余取 STUB_DOCKER_HEALTH）
+# （docker 的健康状态按容器名区分：STUB_DOCKER_UNHEALTHY 列出的容器名回 unhealthy，其余取 STUB_DOCKER_HEALTH；
+# `docker port` 按 STUB_DOCKER_PORT 输出、STUB_DOCKER_PORT_RC 非零模拟容器不存在；`docker exec` 回组件探测的应答）
 _STUBS: dict[str, str] = {
     "sudo": '"$@"',
     "sleep": "return 0",
@@ -362,8 +369,20 @@ _STUBS: dict[str, str] = {
         '    elif [[ " $* " == *"{{.State.ExitCode}}"* ]]; then echo "${STUB_DOCKER_MIGRATE_EXIT:-0}";\n'
         '    else echo "${STUB_DOCKER_MIGRATE_STATUS:-exited}"; fi ;;\n'
         '  *" logs "*) printf "%s\\n" "${STUB_DOCKER_LOGS:-migration log line}" ;;\n'
+        '  *" exec "*)\n'
+        '    case " $* " in *" sisys-redis "*) echo PONG ;; '
+        '*) echo "/var/run/postgresql:5432 - accepting connections" ;; esac ;;\n'
+        '  *" port "*)\n'
+        '    if [ -n "${STUB_DOCKER_PORT_RC:-}" ]; then echo "Error response from daemon: No such container" >&2; '
+        'return "$STUB_DOCKER_PORT_RC"; fi\n'
+        '    if [ -n "${STUB_DOCKER_PORT:-}" ]; then printf "%s\\n" "$STUB_DOCKER_PORT"; fi ;;\n'
         "esac\nreturn 0"
     ),
+}
+
+# 只在验证脚本的行为用例里追加的替身：组件健康端点探测（curl）缺省通过，STUB_CURL_FAIL 命中其值的调用失败
+_VERIFY_STUBS: dict[str, str] = {
+    "curl": ('if [ -n "${STUB_CURL_FAIL:-}" ] && [[ " $* " == *" $STUB_CURL_FAIL "* ]]; then return 22; fi\nreturn 0'),
 }
 
 
@@ -789,6 +808,16 @@ class TestNetworkLayoutValidation:
         assert "10.99.0.0/24" in result.stdout + result.stderr
 
 
+# 文本守护正则（模式自身由样本自检——见 test_guard_patterns_recognise_legacy_form_and_pass_the_legit_one）：
+# 前三条抓「grep -q 的子串匹配」（-x 整行匹配放行），第四条抓「ss 接单条管道」（`|| true` 放行），
+# 第五条抓 `$(openssl …)` 命令替换（带引号与不带引号一并计入）
+_HEALTH_SUBSTRING_PATTERN = re.compile(r'grep -q[x]?\s+"?healthy')
+_CONTAINER_NAME_SUBSTRING_PATTERN = re.compile(r'grep -q(?!x)\s+"?\$(?:service|service_name)\b')
+_LITERAL_CONTAINER_SUBSTRING_PATTERN = re.compile(r'grep -q(?!x)\s+"?(?:\^)?sisys-')
+_SS_PIPE_PATTERN = re.compile(r"ss -tln[^|]*\|(?!\|)")
+_OPENSSL_SUBSTITUTION_PATTERN = re.compile(r"\$\(openssl\b")
+
+
 class TestInstallScriptText:
     """install.sh 的文本形态：访问地址、镜像拉取、应用端口键、等待清单."""
 
@@ -860,29 +889,70 @@ class TestInstallScriptText:
         listed = _search(r"local services=\(([^)]*)\)", text[start : text.index("\n}\n", start)]).group(1)
         assert set(re.findall(r'"([^"]+)"', listed)) == expected
 
+    @pytest.mark.parametrize(
+        ("pattern", "legacy", "legit"),
+        [
+            (
+                _HEALTH_SUBSTRING_PATTERN,
+                'if ! grep -q "healthy" <<< "$(container_health "$service")"; then',
+                'if [ "$(container_health "$service")" != "healthy" ]; then',
+            ),
+            (
+                _CONTAINER_NAME_SUBSTRING_PATTERN,
+                'sudo docker ps --format "{{.Names}}" 2>/dev/null | grep -q "$service"',
+                'if grep -qx "$service_name" <<< "$running"; then',
+            ),
+            (
+                _LITERAL_CONTAINER_SUBSTRING_PATTERN,
+                'sudo docker ps --format "{{.Names}}" 2>/dev/null | grep -q "sisys-app"',
+                'if grep -qx "sisys-app" <<< "$running"; then',
+            ),
+            (
+                _SS_PIPE_PATTERN,
+                'if ss -tln 2>/dev/null | grep -q ":${port} "; then',
+                'ss_out="$(ss -tln 2>/dev/null || true)"',
+            ),
+            (
+                _OPENSSL_SUBSTITUTION_PATTERN,
+                'local secret="$(openssl rand -hex "$bytes")"',
+                'ensure_secret POSTGRES_PASSWORD 16 "$env_file"',
+            ),
+        ],
+        ids=["health", "container-name", "literal-container", "ss-pipe", "openssl"],
+    )
+    def test_guard_patterns_recognise_legacy_form_and_pass_the_legit_one(
+        self, pattern: re.Pattern[str], legacy: str, legit: str
+    ) -> None:
+        """守护正则自检：旧写法必须被识别、合法写法必须放行——守护自身也要有判别力
+        （代码审查 Round 1 的一条守护因 `(?!)` 恒失败而对任何输入都不命中）."""
+        assert pattern.search(legacy), f"守护正则不识别旧写法: {legacy}"
+        assert not pattern.search(legit), f"守护正则误伤合法写法: {legit}"
+
     def test_health_status_and_container_names_are_never_substring_matched(self) -> None:
         """健康状态与容器名不做子串匹配：unhealthy 含 healthy 子串，sisys-app 是 sisys-app-backup 的子串.
         剩余的 grep -q 只用于键存在性（-E）、端口（带冒号与空格界定）与版本号抽取."""
         for script in (_INSTALL_SH, _VERIFY_SH):
             text = script.read_text(encoding="utf-8")
-            assert not re.search(r'grep -q[x]?\s+"?healthy', text), script.name
-            assert not re.search(r'grep -q(?!x)\s+"?\$(?:service|service_name)\b', text), script.name
-            assert not re.search(r'grep -q(?!x)\s+"?(?:\^)?sisys-', text), script.name
+            for pattern in (_HEALTH_SUBSTRING_PATTERN, _CONTAINER_NAME_SUBSTRING_PATTERN, _LITERAL_CONTAINER_SUBSTRING_PATTERN):
+                assert not pattern.search(text), f"{script.name}: {pattern.pattern}"
 
     def test_secrets_are_generated_only_through_ensure_secret(self) -> None:
-        """凭据生成只经 ensure_secret（声明与赋值分开写、失败与空输出显式中止）：没有实参位置的 $(openssl …) 命令替换."""
+        """凭据生成只经 ensure_secret：去掉注释行后 $(openssl …) 命令替换全文恰一处（带引号与不带引号一并计入），
+        且该行是「赋值后显式中止」的规定写法、不含 local（local x=$(…) 的退出码恒为 0，吞掉 openssl 的失败）."""
         text = _INSTALL_SH.read_text(encoding="utf-8")
-        assert not re.search(r'(?<!=)"\$\(openssl ', text), "凭据生成不得写在实参位置的命令替换里"
+        code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+        occurrences = [line for line in code if _OPENSSL_SUBSTITUTION_PATTERN.search(line)]
+        assert len(occurrences) == 1, occurrences
+        assert 'secret="$(openssl rand -hex "$bytes")" || error_exit ' in occurrences[0]
+        assert not re.search(r"\blocal\b", occurrences[0]), "local x=$(…) 的退出码恒为 0，吞掉 openssl 的失败"
         body = _search(r"ensure_secret\(\) \{.*?\n\}", text, re.S).group(0)
-        assert 'secret="$(openssl rand -hex "$bytes")" || error_exit ' in body
         assert '[ -n "$secret" ] || error_exit ' in body
-        assert not re.search(r"local \w+=\$\(openssl", body), "local x=$(…) 的退出码恒为 0，吞掉 openssl 的失败"
 
     def test_precheck_report_judges_ports_on_cached_ss_output(self) -> None:
         """安装前检查报告的端口判定不与 ss 构成管道（pipefail 下 grep 提前退出会让 ss 以 SIGPIPE 结束，端口被误报为空闲）."""
         text = _INSTALL_SH.read_text(encoding="utf-8")
         code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
-        assert not any(re.search(r"ss -tln[^|]*\|(?!)", line) for line in code), "ss 不得接管道（|| 除外）"
+        assert not any(_SS_PIPE_PATTERN.search(line) for line in code), "ss 不得接管道（|| 除外）"
         report = text[text.index("show_check_report_and_confirm() {") : text.index("install_docker() {")]
         assert 'ss_out="$(ss -tln 2>/dev/null || true)"' in report
         assert 'grep -q ":${port} " <<< "$ss_out"' in report
@@ -1212,19 +1282,25 @@ class TestVerifyScript:
         assert 'if [ "$APP_PORT_RC" -eq 0 ] && [ -z "$APP_PORT_OUTPUT" ]; then' in text
         assert "localhost:8080" not in text and "127.0.0.1:8080" not in text
 
-    def test_unreadable_env_file_prompts_sudo_and_exits_before_probing(self, tmp_path: Path) -> None:
-        """.env 存在但不可读 → 提示改用 sudo 并以 1 退出，不进入探测（逐键回读静默得到空值会落到缺省端口）."""
-        if os.geteuid() == 0:
-            pytest.skip("root 可读任何文件，无法构造不可读的 .env")
-        (tmp_path / "tests").mkdir()
-        (tmp_path / "linux").mkdir()
-        shutil.copy(_VERIFY_SH, tmp_path / "tests" / "verify_install.sh")
-        env_file = tmp_path / "linux" / ".env"
-        env_file.write_text("TRAEFIK_HTTPS_PORT=8443\n", encoding="utf-8")
-        env_file.chmod(0o000)
-        result = subprocess.run(
-            ["bash", str(tmp_path / "tests" / "verify_install.sh")], capture_output=True, text=True, timeout=60
-        )
+    def test_unreadable_env_file_prompts_sudo_and_exits_before_probing(self) -> None:
+        """.env 存在但不可读（权限 600，属主是 root）→ 提示改用 sudo 并以 1 退出，不进入探测.
+        非 root 以当前用户运行；root（CI 的 job 容器）下经 subprocess 的 user/group 参数降权到 nobody——
+        两种身份下都真实执行。脚本副本放进用例自建的全局可读临时根（mkdtemp 缺省 0700，须显式放权）."""
+        base = Path(tempfile.mkdtemp(prefix="sisys-verify-unreadable-"))
+        try:
+            (base / "tests").mkdir()
+            (base / "linux").mkdir()
+            script = base / "tests" / "verify_install.sh"
+            shutil.copy(_VERIFY_SH, script)
+            for directory in (base, base / "tests", base / "linux"):
+                directory.chmod(0o755)
+            script.chmod(0o644)
+            env_file = base / "linux" / ".env"
+            env_file.write_text("TRAEFIK_HTTPS_PORT=8443\n", encoding="utf-8")
+            env_file.chmod(0o000)
+            result = _run_verify_script_as_unprivileged_user(base)
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
         output = result.stdout + result.stderr
         assert result.returncode == 1, output
         assert "无法读取" in output and "sudo" in output, output
@@ -1254,6 +1330,125 @@ class TestVerifyScript:
     def test_app_port_key_is_gone(self) -> None:
         """SISYS_APP_PORT 的出现位删除."""
         assert "SISYS_APP_PORT" not in _VERIFY_SH.read_text(encoding="utf-8")
+
+
+def _bash_environment(home: Path) -> dict[str, str]:
+    """子进程 bash 的最小环境（PATH 继承本机，供 grep / sed / dirname 等系统命令）."""
+    return {"PATH": os.environ["PATH"], "HOME": str(home), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
+
+
+def _run_verify_script_as_unprivileged_user(base: Path) -> subprocess.CompletedProcess[str]:
+    """运行 base/tests 下的验证脚本副本：非 root 以当前用户运行，root 下降权到 nobody（uid 65534）."""
+    options: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "timeout": 60,
+        "cwd": str(base),
+        "env": _bash_environment(base),
+    }
+    if os.geteuid() == 0:
+        options.update(user=65534, group=65534, extra_groups=[])
+    return subprocess.run(["bash", str(base / "tests" / "verify_install.sh")], **options)
+
+
+@contextmanager
+def _neo4j_bolt_listener() -> Iterator[int]:
+    """在进程内起本地监听器承接验证脚本的 Neo4j 端口探测（bash 的 /dev/tcp 写法），给出端口号.
+
+    IPv4 与 IPv6 回环各绑一个同号端口：bash 的 /dev/tcp 不做地址族回退，`localhost` 先解析到哪一族随环境而异.
+    """
+    with socket.create_server(("127.0.0.1", 0)) as ipv4:
+        port = int(ipv4.getsockname()[1])
+        ipv6: socket.socket | None
+        try:
+            ipv6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            ipv6.bind(("::1", port))
+            ipv6.listen()
+        except OSError:
+            ipv6 = None
+        try:
+            yield port
+        finally:
+            if ipv6 is not None:
+                ipv6.close()
+
+
+def _run_verify(base: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    """以替身 docker/curl 运行验证脚本副本：脚本与替身放 base/tests、.env 放 base/linux.
+
+    以 `bash -c 'source ./stubs.sh; source ./verify_install.sh' <脚本副本绝对路径>` 运行——显式给出 `$0`
+    （脚本以 `dirname "$0"` 定位 `.env`）；八个长驻容器缺省全部在运行且健康.
+    """
+    tests_dir = base / "tests"
+    tests_dir.mkdir(exist_ok=True)
+    (base / "linux").mkdir(exist_ok=True)
+    shutil.copy(_VERIFY_SH, tests_dir / "verify_install.sh")
+    (tests_dir / "stubs.sh").write_text(
+        "".join(f"{name}() {{\n{body}\n}}\n" for name, body in {**_STUBS, **_VERIFY_STUBS}.items()), encoding="utf-8"
+    )
+    with _neo4j_bolt_listener() as port:
+        (base / "linux" / ".env").write_text(
+            f"NEO4J_PORT={port}\nTRAEFIK_HTTPS_PORT=8443\nSISYS_HOST=sisys.local\nSERVER_IP=127.0.0.1\n",
+            encoding="utf-8",
+        )
+        environment = {**_bash_environment(tests_dir), "STUB_DOCKER_PS": "\n".join(_LONG_RUNNING_CONTAINERS), **env}
+        return subprocess.run(
+            [
+                "bash",
+                "-c",
+                "source ./stubs.sh >/dev/null 2>&1; source ./verify_install.sh",
+                str(tests_dir / "verify_install.sh"),
+            ],
+            cwd=tests_dir,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+
+class TestVerifyScriptBehaviour:
+    """验证脚本的行为：以替身 docker/curl 跑脚本副本，以退出码与输出断言（文本守护只锁写法）."""
+
+    def test_all_healthy_passes(self, tmp_path: Path) -> None:
+        """八个长驻容器健康、迁移退出码 0、应用未发布端口 → 退出码 0 且打印「所有检查通过」."""
+        result = _run_verify(tmp_path)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "所有检查通过" in result.stdout
+        assert "失败: 0" in result.stdout
+        assert "警告" not in result.stdout and "失败 (" not in result.stdout
+
+    def test_unhealthy_app_fails_with_its_status(self, tmp_path: Path) -> None:
+        """应用容器 unhealthy → 退出码 1，输出含该容器与状态（不再是「在运行即算通过」）."""
+        result = _run_verify(tmp_path, STUB_DOCKER_UNHEALTHY="sisys-app")
+        assert result.returncode == 1
+        assert "SISYS App" in result.stdout and "状态: unhealthy" in result.stdout
+
+    def test_published_app_port_breaks_the_exposure_boundary(self, tmp_path: Path) -> None:
+        """应用发布了宿主端口 → 退出码 1，输出「端口暴露边界被破坏」与发布明细."""
+        result = _run_verify(tmp_path, STUB_DOCKER_PORT="8080/tcp -> 0.0.0.0:8080")
+        assert result.returncode == 1
+        assert "端口暴露边界被破坏" in result.stdout
+        assert "8080/tcp -> 0.0.0.0:8080" in result.stdout
+
+    def test_missing_app_container_fails_the_port_check(self, tmp_path: Path) -> None:
+        """应用容器不存在（docker port 非零退出）→ 退出码 1，输出指明容器不存在."""
+        result = _run_verify(tmp_path, STUB_DOCKER_PORT_RC="1")
+        assert result.returncode == 1
+        assert "端口暴露边界被破坏" in result.stdout and "容器不存在" in result.stdout
+
+    def test_failed_migration_fails_with_its_exit_code(self, tmp_path: Path) -> None:
+        """迁移退出码非 0 → 退出码 1，输出含退出码."""
+        result = _run_verify(tmp_path, STUB_DOCKER_MIGRATE_EXIT="3")
+        assert result.returncode == 1
+        assert "迁移未成功（退出码 3）" in result.stdout
+
+    def test_missing_container_is_reported_as_not_running(self, tmp_path: Path) -> None:
+        """Traefik 不在运行清单 → 退出码 1，输出「容器未运行」."""
+        running = [name for name in _LONG_RUNNING_CONTAINERS if name != "sisys-traefik"]
+        result = _run_verify(tmp_path, STUB_DOCKER_PS="\n".join(running))
+        assert result.returncode == 1
+        assert "Traefik" in result.stdout and "容器未运行" in result.stdout
 
 
 def _env_example_keys() -> set[str]:
