@@ -28,7 +28,6 @@ import socket
 import time
 from collections.abc import Callable, Iterator
 from typing import Any, cast
-from unittest import mock
 from uuid import uuid4
 
 import pytest
@@ -45,7 +44,7 @@ from src.entrypoints.api_app import create_app
 from src.infrastructure.config.gateway import GatewayConfig
 from src.infrastructure.storage.redis.key_builder import build_key
 from src.infrastructure.storage.redis.redis_adapter import RedisAdapter
-from src.interfaces.api.auth_context import publish_auth_result
+from src.interfaces.api.middleware import api_gateway as gateway_module
 from src.interfaces.api.middleware.session import SessionMiddleware
 from tests.environments import get_test_env
 from tests.isolation import TestTenant
@@ -420,37 +419,51 @@ class TestAuthenticateExactlyOnce:
 
     @pytest.mark.database
     def test_verify_token_runs_once_and_publishes_the_same_payload(self, gateway_env: dict[str, Any]) -> None:
-        """已认证请求：verify_token 恰一次且网关发布的主体即认证服务返回的同一对象；无令牌的 401 不触达认证服务."""
+        """已认证请求：verify_token 恰一次且网关发布的主体即认证服务返回的同一对象；无令牌的 401 不触达认证服务.
+
+        计数用薄包装包住真实方法（转发调用、只做记录）——集成测试不引入替身库。两处替换都在 finally 里还原：
+        认证服务是组合根里的单例、发布函数是中间件模块的全局名，不还原会污染同进程的其余用例。
+        """
         auth_service = get_resolver().resolve("auth_service")
         real_verify = auth_service.verify_token
+        real_publish = gateway_module.publish_auth_result
         returned: list[TokenPayload] = []
+        verify_calls: list[str] = []
+        publish_calls: list[tuple[str, TokenPayload]] = []
 
         async def _recording(token: str) -> TokenPayload:
+            verify_calls.append(token)
             payload: TokenPayload = await real_verify(token)
             returned.append(payload)
             return payload
 
+        def _counting_publish(token: str, payload: TokenPayload) -> None:
+            publish_calls.append((token, payload))
+            real_publish(token, payload)
+
         async def _scenario() -> None:
-            # 登录处理器自身调用 verify_token（换取用户信息）——间谍在登录之后安装，只计请求级认证
+            # 登录处理器自身调用 verify_token（换取用户信息）——包装在登录之后安装，只计请求级认证
             app = create_app()
             async with _client_for(app, _fresh_peer()) as client:
                 username, token, _identity = await _login(client, gateway_env)
-            with (
-                mock.patch.object(auth_service, "verify_token", side_effect=_recording) as verify_spy,
-                mock.patch(
-                    "src.interfaces.api.middleware.api_gateway.publish_auth_result", wraps=publish_auth_result
-                ) as publish_spy,
-            ):
+            auth_service.verify_token = _recording
+            gateway_module.publish_auth_result = _counting_publish
+            try:
                 async with _client_for(app, _fresh_peer()) as client:
                     anonymous = await client.get("/api/v1/auth/me")
                     _assert_domain_error(anonymous, 401, "EXCEPTION_205")
-                    assert verify_spy.call_count == 0, "无令牌的 401 不触达认证服务"
+                    assert verify_calls == [], "无令牌的 401 不触达认证服务"
 
                     allowed = await client.get("/api/v1/auth/me", headers=_bearer(token))
                     assert allowed.status_code == 200, allowed.text
-                    assert verify_spy.call_count == 1, "每请求认证恰一次"
-                    assert publish_spy.call_count == 1
-                    assert publish_spy.call_args.args[1] is returned[0], "网关发布的是认证服务返回的同一对象"
+                    assert len(verify_calls) == 1, "每请求认证恰一次"
+                    assert len(publish_calls) == 1
+                    assert publish_calls[0][1] is returned[0], "网关发布的是认证服务返回的同一对象"
+            finally:
+                auth_service.verify_token = real_verify
+                gateway_module.publish_auth_result = real_publish
+            assert auth_service.verify_token is real_verify, "包装必须还原——认证服务是跨用例的单例"
+            assert gateway_module.publish_auth_result is real_publish
 
         _shared_loop().run_until_complete(_scenario())
 

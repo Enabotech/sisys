@@ -759,7 +759,8 @@
 - 【7-3-DF28·补记（Round 3，2026-12-08）】残留是同文件并行场景之间的瞬时行，不是持久垃圾 — 观察：整体回归第二遍的
   免疫跳过消息回到「存在 1 行背景残留」（首遍与单独 `-n 4` 运行时为 2 行）；该文件两个空态场景里只有 `:1038` 那个有
   「背景残留免疫跳过」，`test_list_empty_state`（`:1259`）没有——首遍整体回归里它读到了并行场景的行
-  （「品牌模板: 共 1 个 …test-cb034506-…」）而红 — 待办不变（并行次序，或给另一个空态场景补同款免疫）
+  （「品牌模板: 共 1 个 …test-cb034506-…」）而红 — 待办不变（并行次序，或给另一个空态场景补同款免疫）。
+  **判别实证（2026-12-08）**：该文件串行运行（`-n 0`）14 passed、零跳过；`-n 4` 下 1 failed + 1 skipped——根因即同文件并行场景互相读到对方的行，非持久残留
 
 ## Deferred from: Story 7-3 代码审查 Round 3（2026-12-07 至 2026-12-08，审查新增·未追认）
 
@@ -789,12 +790,20 @@
 
 ## Deferred from: Story 7-3 代码审查 Round 5（收敛终审，2026-12-08，审查新增·未追认）
 
-> Round 5 独立收敛终审的发现，与故事文件 Review Findings「Round 5 收敛终审」对应；**未经用户裁定**，优先级为审查侧评估。
+> Round 5 独立收敛终审的发现（`7-3-DF34` 已由用户裁定清偿）与用户裁定后的只读复核发现（`7-3-DF35`），与故事文件 Review Findings「Round 5 收敛终审」「用户裁定清偿」对应；DF35 **未经用户裁定**，优先级为审查侧评估。
 
-- 【7-3-DF34·P3·待用户裁定】网关集成测试的两处穿透式 `mock.patch` 间谍 — 描述：
+- 【7-3-DF34·P3·已清偿（用户裁定 2026-12-08）】网关集成测试的两处穿透式 `mock.patch` 间谍 — 描述：
   `tests/integration/test_integration_api_gateway.py` 以 `mock.patch.object(auth_service, "verify_token", side_effect=_recording)` 与
   `mock.patch("…api_gateway.publish_auth_result", wraps=publish_auth_result)` 计数——两者都调用真实实现、只记录调用次数，未替换被测行为；
   引入于开发提交 `a3627421`，非本审查周期。与「集成测试禁止 mock、真实服务优先」的硬约束字面不符（约束的本意是不替换被测行为）；
   Story 7-3 的代码审查记录曾把它写成「验收与集成零替身」，Round 5 终审订正 —
   待办：改为不经 `unittest.mock` 的计数包装（薄包装真实方法），或由用户裁定穿透式间谍属允许形态 —
-  触发条件：用户裁定，或下一次触及该测试文件 — 归宿：待用户裁定 — 承接方：用户裁定
+  触发条件：用户裁定，或下一次触及该测试文件 — 归宿：已按用户裁定清偿 — 承接方：主会话落码（2026-12-08）
+  **处置结果**：改为手写薄包装（转发真实方法、只做记录，`finally` 还原并断言）；同族位点 `test_session_middleware_wiring.py` 的替换式 `patch` 改为哨兵；网关集成面对 `mock` 的检索零命中；两份集成测试经真实服务 21 passed；五项变异实证逐项转红
+- 【7-3-DF35·P3·发布链 / CI 治理专项】prod 发布链的两个缺口 — 描述：①Harbor 的 `sisys/app` 仓库只有 `dev-main-*`、`test-*` 与
+  `7-3-acceptance` 标签，prod 应用的允许规则 `^v\d+\.\d+\.\d+.*` 一个都匹配不上——Image Updater 从未给 prod 写回过可用镜像；
+  prod overlay 的占位钉版 `v0.0.0-0000000` 在 Harbor 里不存在（2026-12-08 用户手动同步后镜像未变，仍为 `v0.0.6-9d359a6`，Pod 健康）；
+  ②prod 应用 `targetRevision: HEAD`（实测解析到 main），而 Image Updater 的写回分支是 `release`——两处指向不一致
+  （`deploy/kubernetes/argocd/applications/sisys-app-prod.yaml:22-44,56`；`deploy/kubernetes/apps/sisys/prod/kustomization.yaml:20-22`）
+  — 待办：发布一个符合允许规则的应用镜像；统一跟踪分支与写回分支 — 触发条件：发布链 / CI 治理专项立项，或下一次 prod 发布
+  — 归宿：发布链 / CI 治理专项 — 承接方：用户裁定

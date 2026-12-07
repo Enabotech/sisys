@@ -1186,7 +1186,7 @@
 
 **完成标准/Definition of Done:**
 - [x] 入口脚本、Dockerfile、k3s base 清单修改完成
-- [ ] 所有 TDD 循环测试通过（26 + 9 + 7 绿）；三个 overlay 的 `kubectl kustomize` 渲染留痕已完成；**三个环境 Pod 在新清单同步后保持 Running 的留痕**——合入 main 后的只读留痕（`kubectl get pods -A`，2026-12-08，代码审查 Round 4）：`sisys-dev` 一个 Pod 与 `sisys-test` 两个 Pod Running（0 重启），Deployment 已带占位模式环境变量与新指标路径（新清单已同步）；`sisys-prod` 三个 Pod Running，但 Deployment 仍是旧清单（`METRICS_PATH=/metrics`、无占位模式变量）——prod 不在自动同步链路上，待其同步后复核（合入前基线见 Task 9 循环 C 记录）
+- [x] 所有 TDD 循环测试通过（26 + 9 + 7 绿）；三个 overlay 的 `kubectl kustomize` 渲染留痕已完成；**三个环境 Pod 在新清单同步后保持 Running 的留痕**——合入 main 后的只读留痕（`kubectl get pods -A`，2026-12-08，代码审查 Round 4）：`sisys-dev` 一个 Pod 与 `sisys-test` 两个 Pod Running（0 重启），Deployment 已带占位模式环境变量与新指标路径（新清单已同步）；`sisys-prod` 三个 Pod Running，但 Deployment 仍是旧清单（`METRICS_PATH=/metrics`、无占位模式变量）——prod 不在自动同步链路上（手动同步，`deploy/kubernetes/argocd/applications/sisys-app-prod.yaml:3-6`）。**prod 同步后复核（2026-12-08，用户手动同步，只读留痕）**：`sisys-app-prod` Synced / Healthy（rev `1d823df0`，同步于 2026-12-07T23:29:27Z），Deployment 带占位模式环境变量与新指标路径、探针指向 `/api/v1/system/health`，三个 Pod Running、0 重启、3/3 Ready；镜像仍是 `v0.0.6-9d359a6`（旧镜像对探针路径照常应答 200）——三个环境至此均在新清单上 Running（合入前基线见 Task 9 循环 C 记录）
 - [x] 静态断言全部进入四目录回归且不依赖 kubectl；本 Task 无 `src/` 代码，覆盖率门禁不适用
 
 ---
@@ -1812,7 +1812,7 @@ delivery/sisys-linux-installer/
 
 **遗留动作（如实登记，2026-12-06）：**
 - ① **实机验收已完成**（Subtask 10.17–10.19，2026-12-06）：原登记「须在独立主机或虚拟机上执行」不成立，已按用户裁定在本开发机执行并留痕；三项未验证见 Subtask 10.17
-- ② **k3s Pod 留痕**（Task 9 完成标准第 2 项）：base Deployment 的占位模式环境变量须与新镜像同一提交到达（DC-13）；合入 main 后 dev 约 15–20 分钟自动同步，届时以只读 `kubectl get pods -A` 留痕（合入前基线：default / sisys-dev / sisys-test×2 / sisys-prod×3 均 Running，旧清单）。**留痕（2026-12-08，代码审查 Round 4，只读）**：dev 与 test 已同步新清单且 Running（0 重启）；prod 三个 Pod Running 但仍是旧清单——不在自动同步链路上，待其同步后复核
+- ② **k3s Pod 留痕**（Task 9 完成标准第 2 项）：base Deployment 的占位模式环境变量须与新镜像同一提交到达（DC-13）；合入 main 后 dev 约 15–20 分钟自动同步，届时以只读 `kubectl get pods -A` 留痕（合入前基线：default / sisys-dev / sisys-test×2 / sisys-prod×3 均 Running，旧清单）。**留痕（2026-12-08，代码审查 Round 4，只读）**：dev 与 test 已同步新清单且 Running（0 重启）；prod 三个 Pod Running 但仍是旧清单——不在自动同步链路上。**后续（2026-12-08）**：用户手动同步 prod 后复核——Synced / Healthy，三个 Pod Running、0 重启，占位模式变量与新探针在位，镜像未变（`v0.0.6-9d359a6`）；三个环境的 Pod 留痕至此闭合
 - ③ **提交约束**：Task 9（镜像入口与 k3s 清单口径）与 Task 10（Linux 安装包）的全部文件须在同一提交内落地；本 Story 的全部改动在本开发会话内未执行 `git commit`
 - ④ **AC-8 验证标准第 3 条的留痕口径**：四目录全量并行形态实跑 1 次（16980 passed，9 分 07 秒）+ 集成文件 `-n 6` 并行形态连跑 5 次（均 14 绿）；未做四目录全量连续 5 次（单次约 9 分钟）
 - ⑤ **登记（用户裁定不修）**：入口端口被避让到非 443 时，HTTP→HTTPS 自动跳转的 `Location` 不带端口（指向 443）；实测 Traefik v3.6.25 的入口点重定向不接受 `port` 字段（`field not found, node: port`），修正须引入动态配置（file provider + `redirectRegex`）。标准 80/443 部署不受影响——归宿：安装包治理专项
@@ -1840,6 +1840,7 @@ delivery/sisys-linux-installer/
 | Round 3 | 两路并行深度推演（网关核心的边界与组合交互、交付面与跨修复交互；实验一律在 /tmp 副本或内存替身上）。定谳 P1×1 + P2×4 + P3×5，推迟 5 条（DF29 ~ DF33）；优先级按评审意见调整两处（幂等检查 P1→P2、迁移判断 P1→P3）；主会话逐条独立复现或对上代码位 | R3-01 ~ R3-10 共 10 条全部落码（落码记录见 Review Findings）；C3 首评双「合格」→ 复评「合格·余一条」→ 二次确认「优秀」 | 新增 150 例；15 项变异实证逐项转红（含一条自写恒真用例经补强后才具备判别力）；CI 同款容器内安装包测试 169 passed 零跳过；四目录回归 17312 passed / 4 skipped（验收第二遍） | Change Log v1.4.2 |
 | Round 4 | 纯验证：两路独立核验（42 条修复逐条在位 + 用例数实数对账 + 规范正文对实现；旧标识符全仓 grep + 台账与变更日志对账 + 测试载体与文档）。42 条全部在位、数字全部对账；发现十条传播漏网与同型残留（一处代码：`up -d` 失败分支的日志循环漏 `|| [ -n "$line" ]`；其余为清单、文档与注释）并订正——均为已获「优秀」的方案的落码不全，不涉及新方案 | 十条订正全部落位（记录见 Review Findings「Round 4 纯验证」） | 安装包 170 passed；`tests/unit/architecture` 1268 passed | Change Log v1.4.3 |
 | Round 5 | 独立收敛终审（全新上下文的终审员，六节取证、不采信自报）：判定收敛——零 P0/P1 残留；10 项关键修复双向取证全部一致；门禁与红线全绿；台账与用例数全部对账 | 七条记录级特权发现清偿（记述订正两处、架构目录树补四个模块、台账字段与标题对齐、吸附去向措辞、DF31 并入新残余面、状态流转）；登记 `7-3-DF34` | 终审实跑 `tests/unit` 13179 passed；`tests/unit/architecture` 1268 passed | Change Log v1.5.0（收敛提交） |
+| 裁定清偿 | 用户裁定（2026-12-08）：`7-3-DF34` 采纳「手写薄计数包装」；prod 由用户手动同步，主会话只读复核并留痕 | 网关集成测试三处 `unittest.mock` 用法改为手写包装 / 哨兵（含一处同族位点）；发布链两个缺口登记 `7-3-DF35` | 两份集成测试经真实服务 21 passed；五项变异实证逐项转红；prod Synced / Healthy、3/3 Running | Change Log v1.5.1 |
 
 ### 文件清单 File List
 
@@ -2649,7 +2650,7 @@ delivery/sisys-linux-installer/
 6. **（红格括注）** Task 10 两处红格（Traefik 静态地址 `.2`、「宿主直连 8080 应不可达」）、Task 5 测试矩阵行（「证据截断」）与 Subtask 11.6（「13 个模块」）加注现行值——红格记述的是当时的事实，括注免得被当成现行口径。
 7. **（测试载体）** `TestRejectionLogging` 的类 docstring、`_STUBS` 的注释（`STUB_SLEEP_MARKER` / `STUB_DOCKER_STARTING_ONCE`）、守护自检样本（`container_health` → `container_state`）、注入检测测试模块头（证据窗口吸附）同步。
 8. **（变更日志）** v1.4.1 与 v1.4.2 的文件计数订正：实为 5 个源码模块 + 6 个测试文件（Round 2）、5 个源码模块 + 安装脚本与验证脚本 + 6 个测试文件（Round 3）。
-9. **（状态）** k3s Pod 留痕以只读 `kubectl get pods -A` 执行（2026-12-08）：`sisys-dev` 与 `sisys-test` 已同步新清单（占位模式环境变量与新指标路径在位）且 Running、0 重启；`sisys-prod` 三个 Pod Running 但仍是旧清单——不在自动同步链路上，待其同步后复核。
+9. **（状态）** k3s Pod 留痕以只读 `kubectl get pods -A` 执行（2026-12-08）：`sisys-dev` 与 `sisys-test` 已同步新清单（占位模式环境变量与新指标路径在位）且 Running、0 重启；`sisys-prod` 三个 Pod Running 但仍是旧清单——不在自动同步链路上（后续：用户手动同步后复核通过，见下方「用户裁定清偿」）。
 10. **（用法一致性）** 验证脚本头注释改为与安装脚本打印一致的 `sudo bash tests/verify_install.sh`。
 
 **验证：** 安装包测试 170 passed；`tests/unit/architecture` 1268 passed（模块清单补一个后多 2 例）。四目录回归：`tests/unit` 13179 passed；`tests/integration` + `tests/contracts` 第一遍 2769 passed / 4 skipped（跳过者：安装包镜像 `docker.io/sisys/app:latest` 不在本机、顾问视图背景行数超阈值、GCP 凭据未齐备、红蓝辩论端点延迟超预算——均为既有的环境门控），带跳过原因的第二遍 2768 passed / 1 failed / 4 skipped——失败者为 `test_integration_checkpoint.py::test_scenario2_outbox_checkpoint_reached_row` 的「创建前全通道计数为 0」断言被并行场景的事件计数打破（Round 2 首遍同型，`7-3-DF8` 同根；该文件与网关改动零 import 交集）；`tests/acceptance` 1365 passed / 2 skipped（顾问视图背景行数超阈值、白标报告空态的背景残留免疫跳过——均为既有的动态跳过）。
@@ -2671,7 +2672,29 @@ delivery/sisys-linux-installer/
 6. 线性锁耗时的绝对值因机器而异 → 在本节如实记录两组数字，不改 Round 1 的实测记录。
 7. `Next Steps` 的「运行 code-review」复选框与 Status 待流转 → 随本轮清偿。
 
-**收敛声明：** 代码审查周期 `da2d833b..c30e093c`（含本轮收敛提交）闭环。C1~C5 循环五轮：Round 1 四视角调研 + 双评审员评审与复评，Round 2 三视角回归核查与补做被限流中断的子审计，Round 3 两路深度推演，Round 4 两路纯验证，Round 5 独立收敛终审。四轮定谳并落码 42 条（P0×1、P1×10、P2×14、P3×17——Round 1/2/3 各 18/14/10 条），Round 4 纯验证订正 10 条传播漏网与同型残留，Round 5 清偿 7 条记录级特权发现；推迟 23 条（`7-3-DF12` ~ `7-3-DF34`）入台账且带触发条件。测试面：周期内新增 316 例（139 + 24 + 150 + 3），52 项变异实证逐项转红（23 + 14 + 15），CI 同款容器内安装包测试零跳过；四目录回归通过（跳过者均为既有的环境门控、背景残留免疫与并行残局同型抖动，与改动零交集）。C3 门禁四轮均经「合格」→ 复评 → 「优秀」后落码。未闭合项：无 P0/P1；记录级未闭合两条待用户裁定——`7-3-DF34`（集成测试的穿透式间谍是否属允许形态）与 prod 环境的新清单同步（不在自动链路上）。状态 `review` → `done`。
+**收敛声明：** 代码审查周期 `da2d833b..c30e093c`（含本轮收敛提交）闭环。C1~C5 循环五轮：Round 1 四视角调研 + 双评审员评审与复评，Round 2 三视角回归核查与补做被限流中断的子审计，Round 3 两路深度推演，Round 4 两路纯验证，Round 5 独立收敛终审。四轮定谳并落码 42 条（P0×1、P1×10、P2×14、P3×17——Round 1/2/3 各 18/14/10 条），Round 4 纯验证订正 10 条传播漏网与同型残留，Round 5 清偿 7 条记录级特权发现；推迟 23 条（`7-3-DF12` ~ `7-3-DF34`）入台账且带触发条件。测试面：周期内新增 316 例（139 + 24 + 150 + 3），52 项变异实证逐项转红（23 + 14 + 15），CI 同款容器内安装包测试零跳过；四目录回归通过（跳过者均为既有的环境门控、背景残留免疫与并行残局同型抖动，与改动零交集）。C3 门禁四轮均经「合格」→ 复评 → 「优秀」后落码。未闭合项：无 P0/P1；记录级未闭合两条待用户裁定——`7-3-DF34`（集成测试的穿透式间谍是否属允许形态）与 prod 环境的新清单同步（不在自动链路上）（两条均已于 2026-12-08 由用户裁定清偿，见下方「用户裁定清偿」）。状态 `review` → `done`。
+
+##### 用户裁定清偿（2026-12-08）
+
+**一、`7-3-DF34` 按用户裁定落码——集成测试的计数改为手写薄包装，网关集成面不再引用 `unittest.mock`.**
+处置依据（对标）：穿透式间谍本身是业界通行形态（Jest `spyOn` 默认调原方法、Mockito `spy()`、xUnit Test Patterns 的 Test Spy——转发到真实组件并记录），但 SISYS 的硬约束靠 grep 自查执行，且仓内已有同款先例（同一测试类给 `session_factory` 用的手写计数包装、验收测试的 recording 真实类）——改为手写包装后规则保持可机械校验、全仓一致。
+- `tests/integration/test_integration_api_gateway.py`：`verify_token` 与 `publish_auth_result` 的两处 `mock.patch` 间谍改为「转发调用、只做记录」的薄包装；认证服务是组合根里的单例、发布函数是中间件模块的全局名——两处替换都在 `finally` 里还原，并断言已还原。
+- 同族位点（主会话自查发现，一并处理）：`tests/integration/test_session_middleware_wiring.py` 的「装配期零解析」用例原以 `patch("…get_resolver")` 替换 resolver 入口（替换式替身，比穿透式间谍更直接地触碰硬约束）——改为「一调用即记一笔并抛错」的哨兵 + `finally` 还原 + 断言已还原。
+- 验证：两份集成测试经真实 PostgreSQL / Redis 运行 21 passed；网关集成与验收文件对 `mock` 的检索零命中（整个 `tests/integration` 目录其余 68 个含替身的文件属他 Story 范围，未动）。
+- 变异实证（五项，逐个改坏 → 用例转红 → 还原后逐字节一致）：网关对已认证请求多认证一次（Q01）、不发布认证结果（Q02）、发布的不是认证服务返回的同一对象（Q03）、计数包装的还原路径被去掉（Q04）、装配期就解析端口（Q05，哨兵被触发）。Q02 与 Q04 的首轮变异因删行造成语法错误而红——证据不干净，改为语法合法的变异（`pass`）后重跑，仍红。
+- 台账：`7-3-DF34` 核销。
+
+**二、prod 手动同步后的只读复核（由用户在 ArgoCD 执行同步，主会话只读留痕）.**
+- `sisys-app-prod`：Synced / Healthy，rev `1d823df0`，同步操作 Succeeded（2026-12-07T23:29:27Z）；此前的 `OutOfSync` 资源恰是 Service 与 Deployment 两个——即本 Story 的清单改动。
+- `prod-sisys-app` Deployment：`SISYS_ENTRYPOINT_MODE=placeholder`、`METRICS_PATH=/api/v1/system/metrics`，存活与就绪探针指向 `/api/v1/system/health`；replicas 3 / ready 3 / available 3，三个 Pod Running、0 重启（核对时 Pod 年龄 2~3 分钟）；镜像仍是 `harbor.sisys.local/sisys/app:v0.0.6-9d359a6`（同步未改镜像；旧镜像对探针路径照常应答 200，故未出现 Rolling 卡住）。
+- 至此三个环境（dev / test / prod）均在新清单上 Running，Task 9 完成标准的 Pod 留痕闭合。
+- **发布链的两个缺口（同步前主会话只读取证所得，如实登记为 `7-3-DF35`）**：① Harbor 的 `sisys/app` 仓库只有 `dev-main-*`、`test-*` 与 `7-3-acceptance` 标签，prod 的允许规则 `^v\d+\.\d+\.\d+.*` 一个都匹配不上——Image Updater 从未给 prod 写回过可用镜像，本次同步前的期望镜像 `v0.0.0-0000000` 在 Harbor 里不存在（若同步按字面生效会是 `ImagePullBackOff`；实际同步后镜像未变）；② prod 应用跟踪 `HEAD`（实测解析到 main），而 Image Updater 的写回分支是 `release`——两处指向不一致。这两项属发布/交付面，不在本 Story 范围，未改动。
+
+**回归（提交前）：** `tests/unit` + `tests/contracts` 15036 passed；`tests/integration` 912 passed / 4 skipped（既有的环境门控）；`tests/acceptance` 1364 passed / 2 failed——失败者为两处已登记的同型：`test_acceptance_traceability_tree.py::test_performance_sampling`的固定时延门禁（单独重跑 12 passed，`7-3-DF8` 同型）与 `test_acceptance_white_label_report.py::test_list_empty_state`（`-n 4` 下读到并行场景的品牌模板行而红、串行 `-n 0` 14 passed 且零跳过——`7-3-DF28` 的根因正是并行场景互相读到对方的行，不是持久残留；两文件与本次改动零交集）。
+
+**Round 5 已推迟 / 已清偿：**
+- [x] [7-3-DF34][Review][Defer→已清偿] **网关集成测试的替身库用法** [tests/integration/test_integration_api_gateway.py:439-440；tests/integration/test_session_middleware_wiring.py:97] — 用户裁定（2026-12-08）：改为手写薄包装与哨兵，不放开 `unittest.mock`；已落码（见上）
+- [x] [7-3-DF35][Review][Defer] **prod 发布链的两个缺口** [deploy/kubernetes/argocd/applications/sisys-app-prod.yaml:22-44,56；deploy/kubernetes/apps/sisys/prod/kustomization.yaml:20-22] — deferred（审查新增·未追认）：没有符合 prod 允许规则的应用镜像标签；应用跟踪分支与镜像写回分支不一致；归宿：发布链 / CI 治理专项（发布一个正式标签的应用镜像；统一 `targetRevision` 与 `git-branch`）；承接方：用户裁定
 
 ---
 
@@ -2684,10 +2707,11 @@ delivery/sisys-linux-installer/
 
 ---
 
-**故事版本/Story Version:** v1.5.0
+**故事版本/Story Version:** v1.5.1
 **创建日期/Created:** 2026-11-30
 **最后更新/Last Updated:** 2026-12-08
 **更新说明/Description:**
+- v1.5.1: 用户裁定清偿（2026-12-08）——①`7-3-DF34` 落码：网关集成测试的两处穿透式 `mock.patch` 间谍与一处替换式 `patch` 改为手写薄包装 / 哨兵（`finally` 还原并断言），网关集成面对 `mock` 的检索零命中；两份集成测试经真实服务 21 passed，五项变异实证逐项转红。②prod 手动同步后的只读复核：Synced / Healthy，三个 Pod Running、0 重启，新清单在位、镜像未变——三个环境的 Pod 留痕闭合，Task 9 完成标志勾选。同步前取证的发布链两个缺口登记 `7-3-DF35`（无符合 prod 允许规则的镜像标签；应用跟踪分支与镜像写回分支不一致）。
 - v1.5.0: 代码审查收敛（Round 5 独立终审，2026-12-08）——全新上下文的终审员六节取证，判定收敛：零 P0/P1 残留，10 项关键修复双向取证全部一致，门禁与红线全绿，台账与用例数全部对账。七条记录级特权发现清偿：故事两处「验收与集成零替身」订正为「验收零替身、集成测试有两处穿透式 mock.patch 间谍」（登记 7-3-DF34，待用户裁定）；架构文档目录树补四个网关领域模块；台账 DF24~26 补显式归宿与承接方、四条标题对齐；R3-F01 的吸附去向措辞订正；凭据参数名带集合外前缀的残余面并入 7-3-DF31；Next Steps 勾选与状态流转。C1~C5 循环五轮闭环：42 条修复落码（P0×1、P1×10、P2×14、P3×17）、Round 4 订正 10 条、推迟 23 条入台账、周期内新增 316 例、52 项变异实证逐项转红。状态 `review` → `done`。
 - v1.4.3: 代码审查 Round 4（纯验证，2026-12-08）——两路独立核验：三轮共 42 条修复逐条在位、六个测试文件的用例数与「新增例数」逐一对账、规范正文对实现、旧标识符全仓检索、台账与变更日志对账。发现十条传播漏网与同型残留并订正：`install.sh` 的 `up -d` 失败分支日志循环补 `|| [ -n "$line" ]`（R3-F10 落码不全）；架构文档补链长上限与证据脱敏的表述；Round 3 触及的 `base_exceptions.py` 与其测试文件补进架构测试模块清单（15 → 16）、验收完成清单、File List 与项目结构；实机验收地点三处加注「已被裁定第 10 条取代」；实机清单两步、四处红格括注、测试载体注释、变更日志的文件计数同步；k3s Pod 留痕以只读 `kubectl` 执行（dev 与 test 已同步新清单且 Running；prod 仍是旧清单）。新增 3 例（安装包 +1、架构 +2）；四目录回归首遍 13179 + 2769 + 1365 passed（跳过者均为既有的环境门控与背景残留免疫）。
 - v1.4.2: 代码审查 Round 3（C1~C5 循环，2026-12-07 至 2026-12-08）——两路并行深度推演（网关核心的边界与组合交互、交付面与跨修复交互）。定谳 P1×1 + P2×4 + P3×5（评审调整：幂等检查 P1→P2、迁移判断 P1→P3）；C3 首评双「合格」→ 复评「合格·余一条」→ 二次确认「优秀」后落码。修正 5 个源码模块、安装脚本与验证脚本、6 个测试文件：注入证据的脱敏闭合（共享脱敏正则补行首锚点与凭据类参数名集合，证据窗口左缘落在凭据类参数段内时吸附到参数边界——首个参数的密钥原先原样进拒绝日志）；健康判定改「在运行且健康」并让幂等检查与安装流程同口径（停止的容器保留陈旧 `healthy`）；验证脚本补守护进程预检、迁移判断同时看运行状态、Neo4j 探测写 `127.0.0.1`；安装脚本的端口取值校验与 `.env` 写入的字面安全；拒绝日志的三个取值字段加引号；转发链长上限；路由表构造期校验 EXEMPT 与 `exempt` 一致；健康等待的信号健壮性。新增 150 例，15 项变异实证逐项转红（含一条自写恒真用例经补强后才具备判别力）；CI 同款容器内安装包测试 169 passed、零跳过；四目录回归 17312 passed / 4 skipped。新增 `7-3-DF29` ~ `7-3-DF33`。

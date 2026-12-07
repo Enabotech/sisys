@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -91,12 +90,28 @@ class TestApiGatewayWiring:
     """网关接线形态（Story 7-3）：五键齐备、装配期零解析、getter 惰性解析、config 即时读环境变量."""
 
     def test_wiring_returns_five_keys_without_resolving(self) -> None:
-        """返回五键且构造期不触发 resolve——create_app() 在 bootstrap 之前可调用的前提."""
-        from src.composition_root import api_gateway_wiring
+        """返回五键且构造期不触发 resolve——create_app() 在 bootstrap 之前可调用的前提.
 
-        with patch("src.domain.ports.resolver.get_resolver") as get_resolver_mock:
+        用「一调用即记一笔并抛错」的哨兵替换 resolver 入口（集成测试不引入替身库），finally 还原——
+        resolver 入口是跨用例共享的模块全局名.
+        """
+        from src.composition_root import api_gateway_wiring
+        from src.domain.ports import resolver as resolver_module
+
+        real_get_resolver = resolver_module.get_resolver
+        resolved: list[str] = []
+
+        def _sentinel() -> Any:
+            resolved.append("resolve")
+            raise AssertionError("装配期不得解析端口")
+
+        resolver_module.get_resolver = _sentinel
+        try:
             wiring = api_gateway_wiring()
-        get_resolver_mock.assert_not_called()
+        finally:
+            resolver_module.get_resolver = real_get_resolver
+        assert resolved == []
+        assert resolver_module.get_resolver is real_get_resolver
         assert set(wiring) == {"get_service", "authenticate", "get_metrics", "config", "render_error"}
 
     def test_wiring_binds_shared_error_builder_and_env_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
