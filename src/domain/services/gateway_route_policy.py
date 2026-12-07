@@ -116,8 +116,8 @@ class GatewayRouteTable:
     """网关路由表：持有静态规则集并解析唯一命中的规则
 
     构造期校验（违例抛 ConfigurationError）：规则 ID 唯一；层级与枚举字段取值合法；
-    缺省规则恰有一条；同优先级（同为精确路径，或同为前缀且前缀相同）且方法域相交的
-    规则不重叠——缺省规则天然覆盖全域，豁免重叠校验。
+    层级为 EXEMPT 的规则必须标 exempt；缺省规则恰有一条；同优先级（同为精确路径，或同为前缀且
+    前缀相同）且方法域相交的规则不重叠——缺省规则天然覆盖全域，豁免重叠校验。
     """
 
     def __init__(self, rules: Iterable[RouteRule]) -> None:
@@ -166,6 +166,7 @@ class GatewayRouteTable:
         """执行构造期校验并返回唯一的缺省规则."""
         self._check_rule_ids()
         self._check_enum_fields()
+        self._check_exempt_tiers()
         default_rule = self._check_default_rule()
         self._check_overlaps()
         return default_rule
@@ -198,6 +199,14 @@ class GatewayRouteTable:
                         rule_id=rule.rule_id,
                         field=field,
                     )
+
+    def _check_exempt_tiers(self) -> None:
+        """校验层级为 EXEMPT 的规则必须标 exempt——未标时网关服务不会走豁免分支，静默落到 IP 层与标准上限."""
+        for rule in self._rules:
+            if rule.exempt:
+                continue
+            if rule.rate_limit_tier is RateLimitTier.EXEMPT or rule.body_limit_tier is BodyLimitTier.EXEMPT:
+                self._fail(f"Route rule {rule.rule_id}: EXEMPT tier requires exempt=True", rule_id=rule.rule_id)
 
     def _check_default_rule(self) -> RouteRule:
         """校验缺省规则恰有一条（默认拒绝必须由缺省规则兜底）."""

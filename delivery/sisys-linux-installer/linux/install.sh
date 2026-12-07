@@ -440,6 +440,15 @@ ensure_ports_distinct() {
     fi
 }
 
+ensure_port_value() {
+    # $1=键 $2=取值：.env 里手工填写的端口须是 1~65535 的十进制整数——不带前导零、空白或非数字字符。
+    # 不校验的话 abc / 70000 / " 9001 " 会一路写进 .env，拖到 compose up 才失败；0080 与 80 还会被当成两个端口
+    local key="$1" value="$2"
+    if ! [[ "$value" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$value" -gt 65535 ]; then
+        error_exit "$key 取值非法: '$value'（须是 1~65535 的十进制整数，不带前导零与空白）——请修改 .env 后重试"
+    fi
+}
+
 # ===========================================================================
 # 5a. .env 逐键读写（不用 source：set -euo pipefail 下 source 对含空格的值报 command not found、
 #     对 ${未定义变量} 报 unbound variable，对含 $、反引号、; 的值会展开或执行）
@@ -483,10 +492,22 @@ env_file_preflight() {
 }
 
 env_file_set() {
-    # $1=键 $2=取值 $3=文件：键存在则原位改写该行，否则追加（取值由本脚本生成或来自白名单形态的既有值）
+    # $1=键 $2=取值 $3=文件：键存在则原位改写该行，否则追加（取值由本脚本生成或来自白名单形态的既有值）。
+    # 写入的是裸值：取值须能被下次运行的形态预检按字面读回，且不被 Compose 插值——含 $、#、反斜杠、换行，
+    # 或首尾是空白与成对引号边界的取值一律中止（$ 会被 Compose 插值、反斜杠与 $ 下次被自己的预检拒绝）
     local key="$1" value="$2" file="$3"
+    local bare="[^[:space:]'\"\$#\\\\]"
+    local inner="[^\$#\\\\]"
+    local last="[^[:space:]\$#\\\\]"
+    local pattern="^(${bare}(${inner}*${last})?)?$"
+    if [[ "$value" == *$'\n'* ]] || ! [[ "$value" =~ $pattern ]]; then
+        error_exit "无法把 $key 写入 .env：取值不能以字面形态保存（不得含 \$、#、反斜杠、换行，首尾不得是空白或引号）"
+    fi
     if env_file_has_key "$key" "$file"; then
-        sed -i -E "s|^[[:space:]]*(export[[:space:]]+)?${key}=.*$|${key}=${value}|" "$file"
+        # sed 的替换串不是字面通道：& 代表整个匹配、| 是本处用的分隔符，二者转义后才能原样写入
+        local escaped
+        escaped="$(printf '%s' "$value" | sed -e 's/[&|]/\\&/g')"
+        sed -i -E "s|^[[:space:]]*(export[[:space:]]+)?${key}=.*$|${key}=${escaped}|" "$file"
     else
         printf '%s=%s\n' "$key" "$value" >> "$file"
     fi
@@ -639,7 +660,10 @@ EOF
     local ports_present=true key ports_in_env=""
     for key in TRAEFIK_HTTP_PORT TRAEFIK_HTTPS_PORT REDIS_PORT POSTGRES_PORT QDRANT_PORT MINIO_API_PORT MINIO_CONSOLE_PORT NEO4J_PORT; do
         if env_file_has_key "$key" "$env_file" && [ -n "$(env_file_get "$key" "$env_file")" ]; then
-            ports_in_env="${ports_in_env}:$(env_file_get "$key" "$env_file") "
+            local port_value
+            port_value="$(env_file_get "$key" "$env_file")"
+            ensure_port_value "$key" "$port_value"
+            ports_in_env="${ports_in_env}:${port_value} "
         else
             ports_present=false
         fi
@@ -839,7 +863,7 @@ start_services() {
     local migrate_status migrate_exit waited=0
     migrate_status="$(sudo docker inspect --format '{{.State.Status}}' sisys-migrate 2>/dev/null || true)"
     while [ "$migrate_status" != "exited" ] && [ "$waited" -lt 300 ]; do
-        sleep 5
+        sleep 5 || true
         waited=$((waited + 5))
         migrate_status="$(sudo docker inspect --format '{{.State.Status}}' sisys-migrate 2>/dev/null || true)"
     done
@@ -860,25 +884,27 @@ start_services() {
     COMPLETED_STAGES+=("服务启动")
 }
 
-container_health() {
-    # $1=容器名：输出 Docker 健康状态（starting / healthy / unhealthy）；容器不存在或没有健康检查时输出为空
-    sudo docker inspect --format '{{.State.Health.Status}}' "$1" 2>/dev/null || true
+container_state() {
+    # $1=容器名：输出「运行状态|健康状态」（如 running|healthy）；容器不存在或没有健康检查时输出为空
+    sudo docker inspect --format '{{.State.Status}}|{{.State.Health.Status}}' "$1" 2>/dev/null || true
 }
 
 services_not_healthy() {
-    # $@=容器名：输出未处于 healthy 的容器名（每行一个）——健康状态与 healthy 精确相等，不做子串匹配
+    # $@=容器名：输出未处于「在运行且健康」的容器名（每行一个）——状态与 running|healthy 精确相等，不做子串匹配。
+    # 必须同时看运行状态：被 docker stop 掉的容器保留着陈旧的 healthy（Docker 停止容器时不清健康状态）
     local service
     for service in "$@"; do
-        if [ "$(container_health "$service")" != "healthy" ]; then
+        if [ "$(container_state "$service")" != "running|healthy" ]; then
             printf '%s\n' "$service"
         fi
     done
 }
 
 wait_services_healthy() {
-    # $@=容器名：每 5 秒轮询，直到全部 healthy 或超出统一上限。上限覆盖依赖链上最慢的健康路径——基础设施里
-    # Neo4j 的 start_period（60s）加一个 interval 最慢，应用要等基础设施与迁移全部就绪后才起（start_period 30s
-    # 加一个 interval），再留出迁移与拉起依赖连接的余量
+    # $@=容器名：每 5 秒轮询，直到全部在运行且健康或超出统一上限。上限覆盖依赖链——就绪时刻（start_period 加一个
+    # interval）最慢的是 Neo4j（75s），失败判定时刻（start_period 加 interval × retries）最长的是 RabbitMQ（180s），
+    # 应用要等基础设施与迁移全部就绪后才起，再留出迁移与拉起依赖连接的余量。
+    # 计时按迭代累加（每轮 5 秒），docker inspect 的耗时不计入——改墙钟会让替身下的失败路径真等满上限
     local HEALTH_WAIT_TIMEOUT=300
     local waited=0 pending
     pending="$(services_not_healthy "$@")"
@@ -886,14 +912,14 @@ wait_services_healthy() {
         if [ $((waited % 30)) -eq 0 ]; then
             log "INFO" "等待容器健康（已等待 ${waited}s）: $(printf '%s ' $pending)"
         fi
-        sleep 5
+        sleep 5 || true
         waited=$((waited + 5))
         pending="$(services_not_healthy "$@")"
     done
 }
 
 verify_services_healthy() {
-    # $@=容器名：逐一核对 Docker 健康状态恰为 healthy（精确相等——unhealthy 含 healthy 子串）。
+    # $@=容器名：逐一核对容器在运行且 Docker 健康状态恰为 healthy（精确相等——unhealthy 含 healthy 子串）。
     # 未健康的容器打印其日志末 50 行后中止：带着不健康的基础设施打印"安装成功"，故障会延后到首次使用时才暴露
     local service pending status
     pending="$(services_not_healthy "$@")"
@@ -902,9 +928,9 @@ verify_services_healthy() {
         return 0
     fi
     for service in $pending; do
-        status="$(container_health "$service")"
-        log "ERROR" "$service 未通过健康检查（状态: ${status:-容器不存在或无健康检查}），日志（末 50 行）:"
-        sudo docker logs "$service" 2>&1 | tail -n 50 | while IFS= read -r line; do
+        status="$(container_state "$service")"
+        log "ERROR" "$service 未通过健康检查（状态: ${status:-容器不存在、未运行或无健康检查}），日志（末 50 行）:"
+        sudo docker logs "$service" 2>&1 | tail -n 50 | while IFS= read -r line || [ -n "$line" ]; do
             log "ERROR" "  $line"
         done || true
     done
@@ -977,32 +1003,56 @@ check_idempotency() {
     # docker ps 输出缓存后再判定，不与 grep 构成管道
     local running
     running="$(sudo docker ps --format '{{.Names}}' 2>/dev/null || true)"
-    if grep -qx "sisys-app" <<< "$running"; then
-        echo -e "${GREEN}=== 当前 SISYS 状态 ===${NC}"
-
-        # 检查 Docker
-        if command -v docker &>/dev/null; then
-            local docker_version
-            docker_version=$(docker --version | grep -oP '\d+\.\d+\.\d+')
-            echo "✅ Docker 已安装 (v$docker_version)"
-        fi
-
-        # 检查服务状态（一次性迁移容器不在清单内）
-        local services=("sisys-redis" "sisys-postgres" "sisys-qdrant" "sisys-minio" "sisys-neo4j" "sisys-rabbitmq" "sisys-app" "sisys-traefik")
-        for service in "${services[@]}"; do
-            if grep -qx "$service" <<< "$running"; then
-                local service_name="${service#sisys-}"
-                echo "✅ $service_name 已运行"
-            fi
-        done
-
-        echo
-        echo "所有组件已是最新状态，无需操作。"
-        echo
-        echo "如需升级，请执行: sisys-upgrade.sh"
-        echo "如需重新安装，请执行: sisys-reinstall.sh"
-        exit 0
+    if ! grep -qx "sisys-app" <<< "$running"; then
+        return 0
     fi
+    echo -e "${GREEN}=== 当前 SISYS 状态 ===${NC}"
+
+    # 检查 Docker（版本取不到时打印「未知」，不让管道的退出码中止脚本）
+    if command -v docker &>/dev/null; then
+        local docker_version
+        docker_version=$(docker --version 2>/dev/null | grep -oP '\d+\.\d+\.\d+' || echo "未知")
+        echo "✅ Docker 已安装 (v$docker_version)"
+    fi
+
+    # 列出服务状态（一次性迁移容器不在清单内）
+    local services=("sisys-redis" "sisys-postgres" "sisys-qdrant" "sisys-minio" "sisys-neo4j" "sisys-rabbitmq" "sisys-app" "sisys-traefik")
+    local service all_running=true
+    for service in "${services[@]}"; do
+        local service_name="${service#sisys-}"
+        if [[ "$(container_state "$service")" == running\|* ]]; then
+            echo "✅ $service_name 已运行"
+        else
+            echo "❌ $service_name 未运行"
+            all_running=false
+        fi
+    done
+
+    # 已安装的口径与安装流程一致：八个长驻容器全部在运行且健康。刚安装完就重跑时容器还在 starting——
+    # 都在运行才等（等到健康或超时）；有容器未运行则不等待：停止的容器不会自己变健康
+    if [ "$all_running" = true ]; then
+        wait_services_healthy "${services[@]}"
+    fi
+    local not_healthy
+    not_healthy="$(services_not_healthy "${services[@]}")"
+    if [ -n "$not_healthy" ]; then
+        echo
+        echo -e "${RED}SISYS 已安装，但以下容器未运行或未健康:${NC}"
+        for service in $not_healthy; do
+            echo -e "${RED}  - $service（状态: $(container_state "$service")）${NC}"
+        done
+        echo
+        echo "请执行 sudo bash tests/verify_install.sh 复核全部检查项，或 sudo docker logs <容器名> 查看日志。"
+        echo "如需修复，请先执行 sudo docker compose -f $COMPOSE_FILE down 再重新安装。"
+        exit 1
+    fi
+
+    echo
+    echo "所有组件已是最新状态，无需操作。"
+    echo
+    echo "如需升级，请执行: sisys-upgrade.sh"
+    echo "如需重新安装，请执行: sisys-reinstall.sh"
+    exit 0
 }
 
 # ===========================================================================

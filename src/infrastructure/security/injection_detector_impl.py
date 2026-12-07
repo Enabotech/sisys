@@ -11,7 +11,9 @@
   每条特征同时覆盖「单元重复」与「单起点长填充」，覆盖断言把语料绑定到特征清单）
 
 证据口径：``original_input`` 是以命中起点为锚的片段——自其前至多 64 字符处起、至多 200 字符，必含命中起点；
-命中不超过 200 字符时上文让位、完整命中入窗（命中更长则无上文、只含其开头）。
+命中不超过 200 字符时上文让位、完整命中入窗（命中更长则无上文、只含其开头）。窗口左缘落在凭据类参数
+（``api_key=``、``access_token=`` 这一类）的名里或值里时吸附到命中之前的下一个分隔符——脱敏靠「参数名=」
+识别，残缺的名或值它认不出来，残缺片段不得入窗；非凭据类参数、路径与请求头值的上文照旧保留。
 ``rule`` 细化到具体特征（类内多条特征可辨识）——二者只进拒绝日志，不进响应。
 
 编码变体（查询串按表单规则、至多两层）的解码由接口层适配器在构造检视目标时完成，本检测器只做匹配。
@@ -21,6 +23,7 @@ from __future__ import annotations
 
 import re
 
+from src.domain.exceptions import is_sensitive_query_param_name
 from src.domain.ports.injection_detector import InjectionDetectorPort
 from src.domain.value_objects.api_security_result import InjectionDetectionResult
 
@@ -48,6 +51,27 @@ _XSS_JAVASCRIPT_URI = re.compile(r"\bjavascript\s*:", re.IGNORECASE)
 _COMMAND_SUBSTITUTION = re.compile(r"\$\([^)]{0,%d}\)" % _COMMAND_SUBSTITUTION_BODY_LIMIT)
 
 _PATH_TRAVERSAL_DOTDOT = re.compile(r"\.\./|\.\.\\")
+
+
+def _evidence_start(target: str, match_start: int, context_chars: int) -> int:
+    """证据窗口的起点：命中起点之前至多 context_chars 个字符；左缘落在凭据类参数的段内时吸附.
+
+    「段」指上一个 `&`/`?` 到下一个 `&` 之间的「名=值」；参数名取段起点到首个 `=` 的文本。
+    吸附去向是命中之前的下一个 `&`——命中之前没有分隔符（命中就在这个凭据参数的值里）则从命中起点起。
+    """
+    start = max(0, match_start - context_chars)
+    if start == 0:
+        return 0
+    segment_start = max(target.rfind("&", 0, start), target.rfind("?", 0, start)) + 1
+    if segment_start == start:
+        return start
+    segment_end = target.find("&", segment_start)
+    segment = target[segment_start:] if segment_end == -1 else target[segment_start:segment_end]
+    name, separator, _ = segment.partition("=")
+    if not separator or not is_sensitive_query_param_name(name):
+        return start
+    following = target.find("&", start, match_start)
+    return following if following != -1 else match_start
 
 
 class RegexInjectionDetector(InjectionDetectorPort):
@@ -87,7 +111,7 @@ class RegexInjectionDetector(InjectionDetectorPort):
             未命中时 detected=False；命中时 detected=True、injection_type 为 sql / xss / command /
             path_traversal 之一、rule 为具体特征标识（如 sql/time_based）、severity="high"、
             original_input 为以命中起点为锚的证据片段（至多 200 字符、必含命中起点；命中不超过 200 字符时
-            含完整命中）、sanitized_input 为空
+            含完整命中；左缘落在凭据类参数段内时吸附到参数边界）、sanitized_input 为空
         """
         for target in targets:
             for rule, injection_type, pattern in self.FEATURES:
@@ -97,7 +121,7 @@ class RegexInjectionDetector(InjectionDetectorPort):
                 # 上文让位于命中本身：命中不超过上限时完整入窗（命中更长则无上文、只含其开头）
                 match_length = match.end() - match.start()
                 context_chars = min(_EVIDENCE_CONTEXT_CHARS, max(0, _EVIDENCE_LIMIT - match_length))
-                window_start = max(0, match.start() - context_chars)
+                window_start = _evidence_start(target, match.start(), context_chars)
                 return InjectionDetectionResult(
                     detected=True,
                     injection_type=injection_type,

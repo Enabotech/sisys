@@ -10,19 +10,41 @@ from __future__ import annotations
 import re
 from typing import Any
 
-# URL query 参数中敏感字段脱敏正则（覆盖 api_key / api-key / token / apikey 等常见命名）
-_REDACT_URL_PARAM_RE = re.compile(r"([?&](?:api[-_]?key|token|apikey|secret|password)=)([^&]+)", re.IGNORECASE)
+# 凭据类 query 参数名的集合（唯一事实源——脱敏正则与名称谓词共用）：名称后必须紧跟 `=`，分隔符取 `[-_.]?`。
+# 不带前缀的 `key` 不收——它是常见的对象标识参数（如 ?key=reports/2026.pdf），收了会把错误上下文里的非凭据参数一并抹掉
+_SENSITIVE_PARAM_NAME = (
+    r"(?:api|access|secret|private|client|signing)[-_.]?key"
+    r"|api[-_.]?secret"
+    r"|(?:access|refresh|id|auth|session|api|bearer)?[-_.]?token"
+    r"|(?:client[-_.]?)?secret"
+    r"|(?:password|passwd|pwd)"
+    r"|(?:sig|signature)"
+    r"|jwt"
+    r"|bearer"
+    r"|authorization"
+    r"|x[-_.]?amz[-_.]?(?:signature|credential|security[-_.]?token)"
+    r"|aws[-_.]?access[-_.]?key(?:[-_.]?id)?"
+)
+_SENSITIVE_PARAM_NAME_RE = re.compile(_SENSITIVE_PARAM_NAME, re.IGNORECASE)
+# URL query 参数中敏感字段的脱敏正则：锚定行首或分隔符 [?&]——查询串形态的文本没有前导 `?`，
+# 首个参数只有行首这一种锚点（网关的注入证据即此形态）
+_REDACT_URL_PARAM_RE = re.compile(r"((?:^|[?&])(" + _SENSITIVE_PARAM_NAME + r")=)([^&]+)", re.IGNORECASE)
 _REDACT_URL_PARAM_REPLACEMENT = r"\1***REDACTED***"
 
 
 def redact_url_sensitive_params(text: str) -> str:
     """脱敏任意文本中 URL 敏感 query 参数（?api_key=xxx → ?api_key=***REDACTED***）
 
-    与 _redact_url_value 的差异：不要求整串以 http(s):// 开头——正则锚定
-    [?&]param= 结构，对嵌入文本中的 URL 同样安全（用于事件 error_message 等
+    与 _redact_url_value 的差异：不要求整串以 http(s):// 开头——正则锚定行首或 [?&]param= 结构，
+    对嵌入文本中的 URL 与不带前导 `?` 的查询串同样安全（用于事件 error_message、网关注入证据等
     自由文本通道，R2-2-C7/H7）。与 to_dict() 共用同一编译正则（脱敏策略 SSOT）。
     """
     return _REDACT_URL_PARAM_RE.sub(_REDACT_URL_PARAM_REPLACEMENT, text)
+
+
+def is_sensitive_query_param_name(name: str) -> bool:
+    """判断 query 参数名是否属于凭据类（名称集合与脱敏正则同源；供证据窗口的吸附判定复用）."""
+    return _SENSITIVE_PARAM_NAME_RE.fullmatch(name) is not None
 
 
 def _redact_url_value(value: Any) -> Any:
@@ -108,4 +130,4 @@ class DomainError(Exception):
 # 向后兼容别名：旧代码可使用 BaseException 引用 DomainError
 BaseException = DomainError
 
-__all__ = ["DomainError", "BaseException", "redact_url_sensitive_params"]
+__all__ = ["DomainError", "BaseException", "is_sensitive_query_param_name", "redact_url_sensitive_params"]

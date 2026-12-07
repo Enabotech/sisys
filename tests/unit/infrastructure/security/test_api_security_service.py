@@ -376,6 +376,25 @@ class TestInjectionEvidence:
         assert exc_info.value.rule == "xss"
         assert exc_info.value.evidence == ""
 
+    @pytest.mark.parametrize(
+        ("evidence", "expected"),
+        [
+            ("api_key=v-SECRET-777&q=<script>alert(1)</script>", "api_key=***REDACTED***&q=<script>alert(1)</script>"),
+            ("access_token=v-TOKEN&q=' or 1=1", "access_token=***REDACTED***&q=' or 1=1"),
+            ("refresh_token=v-REFRESH&sig=v-SIG&q=x", "refresh_token=***REDACTED***&sig=***REDACTED***&q=x"),
+        ],
+        ids=["first-param", "access-token", "refresh-and-signature"],
+    )
+    async def test_credentials_in_evidence_are_redacted(self, evidence: str, expected: str) -> None:
+        """证据里的凭据类参数全部脱敏——查询串检视目标没有前导 `?`，首个参数靠行首形态识别."""
+        harness = _Harness()
+        harness.injection_detector.inspect.return_value = InjectionDetectionResult(
+            detected=True, injection_type="sql", rule="sql/tautology", original_input=evidence
+        )
+        with pytest.raises(GatewayInjectionDetectedError) as exc_info:
+            await harness.service().evaluate(_authenticated_request("/api/v1/search"), harness.authenticate)
+        assert exc_info.value.evidence == expected
+
 
 class TestAuthenticationAndRoles:
     """认证恰一次、异常透传、角色路由与缺省规则."""

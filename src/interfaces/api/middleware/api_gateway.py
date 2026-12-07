@@ -53,6 +53,10 @@ MAX_HEADER_COUNT = 100
 MAX_HEADERS_TOTAL_BYTES = 16 * 1024
 _LOG_PATH_LIMIT = 512
 _LOG_EVIDENCE_LIMIT = 200
+_LOG_REQUEST_ID_LIMIT = 128
+# X-Forwarded-For 的链长上限：正常部署只有几跳；超长链只会来自构造请求——体量上限（16 KiB）内仍可塞进约 4000 项，
+# 解析它同步占用事件循环且发生在限流之前
+MAX_FORWARDED_FOR_ENTRIES = 32
 _INSPECTION_EXEMPT_HEADERS = frozenset({"authorization", "cookie"})
 _FALLBACK_WARNING_INTERVAL_SECONDS = 60.0
 _fallback_warning_at: dict[str, float] = {}
@@ -117,8 +121,8 @@ def format_rejection_log(
 ) -> str:
     """格式化拒绝日志：六个基础字段 + 注入出口的命中特征与证据，不含令牌与 Cookie.
 
-    路径截断至 512 字符；路径与客户端地址都转义控制字符（规范 IP 上是空操作）；证据加引号并截断至 200 字符，
-    引号与反斜杠先行转义，免得证据里的字符破坏日志的字段结构或伪造日志行。
+    取自请求的三个字段（请求 ID、路径、证据）截断后加引号输出——请求 ID 最长 128、路径 512、证据 200，
+    引号内转义反斜杠、双引号与控制字符；客户端地址是规范 IP，只转义控制字符、不加引号。
 
     Args:
         request_id: 请求追踪标识
@@ -135,11 +139,10 @@ def format_rejection_log(
     """
     detail = f" rule={rule}" if rule else ""
     if evidence:
-        quoted = evidence[:_LOG_EVIDENCE_LIMIT].replace("\\", "\\\\").replace('"', '\\"')
-        detail += f' evidence="{_escape(quoted)}"'
+        detail += f" evidence={_quoted(evidence, _LOG_EVIDENCE_LIMIT)}"
     return (
-        f"Gateway rejected request request_id={request_id} code={code} method={method} "
-        f"path={_escape(path[:_LOG_PATH_LIMIT])} client={_escape(client_ip)} stage={stage}{detail}"
+        f"Gateway rejected request request_id={_quoted(request_id, _LOG_REQUEST_ID_LIMIT)} code={code} method={method} "
+        f"path={_quoted(path, _LOG_PATH_LIMIT)} client={_escape(client_ip)} stage={stage}{detail}"
     )
 
 
@@ -149,6 +152,16 @@ _CONTROL_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 def _escape(value: str) -> str:
     """转义控制字符（防日志注入）；可打印字符（含中文）原样保留."""
     return "".join(ch if ch.isprintable() else _CONTROL_ESCAPES.get(ch, f"\\x{ord(ch):02x}") for ch in value)
+
+
+def _quoted(value: str, limit: int) -> str:
+    """外部取值的日志字段：截断 → 转义反斜杠、双引号与控制字符 → 加双引号.
+
+    只转义控制字符不够——空格会被保留，含空格的请求 ID 或解码后含空格的路径能在单行里伪造出
+    别的字段；加引号后字段边界不再有歧义。
+    """
+    escaped = value[:limit].replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{_escape(escaped)}"'
 
 
 def _to_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
@@ -175,7 +188,8 @@ def resolve_client_ip(peer_host: str | None, forwarded_for: list[str], trusted_p
     """解析客户端地址（AC-6）
 
     信任判定与返回的地址都基于跳地址本身：IPv4 映射地址归一为 IPv4，IPv6 不折叠 /64
-    （折叠是限流键的口径，由网关服务在拼键时做）。
+    （折叠是限流键的口径，由网关服务在拼键时做）。转发链的非空项超过 MAX_FORWARDED_FOR_ENTRIES 时
+    按整链不可信处理。
 
     Args:
         peer_host: 直连对端地址（scope["client"] 的首项；None 表示非 IP 对端）
@@ -198,8 +212,13 @@ def resolve_client_ip(peer_host: str | None, forwarded_for: list[str], trusted_p
     joined = ",".join(forwarded_for)
     if joined.strip(" \t") == "":
         return str(peer)
+    items = joined.split(",")
+    # 链长上限：超长链只会来自构造请求——按整链不可信处理，不为它逐项解析
+    if sum(1 for item in items if item.strip(" \t")) > MAX_FORWARDED_FOR_ENTRIES:
+        _warn_fallback(str(peer))
+        return fallback
     parsed: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
-    for item in joined.split(","):
+    for item in items:
         item = item.strip(" \t")
         if not item:
             _warn_fallback(str(peer))
@@ -380,7 +399,7 @@ class ApiGatewayMiddleware(BaseHTTPMiddleware):
                 content={"error": {"code": "EXCEPTION_999", "message": "Internal server error"}, "request_id": request_id},
                 headers={"X-Error-Code": "EXCEPTION_999"},
             )
-            logger.exception("Gateway unexpected error (request_id=%s)", request_id)
+            logger.exception("Gateway unexpected error (request_id=%s)", _quoted(request_id, _LOG_REQUEST_ID_LIMIT))
             if metrics is not None:
                 metrics.record_exception(type(exc).__name__, None)
         logger.warning(

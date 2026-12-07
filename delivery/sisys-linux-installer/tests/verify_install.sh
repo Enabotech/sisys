@@ -61,6 +61,12 @@ QDRANT_PORT="${QDRANT_PORT:-6333}"
 MINIO_API_PORT="${MINIO_API_PORT:-9000}"
 NEO4J_PORT="${NEO4J_PORT:-7687}"
 
+# Docker 守护进程不可达时，后面的每一项都会报成「容器未运行」——先指明真实原因
+if ! docker info >/dev/null 2>&1; then
+    echo -e "${RED}❌ 无法连接 Docker 守护进程（docker info 失败）。请确认 Docker 已启动，或用 sudo 运行本脚本${NC}"
+    exit 1
+fi
+
 # 验证函数
 check_service() {
     # $1=容器名 $2=描述：容器在运行，且 Docker 健康状态恰为 healthy（精确相等——unhealthy 含 healthy 子串；
@@ -108,14 +114,14 @@ check_service "sisys-rabbitmq" "RabbitMQ"
 check_service "sisys-app" "SISYS App"
 check_service "sisys-traefik" "Traefik"
 
-# 数据库迁移一次性容器：已退出且退出码为 0
+# 数据库迁移一次性容器：已退出且退出码为 0（仍在运行时 Docker 的退出码就是 0——必须同时看运行状态）
 echo -n "检查数据库迁移... "
-MIGRATE_EXIT="$(docker inspect --format '{{.State.ExitCode}}' sisys-migrate 2>/dev/null || echo "unknown")"
-if [ "$MIGRATE_EXIT" = "0" ]; then
-    echo -e "${GREEN}✅ 迁移完成（退出码 0）${NC}"
+MIGRATE_STATE="$(docker inspect --format '{{.State.Status}}|{{.State.ExitCode}}' sisys-migrate 2>/dev/null || echo "unknown|unknown")"
+if [ "$MIGRATE_STATE" = "exited|0" ]; then
+    echo -e "${GREEN}✅ 迁移完成（已退出，退出码 0）${NC}"
     PASS_COUNT=$((PASS_COUNT + 1))
 else
-    echo -e "${RED}❌ 迁移未成功（退出码 ${MIGRATE_EXIT}）。日志: docker logs sisys-migrate${NC}"
+    echo -e "${RED}❌ 迁移未成功（状态 ${MIGRATE_STATE%%|*}，退出码 ${MIGRATE_STATE#*|}）。日志: docker logs sisys-migrate${NC}"
     FAIL_COUNT=$((FAIL_COUNT + 1))
 fi
 
@@ -164,9 +170,10 @@ else
     FAIL_COUNT=$((FAIL_COUNT + 1))
 fi
 
-# Neo4j Bolt 端口 (P2-14: 使用 /dev/tcp 替代 nc)
+# Neo4j Bolt 端口 (P2-14: 使用 /dev/tcp 替代 nc；写 127.0.0.1 而非 localhost——compose 把它绑在 127.0.0.1，
+# bash 的 /dev/tcp 不做地址族回退，localhost 先解析到 ::1 的环境里会误报端口不可达)
 echo -n "检查 Neo4j Bolt 端口... "
-if (echo > /dev/tcp/localhost/${NEO4J_PORT}) 2>/dev/null; then
+if (echo > /dev/tcp/127.0.0.1/${NEO4J_PORT}) 2>/dev/null; then
     echo -e "${GREEN}✅ 端口可达${NC}"
     PASS_COUNT=$((PASS_COUNT + 1))
 else

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -900,7 +901,7 @@ class TestRejectionLogging:
         messages = [record.getMessage() for record in caplog.records]
         assert len(messages) == 1, name
         message = messages[0]
-        for field in ("request_id=unknown", error_code, "GET", _PROBE_PATH, _UNTRUSTED_PEER, f"stage={stage}"):
+        for field in ('request_id="unknown"', error_code, "GET", f'path="{_PROBE_PATH}"', _UNTRUSTED_PEER, f"stage={stage}"):
             assert field in message, (name, field)
         assert "secret-token" not in message
         assert "secret-cookie" not in message
@@ -933,7 +934,7 @@ class TestRejectionLogging:
         with caplog.at_level(logging.WARNING, logger="src.interfaces.api.middleware.api_gateway"):
             await harness.request(long_path)
         message = caplog.records[0].getMessage()
-        assert f"path={long_path[:512]} client=" in message, "路径恰为前 512 字符"
+        assert f'path="{long_path[:512]}" client=' in message, "路径恰为前 512 字符"
 
     def test_log_formatter_escapes_control_characters_and_truncates(self) -> None:
         """日志格式化函数：路径截断至 512 并转义控制字符（直测——httpx 对非打印 ASCII 的 URL 直接抛错）."""
@@ -947,13 +948,79 @@ class TestRejectionLogging:
             client_ip="10.0.0.1",
             stage="path_validation",
         )
-        assert "\\x00" in formatted
-        assert "\\r\\n" in formatted
+        assert 'path="/api/v1/x\\x00y\\r\\nforged"' in formatted
         assert "\x00" not in formatted
         assert "\r" not in formatted and "\n" not in formatted
         long = "/" + "a" * 600
         truncated = format_rejection_log(request_id="r", code="c", method="GET", path=long, client_ip="10.0.0.1", stage="s")
-        assert f"path={long[:512]} client=" in truncated, "路径恰为前 512 字符"
+        assert f'path="{long[:512]}" client=' in truncated, "路径恰为前 512 字符"
+
+    def test_log_formatter_quotes_external_values_so_spaces_cannot_forge_fields(self) -> None:
+        """外部取值的三个字段加引号：含空格的请求 ID 与解码后含空格的路径不能在单行里伪造字段."""
+        from src.interfaces.api.middleware.api_gateway import format_rejection_log
+
+        formatted = format_rejection_log(
+            request_id="a code=FAKE method=POST stage=ok",
+            code="EXCEPTION_502",
+            method="GET",
+            path="/x%20code=FAKE2",
+            client_ip="10.0.0.1",
+            stage="path_validation",
+        )
+        assert formatted == (
+            'Gateway rejected request request_id="a code=FAKE method=POST stage=ok" code=EXCEPTION_502 method=GET '
+            'path="/x%20code=FAKE2" client=10.0.0.1 stage=path_validation'
+        )
+
+    def test_log_formatter_escapes_quotes_and_backslashes_inside_quoted_fields(self) -> None:
+        """引号内的双引号与反斜杠被转义：字段不能被提前闭合、转义序列不能被借来伪造内容."""
+        from src.interfaces.api.middleware.api_gateway import format_rejection_log
+
+        formatted = format_rejection_log(
+            request_id='a"b\\c',
+            code="EXCEPTION_503",
+            method="GET",
+            path="/x",
+            client_ip="10.0.0.1",
+            stage="injection_detection",
+            rule="sql/tautology",
+            evidence='q=" UNION SELECT 1\\',
+        )
+        assert 'request_id="a\\"b\\\\c" code=' in formatted
+        assert ' evidence="q=\\" UNION SELECT 1\\\\"' in formatted
+
+    def test_log_formatter_bounds_a_huge_request_id(self) -> None:
+        """8 KiB 的请求 ID：引号内恰为前 128 字符，日志行有界."""
+        from src.interfaces.api.middleware.api_gateway import format_rejection_log
+
+        formatted = format_rejection_log(
+            request_id="A" * 8192, code="EXCEPTION_205", method="GET", path="/x", client_ip="10.0.0.1", stage="authentication"
+        )
+        quoted = re.search(r'request_id="([^"]*)"', formatted)
+        assert quoted is not None and quoted.group(1) == "A" * 128
+        assert len(formatted) < 400
+
+    async def test_internal_error_logs_a_quoted_request_id(self, caplog: pytest.LogCaptureFixture) -> None:
+        """500 兜底分支走 logger.exception（非领域异常不进拒绝日志的格式化函数）：请求 ID 同样加引号."""
+        from starlette.middleware.base import BaseHTTPMiddleware
+
+        class _RequestId(BaseHTTPMiddleware):
+            async def dispatch(self, request: Request, call_next: Any) -> Any:
+                request.state.request_id = "x code=FAKE method=POST"
+                return await call_next(request)
+
+        harness = _Harness()
+        harness.service.evaluate.side_effect = RuntimeError("boom")
+        app = harness.app()
+        app.add_middleware(_RequestId)
+        with caplog.at_level(logging.ERROR, logger="src.interfaces.api.middleware.api_gateway"):
+            async with httpx.AsyncClient(
+                transport=ASGITransport(app=app, client=(_UNTRUSTED_PEER, 40000)), base_url="http://testserver"
+            ) as client:
+                response = await client.get(_PROBE_PATH)
+        assert response.status_code == 500
+        messages = [record.getMessage() for record in caplog.records]
+        assert messages == ['Gateway unexpected error (request_id="x code=FAKE method=POST")'], messages
 
     async def test_injection_rejection_logs_rule_and_escaped_evidence(self, caplog: pytest.LogCaptureFixture) -> None:
         """注入拒绝：日志带特征级 rule 与加引号、转义控制字符的证据片段；证据不进响应体."""
@@ -991,6 +1058,23 @@ class TestRejectionLogging:
         )
         assert "client=peer\\x1b[31m" in formatted
         assert "\x1b" not in formatted
+
+
+class TestForwardedChainLimit:
+    """转发链长上限：链只当短清单处理."""
+
+    def test_chain_at_the_limit_is_resolved(self) -> None:
+        """32 项的链照常自右向左解析."""
+        chain = ", ".join(["203.0.113.9"] * 32)
+        assert _resolve("10.9.9.71", [chain], ("10.0.0.0/8",)) == "203.0.113.9"
+
+    def test_chain_longer_than_the_limit_falls_back(self, caplog: pytest.LogCaptureFixture) -> None:
+        """33 项的链按整链不可信处理（0.0.0.0 加限频告警）——正常部署的链只有几跳，
+        超长链只会来自构造请求，而解析它的同步耗时发生在限流之前."""
+        chain = ", ".join(["203.0.113.9"] * 33)
+        with caplog.at_level(logging.WARNING, logger="src.interfaces.api.middleware.api_gateway"):
+            assert _resolve("10.9.9.72", [chain], ("10.0.0.0/8",)) == "0.0.0.0"
+        assert any("10.9.9.72" in record.getMessage() for record in caplog.records)
 
 
 class TestAuthContextRestore:

@@ -365,6 +365,28 @@ class TestTableValidation:
             assert exc_info.value.code == "EXCEPTION_101"
             assert field in str(exc_info.value.message)
 
+    @pytest.mark.parametrize(
+        ("field", "exempt_tier"),
+        [("rate_limit_tier", RateLimitTier.EXEMPT), ("body_limit_tier", BodyLimitTier.EXEMPT)],
+        ids=["rate-limit-tier", "body-limit-tier"],
+    )
+    def test_exempt_tier_without_exempt_flag_is_rejected(self, field: str, exempt_tier: Any) -> None:
+        """层级为 EXEMPT 而规则未标 exempt → ConfigurationError（否则网关服务静默落到 IP 层与标准上限）."""
+        with pytest.raises(ConfigurationError) as exc_info:
+            _table(_rule(rule_id="silently-degraded", **{field: exempt_tier}))
+        assert exc_info.value.code == "EXCEPTION_101"
+        assert "exempt" in str(exc_info.value.message)
+        assert exc_info.value.context["rule_id"] == "silently-degraded"
+
+    def test_exempt_rule_may_carry_exempt_tiers(self) -> None:
+        """标了 exempt 的规则取 EXEMPT 层级是合法组合（缺省表的健康与指标规则即此形态）."""
+        table = _table(
+            _rule(
+                rule_id="probe-exempt", exempt=True, rate_limit_tier=RateLimitTier.EXEMPT, body_limit_tier=BodyLimitTier.EXEMPT
+            )
+        )
+        assert table.resolve("GET", "/probe").rule_id == "probe-exempt"
+
     @pytest.mark.parametrize("field", ["access", "match"])
     def test_invalid_enum_value_raises_configuration_error(self, field: str) -> None:
         """访问级别或匹配方式不是对应枚举成员 → ConfigurationError."""

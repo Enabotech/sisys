@@ -270,6 +270,33 @@ class TestEvidenceWindow:
         assert len(hit) == 300
         assert result.original_input == hit[:200]
 
+    async def test_window_cut_inside_a_credential_parameter_snaps_to_the_next_delimiter(self) -> None:
+        """窗口左缘落在凭据类参数的名里或值里：吸附到命中之前的下一个分隔符，残缺的密钥片段不入证据
+        （脱敏靠「参数名=」识别，名被切掉或值被截断时都认不出来）."""
+        name_cut = "api_key=SK-LEFTCUT-0123456789&b=1&c=xxx&d=" + "e" * 26 + "' or 1=1"
+        value_cut = "?a=1&refresh_token=" + "R" * 70 + "&b=" + "e" * 20 + "' or 1=1"
+        for target in (name_cut, value_cut):
+            delimiter_at = target.index("&b=")
+            naive_start = target.index("' or 1=1") - 64
+            assert 0 < naive_start < delimiter_at, "样本构造：朴素窗口起点应落在凭据参数的段内"
+            result = await _inspect((target,))
+            assert result.detected is True
+            assert result.original_input == target[delimiter_at:], target
+            assert "SK-LEFTCUT" not in result.original_input and "RRRR" not in result.original_input
+
+    async def test_match_inside_a_credential_parameter_starts_the_evidence_at_the_hit(self) -> None:
+        """命中落在凭据类参数自己的值里、之前没有分隔符：证据从命中起点起，不带残缺的值."""
+        target = "access_token=" + "T" * 100 + "' or 1=1&z=1"
+        result = await _inspect((target,))
+        assert result.original_input == "' or 1=1&z=1"
+
+    async def test_window_cut_inside_a_non_credential_parameter_keeps_the_context(self) -> None:
+        """非凭据类参数的段不被吸附：窗口照旧取命中之前 64 字符的上文（脱敏本就不处理它们，保留排障信息）."""
+        target = "?x=" + "y" * 70 + "&b=" + "e" * 20 + "' or 1=1"
+        result = await _inspect((target,))
+        assert result.original_input == target[32:]
+        assert result.original_input.startswith("y")
+
     @pytest.mark.parametrize(
         ("target", "rule"),
         [

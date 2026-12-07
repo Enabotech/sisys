@@ -32,6 +32,7 @@ from src.domain.exceptions.archive_exceptions import (
 from src.domain.exceptions.base_exceptions import (  # BaseException 是向后兼容别名
     BaseException,
     DomainError,
+    is_sensitive_query_param_name,
     redact_url_sensitive_params,
 )
 from src.domain.exceptions.business_exceptions import (
@@ -228,6 +229,7 @@ __all__ = [
     "DomainError",
     "BaseException",  # 向后兼容别名
     "redact_url_sensitive_params",  # URL 敏感 query 参数脱敏（事件/日志自由文本通道）
+    "is_sensitive_query_param_name",  # 凭据类 query 参数名的判定（与脱敏正则同源）
     # 系统级异常
     "SystemException",
     "ConfigurationError",

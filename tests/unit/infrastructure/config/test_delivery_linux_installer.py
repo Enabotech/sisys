@@ -320,13 +320,19 @@ _REWRITTEN_ANCHORS: tuple[str, ...] = (
 
 # 替身函数体（fixture 拼成 ``名称() { 函数体 }`` 写入 stubs.sh，先于加载副本 source）：函数优先于 PATH 查找，
 # 命令替换、管道与 ``( … ) &`` 子 shell 均继承；函数体内不得用 exit / exec（会结束承载安装脚本的 bash）。
-# sudo 原样执行其后的命令（真实 sudo 的 secure_path 不继承测试 PATH）；sleep 立即返回；
-# at 吞掉调度；hostname / openssl / ss / ip / docker 由用例经 STUB_* 环境变量定制
-# （docker 的健康状态按容器名区分：STUB_DOCKER_UNHEALTHY 列出的容器名回 unhealthy，其余取 STUB_DOCKER_HEALTH；
-# `docker port` 按 STUB_DOCKER_PORT 输出、STUB_DOCKER_PORT_RC 非零模拟容器不存在；`docker exec` 回组件探测的应答）
+# sudo 原样执行其后的命令（真实 sudo 的 secure_path 不继承测试 PATH）；sleep 立即返回（STUB_SLEEP_RC 非空时
+# 以该码返回，模拟被信号打断）；at 吞掉调度；hostname / openssl / ss / ip / docker / curl 由用例经 STUB_* 定制。
+# docker：`--version` 恒有应答；`info` 在 STUB_DOCKER_INFO_FAIL 非空时失败；`inspect` 的组合格式
+# 「运行状态|健康状态」按 STUB_DOCKER_UNHEALTHY 点名回 unhealthy、运行状态与 `ps` 清单对齐（清单非空且不含该容器
+# 即 exited——停止的容器保留陈旧的 healthy，其余取 STUB_DOCKER_HEALTH / STUB_DOCKER_STATUS）；迁移容器的
+# 「运行状态|退出码」取 STUB_DOCKER_MIGRATE_STATUS / STUB_DOCKER_MIGRATE_EXIT；`logs` 在 STUB_DOCKER_LOGS_RAW
+# 非空时不带尾换行；`port` 按 STUB_DOCKER_PORT 输出、STUB_DOCKER_PORT_RC 非零模拟容器不存在；`exec` 回组件探测的应答
 _STUBS: dict[str, str] = {
     "sudo": '"$@"',
-    "sleep": "return 0",
+    "sleep": (
+        'if [ -n "${STUB_SLEEP_MARKER:-}" ]; then : > "$PWD/.slept"; fi\n'
+        'if [ -n "${STUB_SLEEP_RC:-}" ]; then return "$STUB_SLEEP_RC"; fi\nreturn 0'
+    ),
     "at": 'cat >/dev/null\necho "stub: scheduled"\nreturn 0',
     "hostname": (
         'if [ "$1" = "-I" ]; then printf "%s\\n" "${STUB_HOSTNAME_I:-192.168.1.10 10.0.0.5}"; else echo stubhost; fi\n'
@@ -349,6 +355,9 @@ _STUBS: dict[str, str] = {
     "docker": (
         'echo "docker $*" >> "$PWD/docker.calls"\n'
         'case " $* " in\n'
+        '  *" --version "*) echo "Docker version 27.0.1, build 1234" ;;\n'
+        '  *" info "*)\n'
+        '    if [ -n "${STUB_DOCKER_INFO_FAIL:-}" ]; then echo "Cannot connect to the Docker daemon" >&2; return 1; fi ;;\n'
         '  *" network inspect "*)\n'
         '    if [ -n "${STUB_DOCKER_NETWORK:-}" ]; then printf "%s\\n" "$STUB_DOCKER_NETWORK"; '
         'else echo "Error: No such network" >&2; return 1; fi ;;\n'
@@ -361,14 +370,25 @@ _STUBS: dict[str, str] = {
         '  *" inspect "*)\n'
         '    if [[ " $* " == *"sisys-migrate"* ]] && [ "${STUB_DOCKER_MIGRATE_EXISTS:-1}" = "0" ]; then '
         'echo "No such object" >&2; return 1; fi\n'
-        '    if [[ " $* " == *"{{.State.Health.Status}}"* ]]; then\n'
+        '    if [[ " $* " == *"{{.State.Status}}|{{.State.ExitCode}}"* ]]; then\n'
+        '      echo "${STUB_DOCKER_MIGRATE_STATUS:-exited}|${STUB_DOCKER_MIGRATE_EXIT:-0}";\n'
+        '    elif [[ " $* " == *"{{.State.Status}}|{{.State.Health.Status}}"* ]]; then\n'
+        '      local target="${*: -1}" state="${STUB_DOCKER_STATUS:-running}"\n'
+        '      if [ -n "${STUB_DOCKER_PS:-}" ] && ! grep -qx "$target" <<< "$STUB_DOCKER_PS"; then state=exited; fi\n'
+        '      if [ "$target" = "${STUB_DOCKER_STARTING_ONCE:-}" ] && [ ! -f "$PWD/.slept" ]; then\n'
+        '        echo "running|starting"; return 0; fi\n'
         '      case " ${STUB_DOCKER_UNHEALTHY:-} " in\n'
-        '        *" ${*: -1} "*) echo unhealthy ;;\n'
-        '        *) echo "${STUB_DOCKER_HEALTH:-healthy}" ;;\n'
+        '        *" $target "*) echo "$state|unhealthy" ;;\n'
+        '        *) echo "$state|${STUB_DOCKER_HEALTH:-healthy}" ;;\n'
         "      esac\n"
+        '    elif [[ " $* " == *"{{.State.Health.Status}}"* ]]; then\n'
+        '      case " ${STUB_DOCKER_UNHEALTHY:-} " in *" ${*: -1} "*) echo unhealthy ;; '
+        '*) echo "${STUB_DOCKER_HEALTH:-healthy}" ;; esac\n'
         '    elif [[ " $* " == *"{{.State.ExitCode}}"* ]]; then echo "${STUB_DOCKER_MIGRATE_EXIT:-0}";\n'
         '    else echo "${STUB_DOCKER_MIGRATE_STATUS:-exited}"; fi ;;\n'
-        '  *" logs "*) printf "%s\\n" "${STUB_DOCKER_LOGS:-migration log line}" ;;\n'
+        '  *" logs "*)\n'
+        '    if [ -n "${STUB_DOCKER_LOGS_RAW:-}" ]; then printf "%s" "${STUB_DOCKER_LOGS:-migration log line}"; '
+        'else printf "%s\\n" "${STUB_DOCKER_LOGS:-migration log line}"; fi ;;\n'
         '  *" exec "*)\n'
         '    case " $* " in *" sisys-redis "*) echo PONG ;; '
         '*) echo "/var/run/postgresql:5432 - accepting connections" ;; esac ;;\n'
@@ -753,6 +773,80 @@ class TestPortAvoidance:
         assert "两两不同" in combined, combined
         assert "JWT_SECRET_KEY" not in _dotenv_of(installer_dir), "重复端口中止前不得补缺"
 
+    @pytest.mark.parametrize(
+        "value",
+        ["abc", "8080abc", "-1", "70000", "0", "0080", '" 9001 "'],
+        ids=["letters", "digits-and-letters", "negative", "above-65535", "zero", "leading-zero", "quoted-with-spaces"],
+    )
+    def test_invalid_port_value_in_env_aborts_before_writing(self, installer_dir: Path, value: str) -> None:
+        """.env 里的端口不是 1~65535 的十进制整数 → 写入之前中止并指明键与取值（不校验会拖到 compose up 才失败，
+        前导零与空白还会绕过判重与同趟占用登记）."""
+        _write_env(installer_dir, f"REDIS_PORT={value}\n")
+        result = _bash(installer_dir, _source("setup_env_file"), STUB_IP_ROUTES="")
+        combined = result.stdout + result.stderr
+        assert result.returncode != 0, combined
+        assert "REDIS_PORT 取值非法" in combined and value.strip('"') in combined, combined
+        assert "JWT_SECRET_KEY" not in _dotenv_of(installer_dir), "非法端口中止前不得补缺"
+
+    def test_leading_zero_duplicate_is_caught_by_the_value_check(self, installer_dir: Path) -> None:
+        """0080 与 80 是同一个端口：按取值校验在 0080 处即中止."""
+        _write_env(installer_dir, 'TRAEFIK_HTTP_PORT=0080\nTRAEFIK_HTTPS_PORT="80"\n')
+        result = _bash(installer_dir, _source("setup_env_file"), STUB_IP_ROUTES="")
+        combined = result.stdout + result.stderr
+        assert result.returncode != 0, combined
+        assert "TRAEFIK_HTTP_PORT 取值非法: '0080'" in combined, combined
+
+    def test_quoted_numeric_port_is_accepted_and_kept_as_written(self, installer_dir: Path) -> None:
+        """带引号的合法端口通过校验，.env 里原样保留."""
+        _write_env(installer_dir, 'REDIS_PORT="6380"\n')
+        result = _bash(installer_dir, _after_setup('printf "%s\\n" "$REDIS_PORT"'), STUB_IP_ROUTES="")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _last_line(result) == "6380"
+        assert _dotenv_of(installer_dir)["REDIS_PORT"] == '"6380"'
+
+
+class TestEnvFileWriting:
+    """以字面值写 .env：取值往返原样；无法按字面保存的取值在写入之前中止."""
+
+    @pytest.mark.parametrize("value", ["v1&2", "a|b", "a/b", "team.app"], ids=["ampersand", "pipe", "slash", "plain"])
+    def test_value_round_trips_verbatim_through_set_and_get(self, installer_dir: Path, value: str) -> None:
+        """写入再回读，取值逐字相同（sed 的替换串里 & 与 | 曾把取值改写）."""
+        _write_env(installer_dir, "SISYS_IMAGE_TAG=\n")
+        result = _bash(
+            installer_dir,
+            _source('env_file_set SISYS_IMAGE_TAG "$TAG_VALUE" "$PWD/.env"; env_file_get SISYS_IMAGE_TAG "$PWD/.env"'),
+            TAG_VALUE=value,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _last_line(result) == value
+        assert _dotenv_of(installer_dir)["SISYS_IMAGE_TAG"] == value
+
+    def test_ampersand_in_image_tag_from_environment_survives_setup(self, installer_dir: Path) -> None:
+        """取值来自进程环境、.env 里该键为空的公开路径：写入与导出都是原值."""
+        _write_env(installer_dir, "SISYS_IMAGE_TAG=\n")
+        result = _bash(
+            installer_dir, _after_setup('printf "%s\\n" "$SISYS_IMAGE_TAG"'), SISYS_IMAGE_TAG="v1&2", STUB_IP_ROUTES=""
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _last_line(result) == "v1&2"
+        assert _dotenv_of(installer_dir)["SISYS_IMAGE_TAG"] == "v1&2"
+
+    @pytest.mark.parametrize(
+        "value",
+        ["v1${HOME}", "a#b", "a\\b", "a\nb", " padded "],
+        ids=["dollar-interpolation", "hash", "backslash", "newline", "padded"],
+    )
+    def test_value_that_cannot_be_stored_literally_is_refused(self, installer_dir: Path, value: str) -> None:
+        """含 $、#、反斜杠、换行或首尾空白的取值 → 写入之前中止、.env 不被改动
+        （$ 会被 Compose 插值，反斜杠与 $ 下次会被自己的形态预检拒绝）."""
+        _write_env(installer_dir, "SISYS_IMAGE_TAG=\n")
+        before = (installer_dir / ".env").read_text(encoding="utf-8")
+        result = _bash(installer_dir, _source('env_file_set SISYS_IMAGE_TAG "$TAG_VALUE" "$PWD/.env"'), TAG_VALUE=value)
+        combined = result.stdout + result.stderr
+        assert result.returncode != 0, combined
+        assert "无法把 SISYS_IMAGE_TAG 写入 .env" in combined, combined
+        assert (installer_dir / ".env").read_text(encoding="utf-8") == before
+
 
 class TestNetworkLayoutValidation:
     """地址预检：Traefik 地址落在网段内且非网关/广播；网段与宿主现有路由不重叠（排除自有残留网络）."""
@@ -1092,7 +1186,7 @@ class TestLongRunningHealth:
         )
         combined = result.stdout + result.stderr
         assert result.returncode != 0, combined
-        assert f"{container} 未通过健康检查（状态: unhealthy）" in combined, combined
+        assert f"{container} 未通过健康检查（状态: running|unhealthy）" in combined, combined
         assert "probe failed: connection refused" in combined, combined
         assert "done" not in result.stdout.splitlines(), combined
 
@@ -1115,12 +1209,125 @@ class TestLongRunningHealth:
         _write_env(installer_dir, TestEnvFileTopUp._EXISTING)
         result = _bash(
             installer_dir,
-            _source("container_health() { :; }; setup_env_file && start_services && echo done"),
+            _source("container_state() { :; }; setup_env_file && start_services && echo done"),
             STUB_IP_ROUTES="",
         )
         combined = result.stdout + result.stderr
         assert result.returncode != 0, combined
-        assert "未通过健康检查（状态: 容器不存在或无健康检查）" in combined, combined
+        assert "未通过健康检查（状态: 容器不存在、未运行或无健康检查）" in combined, combined
+
+    def test_stopped_container_with_stale_health_is_not_healthy(self, installer_dir: Path) -> None:
+        """容器已停止但 Docker 仍保留着陈旧的 healthy（停止容器时不清健康状态）→ 按「在运行且健康」判为未健康.
+        替身的运行状态与 docker ps 清单对齐：清单里没有的容器，inspect 回 exited|healthy."""
+        _write_env(installer_dir, TestEnvFileTopUp._EXISTING)
+        running = "\n".join(name for name in _LONG_RUNNING_CONTAINERS if name != "sisys-neo4j")
+        result = _bash(
+            installer_dir,
+            _source("setup_env_file && start_services && echo done"),
+            STUB_DOCKER_PS=running,
+            STUB_IP_ROUTES="",
+        )
+        combined = result.stdout + result.stderr
+        assert result.returncode != 0, combined
+        assert "sisys-neo4j 未通过健康检查（状态: exited|healthy）" in combined, combined
+
+    def test_interrupted_sleep_does_not_abort_the_health_wait(self, installer_dir: Path) -> None:
+        """轮询之间的 sleep 被信号打断（返回非零）不让 set -e 中止脚本.
+        前置一：首个容器先处于 starting、一次轮询之后才健康——健康等待确实走到了 sleep（成功路径上 sleep 根本不被调用，
+        没有这个前置时本用例对「去掉 || true」没有判别力）。前置二：start_services 以独立语句调用、不放进 && 链——
+        && 链里的命令不受 errexit 约束，放进去时脚本的真实行为（被中止）在测试里观察不到."""
+        _write_env(installer_dir, TestEnvFileTopUp._EXISTING)
+        result = _bash(
+            installer_dir,
+            _source('setup_env_file; start_services; echo "rc=$?"'),
+            STUB_DOCKER_STARTING_ONCE="sisys-neo4j",
+            STUB_SLEEP_MARKER="1",
+            STUB_SLEEP_RC="1",
+            STUB_IP_ROUTES="",
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _last_line(result) == "rc=0", result.stdout + result.stderr
+        assert (installer_dir / ".slept").exists(), "健康等待应至少轮询一次"
+
+    def test_starting_container_becomes_healthy_after_a_poll(self, installer_dir: Path) -> None:
+        """处于 starting 的容器不是失败：等到它健康后照常完成（不为 starting 提前中止）."""
+        _write_env(installer_dir, TestEnvFileTopUp._EXISTING)
+        result = _bash(
+            installer_dir,
+            _source("setup_env_file && start_services && echo done"),
+            STUB_DOCKER_STARTING_ONCE="sisys-app",
+            STUB_SLEEP_MARKER="1",
+            STUB_IP_ROUTES="",
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _last_line(result) == "done"
+
+    def test_log_line_without_trailing_newline_is_still_printed(self, installer_dir: Path) -> None:
+        """容器日志的末行没有尾换行时同样进诊断输出."""
+        _write_env(installer_dir, TestEnvFileTopUp._EXISTING)
+        result = _bash(
+            installer_dir,
+            _source("setup_env_file && start_services && echo done"),
+            STUB_DOCKER_UNHEALTHY="sisys-app",
+            STUB_DOCKER_LOGS="first line\nLAST LINE WITHOUT NEWLINE",
+            STUB_DOCKER_LOGS_RAW="1",
+            STUB_IP_ROUTES="",
+        )
+        combined = result.stdout + result.stderr
+        assert result.returncode != 0, combined
+        assert "first line" in combined and "LAST LINE WITHOUT NEWLINE" in combined, combined
+
+
+def _run_idempotency(installer_dir: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    """以给定的 docker ps 清单运行幂等检查（应用未运行时函数返回、由随后的 echo 给出退出码）."""
+    return _bash(installer_dir, _source('check_idempotency; echo "not-installed rc=$?"'), STUB_IP_ROUTES="", **env)
+
+
+class TestIdempotencyCheck:
+    """幂等检查与安装流程同口径：八个长驻容器全部在运行且健康才算「已是最新状态」."""
+
+    def test_all_healthy_exits_zero(self, installer_dir: Path) -> None:
+        """八个容器在运行且健康 → 逐一列出已运行、打印「所有组件已是最新状态」并以 0 退出."""
+        _write_env(installer_dir, TestEnvFileTopUp._EXISTING)
+        result = _run_idempotency(installer_dir, STUB_DOCKER_PS="\n".join(_LONG_RUNNING_CONTAINERS))
+        output = result.stdout + result.stderr
+        assert result.returncode == 0, output
+        assert "所有组件已是最新状态，无需操作。" in output
+        assert output.count("已运行") == 8
+        assert "Docker 已安装 (v27.0.1)" in output
+
+    def test_unhealthy_container_exits_one_and_names_it(self, installer_dir: Path) -> None:
+        """应用在运行但 Neo4j unhealthy → 退出码 1，点名未健康的容器与其状态."""
+        _write_env(installer_dir, TestEnvFileTopUp._EXISTING)
+        result = _run_idempotency(
+            installer_dir, STUB_DOCKER_PS="\n".join(_LONG_RUNNING_CONTAINERS), STUB_DOCKER_UNHEALTHY="sisys-neo4j"
+        )
+        output = result.stdout + result.stderr
+        assert result.returncode == 1, output
+        assert "以下容器未运行或未健康" in output
+        assert "sisys-neo4j（状态: running|unhealthy）" in output, output
+        assert "已是最新状态" not in output
+
+    def test_stopped_containers_exit_one_without_waiting(self, installer_dir: Path) -> None:
+        """应用在运行、其余七个已停止（保留陈旧的 healthy）→ 退出码 1 并点名；不等待——停止的容器不会自己变健康.
+        等待与否以 `sleep` 是否被调用来区分：不等待时 sleep 调用数为 0."""
+        _write_env(installer_dir, TestEnvFileTopUp._EXISTING)
+        statements = _source('sleep() { echo "sleep-called" >> "$PWD/sleep.calls"; }; check_idempotency; echo "rc=$?"')
+        result = _bash(installer_dir, statements, STUB_DOCKER_PS="sisys-app", STUB_IP_ROUTES="")
+        output = result.stdout + result.stderr
+        assert result.returncode == 1, output
+        for container in _LONG_RUNNING_CONTAINERS:
+            if container != "sisys-app":
+                assert f"{container}（状态: exited|healthy）" in output, container
+        assert not (installer_dir / "sleep.calls").exists(), "有容器未运行时不应等待"
+
+    def test_app_not_running_does_not_enter_the_installed_branch(self, installer_dir: Path) -> None:
+        """应用容器不在运行清单 → 幂等检查直接返回（安装流程继续），不打印「已是最新状态」."""
+        _write_env(installer_dir, TestEnvFileTopUp._EXISTING)
+        result = _run_idempotency(installer_dir, STUB_DOCKER_PS="sisys-redis")
+        output = result.stdout + result.stderr
+        assert _last_line(result) == "not-installed rc=0"
+        assert "已是最新状态" not in output and "当前 SISYS 状态" not in output
 
 
 class TestSecretGeneration:
@@ -1322,10 +1529,21 @@ class TestVerifyScript:
             assert re.search(rf"^\s*{key}=\S+", text, re.M), key
 
     def test_container_list_and_migration_exit_code(self) -> None:
-        """容器清单补 sisys-rabbitmq，并核对 sisys-migrate 退出码为 0."""
+        """容器清单补 sisys-rabbitmq；迁移判断同时看运行状态与退出码（迁移容器仍在运行时退出码就是 0）."""
         text = _VERIFY_SH.read_text(encoding="utf-8")
         assert 'check_service "sisys-rabbitmq"' in text
-        assert "sisys-migrate" in text and "ExitCode" in text
+        assert re.search(r"docker inspect --format '\{\{\.State\.Status\}\}\|\{\{\.State\.ExitCode\}\}' sisys-migrate", text)
+        assert '[ "$MIGRATE_STATE" = "exited|0" ]' in text
+
+    def test_daemon_precheck_precedes_probing_and_bolt_probe_uses_ipv4_loopback(self) -> None:
+        """守护进程不可达的预检在逐项检查之前；Neo4j 端口探测写 127.0.0.1（compose 绑在 IPv4 回环，
+        bash 的 /dev/tcp 不做地址族回退）."""
+        text = _VERIFY_SH.read_text(encoding="utf-8")
+        precheck = text.index("docker info >/dev/null 2>&1")
+        assert precheck < text.index("SISYS 安装验证")
+        assert "无法连接 Docker 守护进程" in text
+        assert "/dev/tcp/127.0.0.1/${NEO4J_PORT}" in text
+        assert "/dev/tcp/localhost/" not in text
 
     def test_app_port_key_is_gone(self) -> None:
         """SISYS_APP_PORT 的出现位删除."""
@@ -1353,24 +1571,9 @@ def _run_verify_script_as_unprivileged_user(base: Path) -> subprocess.CompletedP
 
 @contextmanager
 def _neo4j_bolt_listener() -> Iterator[int]:
-    """在进程内起本地监听器承接验证脚本的 Neo4j 端口探测（bash 的 /dev/tcp 写法），给出端口号.
-
-    IPv4 与 IPv6 回环各绑一个同号端口：bash 的 /dev/tcp 不做地址族回退，`localhost` 先解析到哪一族随环境而异.
-    """
-    with socket.create_server(("127.0.0.1", 0)) as ipv4:
-        port = int(ipv4.getsockname()[1])
-        ipv6: socket.socket | None
-        try:
-            ipv6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
-            ipv6.bind(("::1", port))
-            ipv6.listen()
-        except OSError:
-            ipv6 = None
-        try:
-            yield port
-        finally:
-            if ipv6 is not None:
-                ipv6.close()
+    """在进程内起 IPv4 回环监听器承接验证脚本的 Neo4j 端口探测（bash 的 /dev/tcp/127.0.0.1/… 写法），给出端口号."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        yield int(listener.getsockname()[1])
 
 
 def _run_verify(base: Path, **env: str) -> subprocess.CompletedProcess[str]:
@@ -1437,11 +1640,26 @@ class TestVerifyScriptBehaviour:
         assert result.returncode == 1
         assert "端口暴露边界被破坏" in result.stdout and "容器不存在" in result.stdout
 
-    def test_failed_migration_fails_with_its_exit_code(self, tmp_path: Path) -> None:
-        """迁移退出码非 0 → 退出码 1，输出含退出码."""
+    def test_failed_migration_fails_with_its_state_and_exit_code(self, tmp_path: Path) -> None:
+        """迁移已退出但退出码非 0 → 退出码 1，输出含状态与退出码."""
         result = _run_verify(tmp_path, STUB_DOCKER_MIGRATE_EXIT="3")
         assert result.returncode == 1
-        assert "迁移未成功（退出码 3）" in result.stdout
+        assert "迁移未成功（状态 exited，退出码 3）" in result.stdout
+
+    def test_running_migration_container_is_not_reported_as_done(self, tmp_path: Path) -> None:
+        """迁移容器仍在运行（此时 Docker 的退出码就是 0）→ 退出码 1，不再误报「迁移完成」."""
+        result = _run_verify(tmp_path, STUB_DOCKER_MIGRATE_STATUS="running", STUB_DOCKER_MIGRATE_EXIT="0")
+        assert result.returncode == 1
+        assert "迁移未成功（状态 running，退出码 0）" in result.stdout
+        assert "迁移完成" not in result.stdout
+
+    def test_unreachable_docker_daemon_is_named_as_the_cause(self, tmp_path: Path) -> None:
+        """Docker 守护进程不可达 → 入口预检指明原因并以 1 退出，不把它报成八次「容器未运行」."""
+        result = _run_verify(tmp_path, STUB_DOCKER_INFO_FAIL="1")
+        output = result.stdout + result.stderr
+        assert result.returncode == 1, output
+        assert "无法连接 Docker 守护进程" in output
+        assert "SISYS 安装验证" not in output and "容器未运行" not in output
 
     def test_missing_container_is_reported_as_not_running(self, tmp_path: Path) -> None:
         """Traefik 不在运行清单 → 退出码 1，输出「容器未运行」."""
