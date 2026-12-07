@@ -34,12 +34,20 @@ def context() -> Generator[dict[str, Any], None, None]:
 
 
 def _cleanup(path: str) -> None:
-    """安全清理临时文件"""
-    if path and os.path.exists(path):
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+    """安全清理临时文件——只清理位于系统临时目录下的文件（temp_path 被写入其它路径时不得删除系统文件）."""
+    if not path:
+        return
+    temp_dir = os.path.realpath(tempfile.gettempdir())
+    try:
+        inside_temp_dir = os.path.commonpath([os.path.realpath(path), temp_dir]) == temp_dir
+    except ValueError:
+        inside_temp_dir = False
+    if not inside_temp_dir:
+        return
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 # ===================================================================
@@ -703,7 +711,9 @@ def given_unknown_mime_file(context: dict) -> None:
     from src.domain.ports.resolver import resolve
 
     context["parser"] = resolve("document_parser")
-    context["temp_path"] = "/dev/null"
+    # 样本取系统临时目录下的空文件——不借用 /dev/null：teardown 会清理 temp_path，以 root 运行时（CI 的 job 容器）会删掉设备节点
+    with tempfile.NamedTemporaryFile(delete=False) as sample:
+        context["temp_path"] = sample.name
 
 
 @when("系统使用 CompositeDocumentParser 解析该文件")

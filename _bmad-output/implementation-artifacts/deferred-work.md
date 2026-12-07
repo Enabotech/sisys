@@ -638,7 +638,9 @@
   在该形态下连跑 3 次均通过，失败签名因日志只留尾部而未留存（随后的 `-n 6` 回归结果见故事文件实施记录）。**再现（2026-12-06 提交前回归，`-n 6` 口径，连续两次）**：
   `test_full_hybrid_search_pipeline` 两次失败——`tests/integration/test_integration_hybrid_search.py:183`，`端到端延迟 1579ms / 1900ms 超过 1500ms 门禁`
   （三次采样取最小值；本地并行回归未设 `SISYS_TEST_PARALLELISM`，门禁不随并行度缩放）；单独重跑 3 次与文件级 `-n 6` 均通过，该用例直接构造检索服务、
-  不引用当次改动的源码模块 — 触发条件：再次出现时保留 `--tb=long` 输出并定位；根治方向为本地并行回归同样按并行因子缩放该门禁，或改用不依赖墙钟的判据
+  不引用当次改动的源码模块 — 触发条件：再次出现时保留 `--tb=long` 输出并定位；根治方向为本地并行回归同样按并行因子缩放该门禁，或改用不依赖墙钟的判据。
+  **同类再现（2026-12-06）**：本机以 CI 同款容器跑整个 `tests/acceptance`（`-n auto`）时
+  `tests/acceptance/test_acceptance_unified_cli.py::test_framework_overhead_p95_within_budget` 失败一次（`框架开销 P95=872.4ms 超 500ms 预算`）——同为固定时延门禁
 - 【7-3-DF9·P3·安装包治理专项】compose 挂载的应用配置目录在安装包内不存在 — 描述：应用服务挂载 `./configs/app:/etc/sisys:ro`（提交 `5fb157053`），
   而安装包没有 `configs/app/` 目录——首次 `up -d` 时由 Docker 守护进程自动创建 root 属主的空目录（实机出现；以普通用户在仓库工作区预演时同样会在
   仓库里留下该未跟踪空目录）；应用完全以环境变量为配置、空挂载不影响启动 — 触发条件：安装包治理专项立项（放入配置样例，或去掉该挂载）
@@ -655,3 +657,15 @@
   本 Story 的测试改用仓内既有的 `async with` 客户端写法。`redis_om` 在 `src/`、`tests/`、`scripts/` 零 import（仅 `pyproject.toml` 声明）—
   待办：移除未使用的 `redis-om` 依赖（连带去掉 `types-redis`），或等上游去掉该硬依赖后升级；之后核对上述两处 `cast(Any, …)` 能否还原为直接调用
   — 触发条件：依赖治理专项，或任一 Story 需要在类型检查下直接调用 redis 5.x 新增的 API — 归宿：依赖治理
+
+## Deferred from: Story 7-3 CI 环境下的测试修复（2026-12-06 至 2026-12-07，实施新增·未经用户裁定）
+
+> 合入后 CI 的验收作业失败一例，根因是存量验收测试（Story 2-2b）在 CI 的 job 容器（root + 特权模式）里删除了 `/dev/null`——已在 Story 7-3 内修复
+> （`tests/acceptance/test_acceptance_document_parse_extended.py`，见故事文件 Subtask 12.11）。以下为同一缺陷形态的未触发实例，**未经用户裁定**是否一并加固；
+> 优先级为 dev 侧评估，与故事文件「Dev Story 实施记录」遗留动作 ⑰ 对应。
+
+- 【7-3-DF11·P3·测试治理】另两份验收文件的临时文件清理函数没有范围限制 — 描述：`tests/acceptance/test_acceptance_document_parse.py:109` 与
+  `tests/acceptance/test_acceptance_ocr.py:42` 的 `_cleanup(path)` 对任意存在的路径执行 `os.unlink`（与已修复的 `test_acceptance_document_parse_extended.py`
+  修复前同一形态：本地非 root 删除失败被 `except OSError` 吞掉，CI 的 root + 特权 job 容器内会真的删除）；两份文件目前没有把临时目录之外的路径写入
+  `temp_path` 的步骤，故未触发 — 待办：比照 Subtask 12.11 的修法加「只清理系统临时目录下的文件」的范围守卫
+  — 触发条件：测试治理专项，或任一 Story 触及这两份验收文件 — 归宿：测试治理
