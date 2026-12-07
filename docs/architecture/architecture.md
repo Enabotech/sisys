@@ -1822,7 +1822,8 @@ src/domain/
 │   ├── isolation_access.py                                # 三重隔离判定核心 ⭐（Story 5.5——IsolationResource 11 成员/decide_isolation_access 矩阵/decide_tool_access 纯函数，PDP 唯一真源从 ISOLATION_POLICIES 派生）
 │   ├── gateway_request.py                                 # 网关准入判定输入 ⭐（Story 7-3——含客户端地址两个归一函数：地址形态不做前缀聚合，限流键形态在其上折叠 /64）
 │   ├── gateway_decision.py                                # 网关准入决策结果 ⭐（Story 7-3）
-│   └── rate_limit_policy.py                               # 令牌桶策略（补充速率 + 容量）⭐（Story 7-3）
+│   ├── rate_limit_policy.py                               # 令牌桶策略（补充速率 + 容量）⭐（Story 7-3）
+│   └── api_security_result.py                             # API 安全结果值对象（Story 7-3——InjectionDetectionResult 增 rule、证据以命中起点为锚）
 │
 ├── services/                                              # 领域服务接口
 │   ├── __init__.py
@@ -1847,7 +1848,10 @@ src/domain/
 │   ├── routing_log_repository.py                          # 路由日志仓储接口 ⭐
 │   ├── isolation_log_repository.py                        # 隔离日志仓储接口 ⭐（Story 5.6 交付——实际落位 isolation_switch_log_repository.py：IsolationSwitchLogRepository save/search 两方法 + IsolationSwitchLogQuery 四维检索[agent_id/时间闭区间/等级双向命中]+分页 + IsolationSwitchLogSearchResult 强类型；PG 实现双模式 session[请求 ContextVar 优先+factory fallback——CLI 检索可达]）
 │   ├── isolation_repository.py                           # EIP 隔离状态仓储接口 ⭐（Story 5.4 交付——键空间 sisys:isolation:{agent_id}）
-│   └── archive_repository.py                              # 档案仓储接口
+│   ├── archive_repository.py                              # 档案仓储接口
+│   ├── rate_limiter.py                                   # 令牌桶限流基础端口 ⭐（Story 7-3）
+│   ├── injection_detector.py                             # 高置信注入特征检测基础端口 ⭐（Story 7-3）
+│   └── api_security_service.py                           # 网关准入决策应用端口 ⭐（Story 7-3 改写为 v2.0.0 单一 evaluate 入口）
 │
 ├── events/                                                # 领域事件定义
 │   ├── __init__.py

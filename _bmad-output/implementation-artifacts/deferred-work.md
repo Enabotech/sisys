@@ -713,20 +713,22 @@
 - 【7-3-DF22·P3·安装包治理专项】macOS 安装包 `first-run.sh` 以子串匹配健康状态 — 描述：`delivery/sisys-macos-installer` 的
   `first-run.sh` 用 `grep -q` 判健康状态，`unhealthy` 被判健康——与 Linux 安装包在 Round 1 修复的缺陷同型；该安装包不在本 Story 收口范围（OD-6）
   — 触发条件：安装包治理专项立项 — 归宿：安装包治理专项 — 承接方：届时立项
-- 【7-3-DF23·P3·文档治理 / 租户注入立项时】`arch-appendix.md` §28.2.2 的租户上下文传播链仍写外置网关 — 描述：
+- 【7-3-DF23·P3·文档治理 / 租户注入立项时】架构附录的租户上下文传播链仍写外置网关 — 描述：
   `docs/architecture/arch-appendix.md` 的「租户上下文传播链」写「API Gateway (Kong/Traefik) 提取 JWT → 验证 → 注入 X-Tenant-ID」——
   该链路属未实现的多租户设计（租户注入 OD-3），网关现已为进程内中间件；Round 1 只同步了 `architecture.md`，附录未动（落码期发现）
   — 触发条件：租户注入立项，或文档治理专项 — 归宿：随 OD-3 的租户注入方案一并订正 — 承接方：届时立项
-- 【7-3-DF24·P3·安装包治理专项】预检报告对 `.env` 既有端口仍提示「将自动避让」（`7-3-DF6` 的部分键形态） — 描述：Round 1 起既有端口键
+- 【7-3-DF24·P3·安装包治理专项】预检报告对 `.env` 既有端口仍提示「将自动避让」 — 描述：Round 1 起既有端口键
   不参与避让（避让结果不写回 `.env`），但预检报告对其中宿主上被占用的端口仍打印「端口被占用（将自动避让）」——结果正确、措辞不符，与 `7-3-DF6`
-  同型（落码期发现） — 触发条件：安装包治理专项立项（与 `7-3-DF6` 一并改措辞）
-- 【7-3-DF25·P3·文档治理】`architecture.md` §13.4 目录树列有已不存在的 `src/infrastructure/config/settings.py` — 描述：
+  同型（`7-3-DF6` 的部分键形态；落码期发现） — 触发条件：安装包治理专项立项（与 `7-3-DF6` 一并改措辞）
+  — 归宿：安装包治理专项 — 承接方：届时立项
+- 【7-3-DF25·P3·文档治理】架构文档目录树列有已不存在的 `src/infrastructure/config/settings.py` — 描述：`architecture.md` §13.4
   目录树的「`config/` 配置管理（已实现）」只列 `settings.py`，而该目录现有 41 个配置模块、没有 `settings.py`；存量失实、非本 Story 引入，
   Round 1 只在同目录下补列了 `gateway.py`（落码期发现） — 触发条件：文档治理专项，或下次修订该目录树时
+  — 归宿：文档治理专项 — 承接方：届时立项
 - 【7-3-DF26·P3·安装包治理专项】验证脚本的两处组件探测仍是 `docker exec … | grep -q` 管道 — 描述：`verify_install.sh` 的 Redis `PING` 与
   PostgreSQL `pg_isready` 探测在 `set -o pipefail` 下与 P2-13 同型（`grep -q` 提前退出可能让 `docker exec` 以 SIGPIPE 结束、探测误判为失败）；
   两处输出都只有一行，实际不触发，Round 1 只把容器名与健康状态的判定改为缓存后判定（落码期发现）
-  — 触发条件：安装包治理专项立项
+  — 触发条件：安装包治理专项立项 — 归宿：安装包治理专项 — 承接方：届时立项
 - 【7-3-OD-22·偏离声明】MinIO 镜像引用由 Docker Hub 改为 Harbor（实机验收新增，本节补登） — 描述：`minio/minio` 自 2026-09-12 起不再能从
   Docker Hub 拉取（`apache/gravitino#13111`），安装包 compose 与 `install.sh` 拉取清单改引用
   `harbor.sisys.local/sisys/tools/minio:RELEASE.2025-09-07T16-13-09Z`（与 Qdrant 镜像同一做法；Harbor `sisys` 为普通项目、匿名可拉取）；
@@ -742,7 +744,7 @@
 
 > Round 2 的推迟项，与故事文件 Review Findings「Round 2 已推迟 Defer」的 `7-3-DF27`、`7-3-DF28` 对应；**未经用户裁定**，优先级为审查侧评估。
 
-- 【7-3-DF27·P3·`RateLimiterPort` 下次契约变更时处理】`reset_at` 畸形时 `X-RateLimit-*` 的换算以裸 `ValueError` 逃逸 — 描述：
+- 【7-3-DF27·P3·`RateLimiterPort` 下次契约变更时处理】`reset_at` 畸形时 `_write_rate_headers` 以裸 `ValueError` 逃逸 — 描述：
   `ApiGatewayMiddleware._write_rate_headers` 经 `datetime.fromisoformat` 换算 `X-RateLimit-Reset`，调用点在 `dispatch` 的
   `except` 之内——畸形值会一路逃逸到最外层、渲染为非统一的 500。`reset_at` 只能由替换的限流器实现给出畸形值；随包实现
   的输出是 ISO 8601 UTC（`test_reset_at_is_iso8601_utc` 守护），畸形值属编程错误，逃逸是 fail-loud 的正确方向
@@ -771,14 +773,28 @@
   原样回显到响应头与请求状态（最长受请求头上限约束）；CR/LF 由 ASGI 服务器解析层拒绝，剩余面是单行内膨胀——日志侧已由
   Round 3 的加引号转义处理（R3-F07），响应头回显面未动 — 触发条件：接口层加固专项立项 — 归宿：入口处校验为 UUID 或受限
   字符集、超长即换新 — 承接方：届时立项
-- 【7-3-DF31·P3·随 `InjectionDetectorPort` 契约变更处理】证据脱敏的两个残余面 — 描述：参数名被百分号编码
-  （`%61pi_key=`，原始形态的检视目标先于解码形态命中、证据取原始串）与值里含 `&`（解码后 `api_key=sk&LIVE` 只脱到 `&`）
-  两种形态仍会泄漏；只有刻意构造的请求才会出现，泄漏的是请求方自己的凭据、且只进被拒请求的日志 —
-  触发条件：`InjectionDetectorPort` 携带命中位置与目标来源时（`7-3-DF21`）一并改为「按解码形态脱敏」 —
-  归宿：随该端口契约变更 — 承接方：届时立项
+- 【7-3-DF31·P3·随 `InjectionDetectorPort` 契约变更处理】证据脱敏的残余面 — 描述：参数名被百分号编码
+  （`%61pi_key=`，原始形态的检视目标先于解码形态命中、证据取原始串）、值里含 `&`（解码后 `api_key=sk&LIVE` 只脱到 `&`）、
+  参数名带集合外的前缀（`user_api_key=`——`is_sensitive_query_param_name` 为 False，吸附与脱敏双双不触发，证据里整段密钥明文；
+  `to_dict()` 的 URL 同样不脱敏，属名称集合的唯一事实源口径；Round 5 终审实测）
+  三种形态仍会泄漏；只有刻意构造的请求或自家接口恰好这么命名时才会出现，泄漏的是请求方自己的凭据、且只进被拒请求的日志 —
+  触发条件：`InjectionDetectorPort` 携带命中位置与目标来源时（`7-3-DF21`）一并改为「按解码形态脱敏」，或名称集合改为后缀匹配
+  （`(?:api|…)[-_.]?key` 之外的带前缀变体）— 归宿：随该端口契约变更，或名称集合的下一次修订 — 承接方：届时立项
 - 【7-3-DF32·P3·异常设计治理专项】`to_dict()` 的 message 与 cause.message 不做脱敏 — 描述：`DomainError.to_dict` 只在 `context`
   的 URL 值上脱敏；消息文本由代码拼装、可能带入调用方输入（如不可解析的客户端地址原串），随错误体返回并进日志 —
   触发条件：异常设计治理专项（消息模板与自由文本通道的脱敏策略，与 `7-3-DF16` 同批） — 归宿：异常设计治理 — 承接方：届时立项
 - 【7-3-DF33·P3·交付加固专项】Traefik 与 uvicorn 的访问日志记录整条请求行 — 描述：安装包 Traefik 的访问日志
   （`delivery/sisys-linux-installer/linux/configs/traefik/traefik.yml`）与 uvicorn 访问日志的请求行含查询串，查询串里的凭据
   同属「凭据进日志」一类，且比注入证据的出口更持续 — 触发条件：交付加固专项 — 归宿：访问日志的开关与字段裁剪 — 承接方：届时立项
+
+## Deferred from: Story 7-3 代码审查 Round 5（收敛终审，2026-12-08，审查新增·未追认）
+
+> Round 5 独立收敛终审的发现，与故事文件 Review Findings「Round 5 收敛终审」对应；**未经用户裁定**，优先级为审查侧评估。
+
+- 【7-3-DF34·P3·待用户裁定】网关集成测试的两处穿透式 `mock.patch` 间谍 — 描述：
+  `tests/integration/test_integration_api_gateway.py` 以 `mock.patch.object(auth_service, "verify_token", side_effect=_recording)` 与
+  `mock.patch("…api_gateway.publish_auth_result", wraps=publish_auth_result)` 计数——两者都调用真实实现、只记录调用次数，未替换被测行为；
+  引入于开发提交 `a3627421`，非本审查周期。与「集成测试禁止 mock、真实服务优先」的硬约束字面不符（约束的本意是不替换被测行为）；
+  Story 7-3 的代码审查记录曾把它写成「验收与集成零替身」，Round 5 终审订正 —
+  待办：改为不经 `unittest.mock` 的计数包装（薄包装真实方法），或由用户裁定穿透式间谍属允许形态 —
+  触发条件：用户裁定，或下一次触及该测试文件 — 归宿：待用户裁定 — 承接方：用户裁定
