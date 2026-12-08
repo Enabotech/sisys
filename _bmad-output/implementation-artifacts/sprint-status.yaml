@@ -28,7 +28,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-03-11
-last_updated: 2026-12-08  # Story 7-4 健康度仪表盘立项（ready-for-dev），汇总同步更新
+last_updated: 2026-12-08  # Story 7-4 健康度仪表盘六项立项裁定落档（v1.1.0，仍为 ready-for-dev）
 project: sisys
 project_key: NOKEY
 tracking_system: file-system
@@ -196,7 +196,7 @@ development_status:
   7-1-cli-command-interface: done
   7-2-rest-api-interface: done
   7-3-api-gateway-unified-entry: done  # API Gateway 统一入口（2026-12-08 代码审查五轮收敛：42 条修复落码；AC-12 实机验收已通过）
-  7-4-health-dashboard: ready-for-dev  # 健康度仪表盘（2026-12-08 立项；六项立项默认待用户裁定——见故事文件 Dev Notes「立项默认与待裁定」）
+  7-4-health-dashboard: ready-for-dev  # 健康度仪表盘（2026-12-08 立项；六项立项已裁定——用户授权代理对标业界实践，四项维持、两项改判：Token 账本改逐次调用明细、事件与异常面板纳入；待用户复核）
   7-5-accessibility-design-wcag: backlog
   7-6-api-contract-testing-openapi: backlog
   7-7-api-e2e-testing: backlog
@@ -438,7 +438,7 @@ development_status:
 #     - Optional: 19
 #
 # Next Steps:
-#   1. Story 7-4 健康度仪表盘——先裁定六项立项默认（见 7-4-health-dashboard.md Dev Notes「立项默认与待裁定」），再运行 dev-story（7-1~7-3 已 done）
+#   1. Story 7-4 健康度仪表盘——六项立项已裁定（2026-12-08，用户授权代理对标业界自行裁定，见 7-4-health-dashboard.md Dev Notes「立项裁定」）；待用户复核后运行 dev-story（7-1~7-3 已 done）
 #   2. Option: Complete Epic 0 Iteration 1 remaining stories (0-17 / 0-18 / 0-30)
 #   3. Option: uspto/GCP 数据源 Key——锚位改锚待定夺（Epic 7 零专利数据源消费，见 epic-6-retro-2026-11-09.md 行动项 3）
 # =============================================================================
