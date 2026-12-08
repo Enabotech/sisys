@@ -790,7 +790,7 @@
 
 ## Deferred from: Story 7-3 代码审查 Round 5（收敛终审，2026-12-08，审查新增·未追认）
 
-> Round 5 独立收敛终审的发现（`7-3-DF34` 已由用户裁定清偿）与用户裁定后的只读复核发现（`7-3-DF35`），与故事文件 Review Findings「Round 5 收敛终审」「用户裁定清偿」对应；DF35 **未经用户裁定**，优先级为审查侧评估。
+> Round 5 独立收敛终审的发现（`7-3-DF34`，已由用户裁定清偿），与故事文件 Review Findings「Round 5 收敛终审」「用户裁定清偿」对应。
 
 - 【7-3-DF34·P3·已清偿（用户裁定 2026-12-08）】网关集成测试的两处穿透式 `mock.patch` 间谍 — 描述：
   `tests/integration/test_integration_api_gateway.py` 以 `mock.patch.object(auth_service, "verify_token", side_effect=_recording)` 与
@@ -800,15 +800,3 @@
   待办：改为不经 `unittest.mock` 的计数包装（薄包装真实方法），或由用户裁定穿透式间谍属允许形态 —
   触发条件：用户裁定，或下一次触及该测试文件 — 归宿：已按用户裁定清偿 — 承接方：主会话落码（2026-12-08）
   **处置结果**：改为手写薄包装（转发真实方法、只做记录，`finally` 还原并断言）；同族位点 `test_session_middleware_wiring.py` 的替换式 `patch` 改为哨兵；网关集成面对 `mock` 的检索零命中；两份集成测试经真实服务 21 passed；五项变异实证逐项转红
-- 【7-3-DF35·P3·发布链 / CI 治理专项】prod 发布链的两个缺口（用户设计口径 2026-12-08：prod 以 `release` 分支为准） — 描述：
-  ①Harbor 的 `sisys/app` 仓库只有 `dev-main-*`、`test-*` 与 `7-3-acceptance` 标签，prod 应用的允许规则 `^v\d+\.\d+\.\d+.*`
-  一个都匹配不上——Image Updater 从未给 prod 写回过可用镜像；prod overlay 的占位钉版 `v0.0.0-0000000` 在 Harbor 里不存在
-  （2026-12-08 用户手动同步后镜像未变，仍为 `v0.0.6-9d359a6`，Pod 健康）；
-  ②prod 应用当前 `targetRevision: HEAD`（实测解析到 main），而用户的设计是 prod 以 `release` 为准（Image Updater 的
-  写回分支也是 `release`）——切到 `release` 之前必须先把 main 上的清单改动合入 `release`：实测 `release` 落后 main 1312 个
-  提交（领先的 29 个是 Image Updater 给 test 的镜像回写），Story 7-3 的清单改动不在其上（`base/deployment.yaml` 仍是
-  旧探针 `/health`、无占位模式变量）——现在切过去再同步会把 prod 滚回旧清单
-  （`deploy/kubernetes/argocd/applications/sisys-app-prod.yaml:22-44,56`；`deploy/kubernetes/apps/sisys/prod/kustomization.yaml:20-22`）
-  — 待办（按序）：把 main 的 k8s 清单改动合入 `release` → 把 prod 应用的 `targetRevision` 改为 `release` → 发布一个符合
-  允许规则的应用镜像（让 Image Updater 能写回 `release` 上的 prod overlay）→ 在 ArgoCD 手动同步 prod
-  — 触发条件：下一次 prod 发布，或发布链 / CI 治理专项立项 — 归宿：发布链 / CI 治理专项 — 承接方：用户裁定（清单合并与应用配置改动须用户授权）
