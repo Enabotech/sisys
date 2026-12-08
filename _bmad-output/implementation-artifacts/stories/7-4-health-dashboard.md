@@ -5,7 +5,7 @@
 > **Note:** 本 Story 严格遵循 **SDD 规范驱动 + TDD 测试驱动** 融合模式。
 > 每个 Task 必须独立完成完整的 TDD 红→绿→重构循环，禁止将测试编写与代码实现分离。
 > 运行 `validate-create-story` 进行质量检查后再执行 `dev-story`。
-> 来源：`epics_v1.0.md:2735-2775`（Story 7.4，FR-CP-03——`prd.md:2109`）、`prd.md:725-729`（陈工的运维监控场景）与 `prd.md:1133-1141`（运维监控要求）、`architecture.md:166-187`（§1.4 关键架构指标）与 `architecture.md:2687-2703`（§14.4 可观测性设计）、`interface-design.md:1497-1503`（§8.2.10 系统管理端点）、`interface-design.md:561-563`（§4.3 `sisys system health` 与 `monitor`）与 `interface-design.md:1845-1888`（§16 可观测性与监控）、Story 1-19 的集成承诺（`stories/1-19-cost-metrics-basic.md:35-37`）、台账前置项 `7-1-DF2`（`deferred-work.md:450`）、`7-2-OD-9`（`stories/7-2-rest-api-interface.md:756`）、`7-3-OD-7`/`OD-11`/`OD-13`（`deferred-work.md:593`、`:597`、`:598`）与事件消费基建锚位（`deferred-work.md:170`）。六项立项裁定已落档（2026-12-08，用户授权代理对标业界实践自行裁定——见 Dev Notes「立项裁定」）：四项维持推荐项，两项改判——Token 账本改为逐次调用明细、事件与异常面板纳入（新增 AC-12）。文档审查各轮（Round 1 起，2026-12-08）的修复见文末「文档审查修复」（其中一项为审查新增范围，未追认）。
+> 来源：`epics_v1.0.md:2735-2775`（Story 7.4，FR-CP-03——`prd.md:2109`）、`prd.md:725-729`（陈工的运维监控场景）与 `prd.md:1133-1141`（运维监控要求）、`architecture.md:166-187`（§1.4 关键架构指标）与 `architecture.md:2687-2703`（§14.4 可观测性设计）、`interface-design.md:1497-1503`（§8.2.10 系统管理端点）、`interface-design.md:561-563`（§4.3 `sisys system health` 与 `monitor`）与 `interface-design.md:1845-1888`（§16 可观测性与监控）、Story 1-19 的集成承诺（`stories/1-19-cost-metrics-basic.md:35-37`）、台账前置项 `7-1-DF2`（`deferred-work.md:450`）、`7-2-OD-9`（`stories/7-2-rest-api-interface.md:756`）、`7-3-OD-7`/`OD-11`/`OD-13`（`deferred-work.md:593`、`:597`、`:598`）与事件消费基建锚位（`deferred-work.md:170`）。六项立项裁定已落档（2026-12-08，代理对标业界提出、**用户已复核确认**——见 Dev Notes「立项裁定」）：四项维持推荐项，两项改判——Token 账本改为逐次调用明细、事件与异常面板纳入（新增 AC-12）。文档审查五轮（Round 1~5，2026-12-08）的修复见文末「文档审查修复」（审查新增的死信表迁移范围 DC-22 已于 2026-12-08 经用户裁定纳入本 Story 执行）。
 
 ---
 
@@ -269,7 +269,7 @@
 **And** 三个子源顺序执行（发件箱两读依次 `await`、再读死信、最后同步读异常计数）；三个 PG 读各自走独立短只读会话、不并入请求事务（共享请求 session 时一次 SQL 级错误会连坐其余读，并令会话中间件的 `commit()` 把 200 变 500——事实 33）；发件箱子源第一个读失败即短路
 **And** 系统状态推导增两条规则：`dead_letters_pending > 0` → `degraded`（死信需人工处置——处置入口归事件消费基建专项，OD-6）；`oldest_pending_age_seconds` 超过 `DashboardPolicy.outbox_stale_seconds`（缺省 300 秒——发件箱轮询间隔 1 秒的三百倍，发布链路停滞的保守判据）→ `degraded`。只看 `pending`：`failed` 是轮询器下一轮即恢复重试或归档的瞬态，`archived` 是重试耗尽的终态（按 91-2 语义保留、经 `requeue` 显式重放）——两者展示计数但不设降级规则（DC-16）
 **And** 读面一律经端口：发件箱经 `OutboxRepository.count_by_status()` 与 `oldest_pending_at()`（PG 实现已有前者、本 Story 上升到端口并补 `InMemoryOutboxRepository`），死信经 `DeadLetterQueue.count_pending()`（为该 Protocol 首次注册端口 `dead_letter_queue`），异常经 `ExceptionMetricsPort.collect_as_dict()`
-**And** 死信表首次入迁移链（文档审查 Round 1 新增·未追认）：`dead_letter_queue` 的 ORM 模型此前挂在独立 `Base` 上，既不在 alembic 元数据里也不在迁移链中（事实 28）——本 Story 把模型迁入共享模型包并新增迁移 `020_dead_letter_queue.py`（建表、`event_id` 索引、状态 CHECK），原模块 re-export 使既有 import 零改动（DC-22）
+**And** 死信表首次入迁移链（文档审查 Round 1 新增；用户裁定 2026-12-08 纳入本 Story 执行）：`dead_letter_queue` 的 ORM 模型此前挂在独立 `Base` 上，既不在 alembic 元数据里也不在迁移链中（事实 28）——本 Story 把模型迁入共享模型包并新增迁移 `020_dead_letter_queue.py`（建表、`event_id` 索引、状态 CHECK），原模块 re-export 使既有 import 零改动（DC-22）
 
 **验证标准/Validation Criteria:**
 - [ ] 写入 N 条真实待发布事件后，`outbox.counts_by_status["pending"]` 相对增量不少于 N 且最老待发布年龄非负（验收）
@@ -343,7 +343,7 @@
 - [ ] ORM 模型 `TokenUsageLogModel`（`src/infrastructure/storage/postgresql/models/token_usage.py`，`Base` 取自 `models/outbox.py`，`models/__init__.py` 导出）：表 `token_usage_log`，**一次 LLM 调用一行**——`usage_id`（UUID 主键）、`occurred_at`（`DateTime(timezone=True)`，非空）、`model`（`String(128)`，非空）、`route_type`（`String(16)`，非空）、`call_kind`（`String(32)`，非空）、`prompt_tokens`/`completion_tokens`/`total_tokens`/`latency_ms`（`BigInteger`，非空）、`cost_cny`（`Numeric(18, 6)`，非空）；索引 `ix_token_usage_log_occurred_at`（窗口聚合的访问路径）；具名 CHECK 约束（`ck_<表>_<列>_<规则>`——`error_case.py:39-49` 惯例）：四个整数列非负、`total_tokens = prompt_tokens + completion_tokens`、`cost_cny >= 0`、`length(model) > 0`、`route_type IN ('local', 'cloud')`、`call_kind IN ('generate', 'structured_generate')`。索引与 CHECK 以 ORM 模型声明为准（`__table_args__`），迁移与模型同源——验收环境的建表兜底是 `create_all`，只认模型声明。本表是系统级账本，不带 `tenant_id`（OD-3）
 - [ ] 迁移 `019_token_usage_log.py`（`revision = "019"`、`down_revision = "018"`；只增 migration，downgrade 对称删表）
 - [ ] Pydantic 响应模型（`src/interfaces/api/health_dashboard.py`，R4 响应格式化）：与 DTO 逐字段对应的 `…Response` 模型族 15 个（名单见 API 契约节），顶层 `HealthDashboardResponse`；JSON 字段名与 DTO 字段名逐一相同（snake_case），`None` 序列化为 `null`；`latency`/`cache`/`events.exceptions` 相关字段的 `description` 标注「本进程」
-- [ ] 死信模型迁入共享模型包（文档审查 Round 1 新增·未追认）：`DeadLetterQueueModel` 从 `postgres_dead_letter_queue.py` 的独立 `Base` 迁至 `src/infrastructure/storage/postgresql/models/dead_letter_queue.py`（共享 `Base`，`models/__init__.py` 导出），原模块 re-export `DeadLetterQueueModel`（既有 import 零改动）；补具名 CHECK `ck_dead_letter_queue_status_values`（`status IN ('pending', 'processed', 'error')`），`event_id` 索引随模型的 `index=True`
+- [ ] 死信模型迁入共享模型包（文档审查 Round 1 新增；用户裁定 2026-12-08 纳入本 Story 执行）：`DeadLetterQueueModel` 从 `postgres_dead_letter_queue.py` 的独立 `Base` 迁至 `src/infrastructure/storage/postgresql/models/dead_letter_queue.py`（共享 `Base`，`models/__init__.py` 导出），原模块 re-export `DeadLetterQueueModel`（既有 import 零改动）；补具名 CHECK `ck_dead_letter_queue_status_values`（`status IN ('pending', 'processed', 'error')`），`event_id` 索引随模型的 `index=True`
 - [ ] 迁移 `020_dead_letter_queue.py`（`revision = "020"`、`down_revision = "019"`；建表 + `event_id` 索引 + 状态 CHECK；downgrade 对称删表）——存量死信表从未入迁移链，全新部署与验收环境都没有这张表
 
 #### 统一端口定义注册与管理 (Port Contract)
@@ -1366,7 +1366,7 @@
 - **DC-19 MinIO 探测走官方健康检查端点**：`MinioManager.health_check()` 是经 `list_buckets()` 的同步调用——minio-py 客户端缺省超时 5 分钟（`from_config` 不应用配置里的超时），放进线程又不可取消：MinIO 成黑洞时每次构建都会留下一个挂 5 分钟的线程，占用的是与文档对象存储 I/O、OCR 共享的默认执行器。MinIO 官方暴露免认证的健康检查端点（`/minio/health/live` 存活、`/minio/health/cluster` 写 quorum——200/503，来源见「最新技术要点」）；探测对 `/minio/health/cluster` 发 HEAD 请求（`live` 永不返回 503，`cluster` 的 503 才是可判别的失败形态；单节点部署健康时为 200），请求超时取探测预算的 0.8 倍（与 RabbitMQ 同理——等于预算时外层必先触发）、可被外层取消、不占线程；探测实例可注入 `transport: httpx.AsyncBaseTransport | None = None`（单测经它挂 `httpx.MockTransport` 并校验请求超时）。代价是不再校验凭据（存活端点免认证）——凭据配置错误在对象存储操作面暴露，不在组件存活语义内
 - **DC-20 账本写入的等待上限与转发顺序**：LLM 主链内联等待账本写入——PG 池上限 15 条、`pool_timeout` 30 秒，发起 LLM 调用的请求已持有一条请求会话连接，账本短事务需要第二条；高负载下每次 LLM 返回可能多等最长 30 秒。客户端以 `asyncio.wait_for(…, 1.0)` 给入账设上限；并把进程内的 `metrics` 转发放在账本之前——用量已实际发生，计数器不应因持久化受阻而漏记
 - **DC-21 账本单次聚合查询**：三个窗口（今日、本月、趋势）由一次 `query` 得到——查询窗口取 `[min(本月起点, 趋势起点), now)`，`month`、`today` 与 `by_model`（本月窗口）按 `hour_start` 过滤，`trend` 以 `current_hour = now` 截断到小时、`trend_start = current_hour − (token_trend_hours − 1)h` 生成 `token_trend_hours` 个小时槽（缺省 24——AC-4、降级载荷口径与验收断言里的「24」均指该缺省值，策略字段须为正整数），取 `hour_start >= trend_start` 的桶**先按 `hour_start` 累加合并不同 `(model, route_type)` 的 `calls` 与 `total_tokens`**（桶的粒度是小时 × 模型 × 路由——同小时多模型/多路由若直接以 `hour_start` 建字典会互相覆盖丢用量）再填槽补零——不是结果列表的末 24 项；`now` 恰为整点时末槽是 0 秒的部分桶、由补零产出。`month`/`today`/`by_model` 一律由桶过滤后重算，不得直取 `summary.totals`（非月初两者恰好相等，月初第一天 `totals` 含上月经细）。两次查询的结果有 23 小时重叠且需合并，单次查询更简单、三个视图天然同源（`month` 等于 `by_model` 逐列之和是恒等式）；代价是月初那天多扫最多 23 小时的上月经细
-- **DC-22 死信表首次入迁移链（文档审查 Round 1 新增·未追认）**：`events` 段的死信读面依赖的表在迁移链、alembic 元数据与验收建表兜底里都不存在（事实 28）——不做则 AC-12 在全新部署与验收环境都不成立。最小闭环是把模型迁入共享模型包（原模块 re-export）并补一条只增不改的迁移；不动死信的写侧（消费基建归专项）。本项是审查新增的范围，未经用户追认——执行方式待用户裁定（见「文档审查修复」）
+- **DC-22 死信表首次入迁移链（文档审查 Round 1 新增；用户裁定 2026-12-08 纳入本 Story 执行）**：`events` 段的死信读面依赖的表在迁移链、alembic 元数据与验收建表兜底里都不存在（事实 28）——不做则 AC-12 在全新部署与验收环境都不成立。最小闭环是把模型迁入共享模型包（原模块 re-export）并补一条只增不改的迁移；不动死信的写侧（消费基建归专项）。本项由 Round 1 审查新增，已于 2026-12-08 经用户明确裁定纳入本 Story 执行
 - **DC-23 CLI JSON 与 HTTP 同形**：`json_formatter` 是 `json.dumps(default=str)`——datetime 输出空格分隔形态、嵌套 dataclass 被降维成 repr 字符串。`monitor --format json` 的载荷取响应模型的 `model_dump(mode="json")`（控制器从同层的 `src.interfaces.api.health_dashboard` 导入——CLI 架构测试只禁 composition_root/infrastructure/entrypoints），两个触点的 JSON 解析后深度相等（不逐字节——`json_formatter` 用缺省分隔符 `", "`/`": "`，FastAPI 的 `JSONResponse` 用紧凑分隔符；7-1 的序列化契约冻结，不改），不另写一套序列化
 - **DC-24 生效模型名取请求侧**：路由分类、定价与账本 `model` 列一律取 `config.model`——它是 UDMR 配置名、价目表键，也是既有 `CostMetricsListener` 的口径；供应商回显的 `response.model` 常是带日期的快照名（OpenAI 的别名请求回显带日期的模型名），未命中云端集合会误判 `local` 并回退到本地单价；路由分类的云端集合不随 `UDMR_ENABLED` 门控（既有默认客户端与价目表都不看它——门控会造成「云端价却标 local」的矛盾）
 
@@ -1608,11 +1608,11 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 | `7-2-DF7`（`:465`，monitoring 端点无 yaml 契约） | **不触发**：`/system/metrics` 仍无 path 条目；本 Story 不扩其口径 |
 | 事件消费基建锚位（`:170`，listen loop 零调用等四件） | **不触发，锚位顺延**：本 Story 是纯查询聚合面（零发布零订阅——「双向皆无」先例族第五连）；仪表盘的 Token 数据不依赖该链路（DC-3）。同条记录的「短期 ops 可用 SQL 巡检 pending 数」权宜做法由 `events` 段经端口读面取代——不再直连表巡检，消费基建本身仍归锚位 |
 | 本 Story 偏离声明中带外部归宿的条目（OD-1 ~ OD-25） | **新增登记**：「Story 7-4 Task 0 前置落档」一节，按 gap 四要素（描述 / 触发条件 / 归宿 / 承接方）逐条落档 |
-| 既有死信表的迁移缺口（事实 28——文档审查 Round 1 发现） | **本 Story 内收口（审查新增·未追认）**：迁移 `020` + 模型迁入共享模型包；登记条目注明「审查新增·未追认」，执行方式待用户裁定 |
+| 既有死信表的迁移缺口（事实 28——文档审查 Round 1 发现） | **本 Story 内收口（用户裁定 2026-12-08 纳入）**：迁移 `020` + 模型迁入共享模型包；登记条目注明 Round 1 审查发现并经用户裁定纳入本 Story 执行 |
 
-### 立项裁定（2026-12-08——用户授权代理对标业界实践自行裁定）
+### 立项裁定（2026-12-08——代理对标业界提出，用户已复核确认）
 
-> 授权原文：「对标业界最佳成功实践，针对SISYS系统自行裁定六项立项」。以下六项由代理对标后作出并落档，**不是用户逐项裁定**。用户复核时改裁任一项，同步修订对应的 AC、Task、追溯矩阵与偏离声明表，并改记为「用户裁定（日期）」。业界依据的出处统一列在「最新技术要点」。
+> 授权原文：「对标业界最佳成功实践，针对SISYS系统自行裁定六项立项」。以下六项由代理对标业界后作出并落档，**用户已于 2026-12-08 逐项复核并明确确认同意（含两项改判）**，现作为本 Story 的冻结用户裁定执行。业界依据的出处统一列在「最新技术要点」。
 
 | # | 裁定点 | 裁定 | 业界依据与针对 SISYS 的取舍 | 对故事的改动 |
 |---|--------|------|---------------------------|--------------|
@@ -1682,13 +1682,13 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 - [x] 项目结构对齐统一规范
 - [x] AC 一致性校验（五维十六项）执行完毕——见 Dev Notes「AC 一致性校验」
 - [x] 终极上下文引擎分析完成——已创建全面的开发者指南（六路并行只读调研 + 关键代码事实逐项独立核验）
-- [x] 六项立项裁定落档（2026-12-08，用户授权代理对标业界实践自行裁定——见 Dev Notes「立项裁定」；四项维持、两项改判，改判项已同步到 AC、Task、追溯矩阵与偏离声明）
-- [x] 文档审查 Round 1（2026-12-08）完成——74 项修复见「文档审查修复」（D1 四路代码调研 + D2 三视角审查 + 主会话逐项独立核实；含一项审查新增范围「死信表入迁移链」，标注未追认）
+- [x] 六项立项裁定落档（2026-12-08，代理对标业界提出、用户已复核确认——见 Dev Notes「立项裁定」；四项维持、两项改判，改判项已同步到 AC、Task、追溯矩阵与偏离声明）
+- [x] 文档审查 Round 1（2026-12-08）完成——74 项修复见「文档审查修复」（D1 四路代码调研 + D2 三视角审查 + 主会话逐项独立核实；含一项审查新增范围「死信表入迁移链」，2026-12-08 用户已裁定纳入本 Story）
 - [x] 文档审查 Round 2（2026-12-08）完成——37 项修复见「文档审查修复」（组合交互核查 + 回归与传播核查 + 深度推演；含 Round 1 引入的两处 P0 自破口的订正）
 - [x] 文档审查 Round 3（2026-12-08）完成——22 项修复见「文档审查修复」（回归与传播核查 + 叠加推演；含 Round 2 引入的一处 P0 自破口的订正）
 - [x] 文档审查 Round 4（2026-12-08）完成——纯验证轮，9 项订正见「文档审查修复」（全量锚点核验 + 三轮台账逐条取证）
 - [x] 文档审查 Round 5（2026-12-08）完成——独立取证终审 + dev 冷启动走查，17 项清偿（含 1 项 P0、6 项 P1）与五轮收敛评估见「文档审查修复」
-- [ ] 用户对代理裁定的复核（改裁任一项时按 Dev Notes「立项裁定」的说明同步修订并改记为「用户裁定（日期）」）
+- [x] 用户复核与裁定确认（2026-12-08）——确认同意六项立项裁定（含两项改判）、裁定 DC-22 死信表首次入迁移链纳入本 Story 执行、同意 `sprint-status.yaml` 恢复与同步
 
 ### 文件清单 File List
 
@@ -1747,7 +1747,7 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 | **价值组** | 多触点操作与监控能力——系统运行状态可观测 |
 | **优先级** | P1-4（`epics_v1.0.md:2579`；FR-CP-03 为 P0，`epics_v1.0.md:431`） |
 | **覆盖 FR** | FR-CP-03（P0，`prd.md:2109`）；关联 FR-CP-01 的成本读面（Story 1-19 集成承诺）与 PRD 运维监控要求（`prd.md:1133-1141`） |
-| **来源** | epics Story 7.4 + Story 1-19 集成承诺 + 台账前置项（见文件头）+ 立项裁定六项（2026-12-08，用户授权代理对标业界实践自行裁定——见 Dev Notes「立项裁定」） |
+| **来源** | epics Story 7.4 + Story 1-19 集成承诺 + 台账前置项（见文件头）+ 立项裁定六项（2026-12-08，代理对标业界提出并经用户复核确认——见 Dev Notes「立项裁定」） |
 
 ### 完成总结 Completion Summary
 
@@ -1801,7 +1801,7 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 
 | # | 问题 | 严重度 | 修复方案 |
 |---|------|--------|----------|
-| R1-01 | 死信表不在迁移链也不在共享 ORM 元数据——`events` 段死信读面在全新部署与验收环境不可达，系统恒非 healthy | P0 | **审查新增·未追认**：模型迁入共享模型包（原模块 re-export）+ 迁移 `020`；事实 28 重写；AC-12、端口表、方法契约、数据模型、Task 5 循环 C、接线清单、回归面、File List、项目结构、台账处置清单、DC-22（R2 勘误：承载位是数据模型节、端口表与 Task 5 循环 C——「方法契约」一栏当时未改） |
+| R1-01 | 死信表不在迁移链也不在共享 ORM 元数据——`events` 段死信读面在全新部署与验收环境不可达，系统恒非 healthy | P0 | **审查新增·未追认**：模型迁入共享模型包（原模块 re-export）+ 迁移 `020`；事实 28 重写；AC-12、端口表、方法契约、数据模型、Task 5 循环 C、接线清单、回归面、File List、项目结构、台账处置清单、DC-22（R2 勘误：承载位是数据模型节、端口表与 Task 5 循环 C——「方法契约」一栏当时未改；2026-12-08 用户已裁定纳入本 Story 执行） |
 | R1-02 | `events` 段三子源 `gather` 并发却共用请求 session——`AsyncSession` 并发语句非确定性抛 `InvalidRequestError`，`outbox` 间歇为 null | P0 | 三子源顺序执行、仅进程内异常计数可并发；事实 33；AC-12、端口契约表、设计要点、Task 6 循环 C（串行断言与变异）（R2 勘误：端口契约表当时漏改——R2 已在 `HealthDashboardPort` 方法契约补「三子源顺序执行」；「共用请求 session」的论证已被 R2-03 改为三读面各自独立会话） |
 | R1-03 | 直方图边界锁照做必红：锁定版 `Histogram.DEFAULT_BUCKETS` 含末位 `INF`（15 元组），semconv 是 14 边界 | P0 | 断言改为「有限部分逐值相等」、semconv 边界在测试内字面量镜像；AC-5、技术要点、Task 1 循环 B |
 | R1-04 | Token 验收断言「今日与本月都等于 `by_model` 之和」不可能同时成立（共享库下必红、另一侧恒真）；`by_model` 归属窗口未定义；两次聚合查询结果重叠无合并规则 | P0 | 账本改单次聚合查询、`by_model` 定为本月窗口并补 prompt/completion 列；断言改为「本场景模型逐值相等 + `month == Σby_model` + `today ≤ month`」；AC-4、DTO 表、端口契约、DC-21、设计要点、Task 6、场景表 |
@@ -1989,7 +1989,7 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 - **审查周期**：`31a0e563`（v1.1.0，六项代理立项裁定落档）→ `90f029ba`（R1，v1.2.0，74 项）→ `644adb35`（R2，v1.3.0，37 项）→ `76d828cb`（R3，v1.4.0，22 项）→ `f58e4522`（R4，v1.4.1，9 项）→ R5（v1.5.0，17 项）；五轮合计清偿 **159 项**。
 - **各轮 P0 轨迹**：`R1=7 / R2=5 / R3=1 / R4=0 / R5=1`——R5-A 独立取证终审在既有维度上零 P0/P1/P2（仅 4 项 P3），R5-B 新开 dev 冷启动走查视角捕获 1 项既定契约回归雷（R5-01）与 6 项实施时序/类型/分工阻塞（R5-02~07），全部已在本轮对照仓内源码与实测结果完成清偿。
 - **质量门禁现状**：结构计数全闭合（12 AC / 121 Subtask / 26 TDD 循环 / 25 DC / 25 OD / 38 事实 / 33+2=35 验收场景 / 标题与表格列数零异常）、历史旧口径正文零残留、跨 Task 生产/测试导入链闭合。按既定 5 轮周期结束；因 R5-B 带来实质修订，R5 改动已由主会话对照源码实测核验与脚本自动化校验，如需对 R5 增量改动再做一次纯验证复核可另起轻量轮。
-- **待用户决策/复核的三项治理事项（实施前确认）**：① **DC-22 死信表首次入迁移链（审查新增·未追认）**——`DeadLetterQueueModel` 迁入共享模型包 + 迁移 `020_dead_letter_queue.py`，需用户裁定照文执行或移出另立项；② **六项代理立项裁定（Dev Notes「立项裁定」）**——Token 账本改逐次明细与 `events` 段纳入两项改判及其他四项维持，待用户复核；③ **`sprint-status.yaml` 同步**——工作区此前存在非本轮引发的 7-3/7-4 行内注释删减，已以 HEAD 完整版本为基准恢复并更新 7-4 审查状态注释。
+- **三项治理事项已由用户裁定闭环（2026-12-08）**：① **DC-22 死信表首次入迁移链**——用户裁定纳入本 Story 执行（`DeadLetterQueueModel` 迁入共享模型包 + 迁移 `020_dead_letter_queue.py`）；② **六项立项裁定（Dev Notes「立项裁定」）**——用户复核确认同意（含 Token 账本逐次明细与 `events` 段纳入两项改判）；③ **`sprint-status.yaml` 同步**——用户确认同意按 HEAD 恢复 7-3 注释并同步 7-4 状态。当前零未决治理阻塞，可直接进入 `dev-story` 实施。
 
 ---
 
@@ -2015,23 +2015,24 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 ### 下一步 Next Steps
 
 - [x] Story created with `ready-for-dev` status
-- [x] 六项立项裁定落档（2026-12-08，用户授权代理对标业界实践自行裁定——Dev Notes「立项裁定」）
-- [x] 文档审查 Round 1（2026-12-08）完成——74 项修复见「文档审查修复」（D1 四路代码调研 + D2 三视角审查 + 主会话逐项独立核实；含一项审查新增范围，标注未追认——执行方式待用户裁定）
+- [x] 六项立项裁定落档（2026-12-08，代理对标业界提出、用户已复核确认——Dev Notes「立项裁定」）
+- [x] 文档审查 Round 1（2026-12-08）完成——74 项修复见「文档审查修复」（D1 四路代码调研 + D2 三视角审查 + 主会话逐项独立核实；含一项审查新增范围 DC-22，2026-12-08 用户已裁定纳入本 Story）
 - [x] 文档审查 Round 2（2026-12-08）完成——37 项修复见「文档审查修复」
 - [x] 文档审查 Round 3（2026-12-08）完成——22 项修复见「文档审查修复」
 - [x] 文档审查 Round 4（2026-12-08）完成——纯验证轮，9 项订正见「文档审查修复」
 - [x] 文档审查 Round 5（2026-12-08）完成——独立取证终审 + dev 冷启动走查，17 项清偿与五轮收敛评估见「文档审查修复」
-- [ ] 用户复核代理裁定（改裁项同步修订 AC、Task、追溯矩阵与偏离声明并改记为用户裁定）
+- [x] 用户复核与裁定确认（2026-12-08）——确认六项立项裁定（含两项改判）、裁定 DC-22 死信表迁移纳入本 Story 执行、同意 `sprint-status.yaml` 同步（零未决治理阻塞）
 - [ ] 运行 `dev-story` 开始实施
 - [ ] 运行 `code-review` 进行代码审查
 - [ ] 运行 `/bmad:tea:automate` 生成测试（可选）
 
 ---
 
-**故事版本/Story Version:** v1.5.0
+**故事版本/Story Version:** v1.5.1
 **创建日期/Created:** 2026-12-08
 **最后更新/Last Updated:** 2026-12-08
 **更新说明/Description:**
+- v1.5.1: 用户治理裁定落档（2026-12-08）——用户明确裁定：①DC-22 死信表首次入迁移链纳入本 Story 执行（解除「审查新增·未追认」标注）；②复核确认同意六项立项裁定（含 Token 账本逐次明细与 `events` 段纳入两项改判）；③同意 `sprint-status.yaml` 按 HEAD 恢复与同步。全故事零未决治理阻塞，Status 保持 `ready-for-dev`，可直接进入 `dev-story` 实施
 - v1.5.0: 文档审查 Round 5（2026-12-08——独立取证终审 + dev 视角 Task 0~11 冷启动走查，17 项清偿：P0×1 + P1×6 + P2×5 + P3×5，附五轮收敛评估）。P0：OpenAPI `/system/dashboard` 的 401/403 改为内联 response + `$ref: '#/components/schemas/DomainErrorResponse'`，禁止操作级 `#/components/responses/`（7-3 `test_api_contract_api_gateway.py:135-140` 强制全文件零引用，并补录回归面）。六项 P1：探测默认超时常量下沉至 `src/domain/ports/component_probe.py` 消除 Task 4→Task 6 前向依赖；统一三类探测适配器异常归属（确定性失败转结果、内层超时 `latency_ms=None`、其余连接/传输异常一律原样上抛交聚合服务）与 MinIO `transport` 单一注入点；DTO 与响应模型全部时间字段明示 UTC `datetime`（显式区别于 6-8 的 `str`，满足 Pydantic 2 `Z` 结尾断言）并补全 `AgentHealth` 字段类型；Subtask 0.1 补延迟 `importlib.import_module` 指引并理清与 Task 1~8 契约分工；Subtask 0.4/0.9 对齐为 Task 0 写 33 场景、Task 11 追加 2 收尾场景；Task 8A/8B 修复 `PORT_NAME` 变异与 `create_cli_app --help` 落位破口。联动：四新增 Protocol 标注 `@runtime_checkable`、五处关键签名/常量名/故障隔离用例定稿、SQL 聚合单测兼容 `literal_binds` 与表前缀、CLI 摘要逗号串摊平与降级 `None` 口径、验收 11 依赖装配表与空串/空窗边界、两集成文件 `pytestmark`/`xdist_group` 分层、`before_cursor_execute` 挂 `engine.sync_engine`、以及 R5-A 的 4 项 P3 微瑕订正。未改动 Status（仍为 `ready-for-dev`）
 - v1.4.1: 文档审查 Round 4（2026-12-08——纯验证轮：全量锚点核验（357 个唯一锚点，25 个实质性失实）+ 三轮台账逐条取证，9 项订正：P2×6 + P3×3）。25 个锚点的行号与断言订正（范围截断、定性错、锚位指错、越界）；三处全称断言收窄为「`src/` 内」；两处先例锚位补全；Round 3 的 7 处传播漏网与 4 处计数微瑕对齐；`trend` 的槽数与起点声明由 `DashboardPolicy.token_trend_hours` 派生；结构树、回归面与测试分类表补行。未改动 Status（仍为 `ready-for-dev`）
 - v1.4.0: 文档审查 Round 3（2026-12-08——回归与传播核查 + 两轮修订叠加后的深度推演，22 项修复：P0×1 + P1×6 + P2×11 + P3×4）。P0：Round 2「三个读面始终走独立会话」与三处无参构造的存量测试冲突——改为「`session_factory` 优先、无工厂回退请求 session」。主要 P1：DC-25 的码集派生补过滤规则（占位码与未覆写 `code` 者排除、有子类的具体异常不排除）、码集派生变异改指派生单测、`trend` 按小时累加合并不同模型/路由的桶、测试分类表与清缓存辅助及 AC-4 验证项的三处传播漏网。联动：路由工厂签名对齐 `plans.py` 形态、OpenAPI 对账域显式排除响应码与 security、`components` 条目数随探测集、项目结构树补两个既有文件、R1-58 内联勘误。未改动 Status（仍为 `ready-for-dev`）
