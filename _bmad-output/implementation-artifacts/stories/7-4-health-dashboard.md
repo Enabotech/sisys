@@ -5,7 +5,7 @@
 > **Note:** 本 Story 严格遵循 **SDD 规范驱动 + TDD 测试驱动** 融合模式。
 > 每个 Task 必须独立完成完整的 TDD 红→绿→重构循环，禁止将测试编写与代码实现分离。
 > 运行 `validate-create-story` 进行质量检查后再执行 `dev-story`。
-> 来源：`epics_v1.0.md:2735-2775`（Story 7.4，FR-CP-03——`prd.md:2109`）、`prd.md:725-729`（陈工的运维监控场景）与 `prd.md:1133-1141`（运维监控要求）、`architecture.md:166-186`（§1.4 关键架构指标）与 `architecture.md:2687-2703`（§14.4 可观测性设计）、`interface-design.md:1497-1503`（§8.2.10 系统管理端点）、`interface-design.md:561-563`（§4.3 `sisys system health` 与 `monitor`）与 `interface-design.md:1845-1888`（§16 可观测性与监控）、Story 1-19 的集成承诺（`stories/1-19-cost-metrics-basic.md:35-37`）、台账前置项 `7-1-DF2`（`deferred-work.md:450`）、`7-2-OD-9`（`stories/7-2-rest-api-interface.md:756`）、`7-3-OD-7`/`OD-11`/`OD-13`（`deferred-work.md:593`、`:597`、`:598`）与事件消费基建锚位（`deferred-work.md:170`）。六项立项裁定已落档（2026-12-08，用户授权代理对标业界实践自行裁定——见 Dev Notes「立项裁定」）：四项维持推荐项，两项改判——Token 账本改为逐次调用明细、事件与异常面板纳入（新增 AC-12）。
+> 来源：`epics_v1.0.md:2735-2775`（Story 7.4，FR-CP-03——`prd.md:2109`）、`prd.md:725-729`（陈工的运维监控场景）与 `prd.md:1133-1141`（运维监控要求）、`architecture.md:166-187`（§1.4 关键架构指标）与 `architecture.md:2687-2703`（§14.4 可观测性设计）、`interface-design.md:1497-1503`（§8.2.10 系统管理端点）、`interface-design.md:561-563`（§4.3 `sisys system health` 与 `monitor`）与 `interface-design.md:1845-1888`（§16 可观测性与监控）、Story 1-19 的集成承诺（`stories/1-19-cost-metrics-basic.md:35-37`）、台账前置项 `7-1-DF2`（`deferred-work.md:450`）、`7-2-OD-9`（`stories/7-2-rest-api-interface.md:756`）、`7-3-OD-7`/`OD-11`/`OD-13`（`deferred-work.md:593`、`:597`、`:598`）与事件消费基建锚位（`deferred-work.md:170`）。六项立项裁定已落档（2026-12-08，用户授权代理对标业界实践自行裁定——见 Dev Notes「立项裁定」）：四项维持推荐项，两项改判——Token 账本改为逐次调用明细、事件与异常面板纳入（新增 AC-12）。文档审查 Round 1（2026-12-08）的 74 项修复见文末「文档审查修复」（其中一项为审查新增范围，未追认）。
 
 ---
 
@@ -17,30 +17,31 @@
 
 ### 业务价值
 
-- **履行 FR-CP-03（P0）与 Story 1-19 的集成承诺**：1-19 明写「健康度仪表盘显示 Token 消耗趋势和成本统计（Story 7.4 集成）」（`stories/1-19-cost-metrics-basic.md:35`、`:37`），至今无承载面
-- **让「系统运行状态」第一次可被程序化读取**：六个基础设施组件的实时健康与探测耗时、各 Agent 的状态与失败原因、检索延迟分位数、今日与本月的 Token 与成本——此前唯一的系统端点是零依赖的存活探测（只证明进程活着）
-- **在数据源头收口三处「指标恒 0 或数据被丢弃」的存量缺口**：LLM 响应里的真实用量被解析后丢弃、检索入口从不计时、组件探活能力散落在各连接管理器且口径不一——仪表盘展示的每一个数字都有真实数据源，没有估算值
+- **履行 FR-CP-03（P0）与 Story 1-19 的集成承诺**：1-19 把「Story 7.4（健康度仪表盘集成）」列为后续依赖，并在覆盖 FR 一栏声明「FR-CP-03（健康度仪表盘 Token 消耗趋势）」（`stories/1-19-cost-metrics-basic.md:35`、`:37`），至今无承载面
+- **让「系统运行状态」第一次可被结构化读取**：六个基础设施组件的实时健康与探测耗时、各 Agent 的状态与评估分数、检索延迟分位数、今日与本月的 Token 与成本、发件箱积压与死信数——此前系统端点只有零依赖的存活探测（只证明进程活着）与内网限定的 Prometheus 文本面（其 Token 与成本计数器恒为 0）
+- **在数据源头收口三处「指标恒 0 或数据被丢弃」的存量缺口**：LLM 响应里的真实用量被解析后丢弃、检索入口从不计时、组件探活能力散落在各连接管理器且口径不一——仪表盘展示的 Token、成本与检索延迟都有真实数据源，没有估算值（缓存段的 `estimated_tokens_saved` 是定义即估算的派生值，字段名已如实标注）
+- **如实标注承载面**：Agent 段展示的 `status`/`health`/`failure_reason` 与两个计数目前只是承载面——生产链路只在实例化时写入 `idle`，状态迁移方法在 `src/` 内没有调用方（事实 31）；写入方接入后这些字段才有非缺省值（OD-18）
 - **补齐运维看板的「错误」与「饱和」两个维度**（RED 方法的 E、SRE 四大黄金信号的 errors 与 saturation）：发件箱各状态行数与最老待发布行的年龄、待处理死信数、进程启动以来的异常计数——`PostgreSQLOutboxRepository.count_by_status()` 的注释早已写明它是「SQL 巡检的正式替代，供 CLI/metrics 消费」，本 Story 第一次给它接上消费方
 - **给运维一个不靠 SQL 巡检的入口**：台账里已有「短期 ops 可用 SQL 巡检 pending 数」这类权宜做法（`deferred-work.md:170`）；本 Story 交付的 `sisys system health` 与 `sisys system monitor` 同时清偿 7-1 缓交的 system 辅助命令组（`7-1-DF2`）
-- **指标经 OpenTelemetry Trace 输出**（epics AC 的 And 子句）：仪表盘构建发射结构化 span，复用 Story 5.7 的追踪端口与 Phoenix 管道，不新增追踪基础设施
+- **指标经 OpenTelemetry Trace 输出**（epics AC 的 And 子句）：仪表盘构建发射结构化 span，复用 Story 5.7 的追踪端口，不新增追踪基础设施；Phoenix 管道目前是代码面——部署面尚无采集端、追踪缺省关闭，span 只在启用追踪的部署进入管道（OD-23）
 
 ### 立项调研事实（2026-12-08 实测，Story 编写依据）
 
 1. **健康端点是零依赖存活探测**：`GET /api/v1/system/health` 恒返回 `{"status": "ok", "version": …}`，不连任何存储（`src/interfaces/api/system.py:43-51`）；没有独立的 liveness/readiness 端点（归 7-3-OD-13 的 k3s 专项）。
 2. **指标端点只有 Prometheus 文本面**：`GET /api/v1/system/metrics` 经 `metrics` 端口 `collect()` 返回（`src/interfaces/api/monitoring.py:19-64`），网关透传但限制来源网段（`src/domain/services/gateway_route_policy.py:277-288`）；无 yaml 契约（`7-2-DF7`）。
-3. **全仓没有延迟度量**：`src/` 内无任何 Histogram 或 Summary 指标（`Histogram`、`Summary(` 零命中）；`MetricsPort` 只有计数、Gauge 与读取方法（`src/application/ports/metrics_port.py:12-92`），无通用计数器与直方图（7-3-OD-11）；`sisys_agent_sessions_active`、`sisys_task_queue_length`、`sisys_events_processing_rate`、`sisys_cache_hit_rate` 四个 Gauge 全仓没有生产写入方——`record_sessions`/`record_queue_length`/`update_processing_rate`/`record_event_processed` 只有 `metrics_port_impl.py:59-89` 的转发实现。
-4. **Token 与成本指标链路不通电**：`record_token_usage`/`record_cost` 的唯一调用方是 `CostMetricsListener.on_routing_decided`（`src/application/event_handlers/cost_metrics_handler.py:103-109`）；该处理器在 bootstrap 里完成订阅注册（`src/composition_root.py:3841-3877`），但派发消息的监听循环全仓无人拉起（`DualChannelEventBus.start`/`RedisEventBus.start` 零调用——`src/infrastructure/config/metrics.py:75-80` 的诚实注记；台账锚位 `deferred-work.md:170`）。结论：`sisys_token_prompt_total`、`sisys_cost_total_cny` 等指标在运行进程中恒为 0。
+3. **全仓没有延迟度量**：`src/` 内没有任何 Prometheus `Histogram`/`Summary` 的构造（`Histogram` 零命中；`Summary(` 的命中全是 `CostSummary` 等 pydantic/值对象类名）；`MetricsPort` 只有计数、Gauge 与读取方法（`src/application/ports/metrics_port.py:12-92`），无通用计数器与直方图（7-3-OD-11）；`sisys_agent_sessions_active`、`sisys_task_queue_length`、`sisys_events_processing_rate`、`sisys_cache_hit_rate` 四个 Gauge 全仓没有生产写入方——`record_sessions`/`record_queue_length`/`update_processing_rate`/`record_event_processed` 只有 `metrics_port_impl.py:59-89` 的转发实现。
+4. **Token 与成本指标链路不通电**：`record_token_usage`/`record_cost` 的唯一调用方是 `CostMetricsListener.on_routing_decided`（`src/application/event_handlers/cost_metrics_handler.py:103-113`——`record_token_usage` `:103-108`、`record_cost` `:109-113`）；该处理器在 bootstrap 里完成订阅注册（`src/composition_root.py:3841-3877`），但派发消息的监听循环全仓无人拉起（`DualChannelEventBus.start`/`RedisEventBus.start` 零调用——`src/infrastructure/config/metrics.py:75-80` 的诚实注记；台账锚位 `deferred-work.md:170`）。结论：`sisys_token_prompt_total`、`sisys_cost_total_cny` 等指标在运行进程中恒为 0。
 5. **链路里的 Token 本身是估算值**：`RoutingDecided` 携带的 tokens 来自 `StaticTokenEstimator`（本地固定 256/512、云端固定 512/1024，`src/infrastructure/monitoring/static_token_estimator.py:26-31`）。
-6. **真实用量在 LLM 边界被丢弃**：`LLMResponse.usage`（`src/domain/ports/llm_client.py:113-125`）由 `_parse_llm_response` 从响应提取（`src/infrastructure/external_services/llm/litellm_llm_client.py:514-532`），`generate`（`:541-616`）与 `structured_generate`（`:618` 起）两条路径都经它解析；除构造点外全仓没有读取 `.usage` 的代码。`LLMConfig` 没有路由或调用者维度（`llm_client.py:23-43`）。`LitellmLLMClient` 在 `src/` 内只有一个构造点——`llm_client` 端口工厂（`composition_root.py:2278-2291`），其余消费方（如 `entity_extraction_llm`，`:2325-2336`）都经该端口取客户端。
+6. **真实用量在 LLM 边界被丢弃**：`LLMResponse.usage` 是普通 `dict | None`（`src/domain/ports/llm_client.py:113-126`），由 `_parse_llm_response` 从响应提取——`None` 值已被滤除，缺失形态是「键不存在」（`src/infrastructure/external_services/llm/litellm_llm_client.py:514-532`）；`generate`（`:541-616`）与 `structured_generate`（`:618` 起）两条路径都经它解析，重试（tenacity）只包裹 `litellm.acompletion`（`:581-593`、`:702-714`）、解析在重试之后；`structured_generate` 在解析后还有 tool_json 重建（`:739-746`，此处读取并复制 `usage`）与 Schema 转换（`:754` 起，失败抛 `LLMResponseError`——此时 token 已实际消耗）。除解析点与该重建点外，全仓没有读取 `.usage` 的代码。`LLMConfig` 没有路由或调用者维度（`llm_client.py:23-43`）；客户端构造器现有五个位置或关键字参数（`:192-199`）。`LitellmLLMClient` 在 `src/` 内只有一个构造点——`llm_client` 端口工厂（`composition_root.py:2278-2291`），其余消费方（如 `entity_extraction_llm`，`:2324-2335`）都经该端口取客户端。
 7. **成本汇总只有进程内实现且无消费方**：`RoutingDecisionLogRepository.query_cost_summary(start_time, end_time, route_type=None) -> CostSummary`（`src/domain/ports/routing_decision_log_repository.py:58`）注册为 InMemory（`composition_root.py:1050-1058`，内存上限 1000 条、TTL 24 小时、重启归零），调用方只有其单测。
 8. **成本计算领域服务已就位**：`CostCalculator.calculate(consumption, route_type, model)`，`route_type` 取 `local`/`cloud`（`src/domain/services/cost_calculator.py:57-70`）；端口 `cost_calculator`（`composition_root.py:1774`）。
-9. **检索入口不打点**：`HybridSearchService.search`（`src/application/services/hybrid_search_service.py:71-116`）与 `LayeredRetrievalService.search_top_down`/`search_bottom_up`（`src/application/services/layered_retrieval_service.py:124`、`:197`；`retrieve` 委托 `search_top_down`，`:117-122`）没有任何计时；`CacheMetricsPort.record_cache_latency` 的样本只进一个不可查询的 deque（`src/application/ports/cache_metrics_port.py:47`）。组合根注册：`hybrid_search_service` v1.1.0（`composition_root.py:1894-1911`，interface 绑定具体类）、`layered_retrieval_service` v1.0.0（`:1971-1984`）；两者的契约测试只锁 `spec.interface`、module 与生命周期（`tests/contracts/test_port_contract_search_services.py:71-119`、`tests/contracts/test_port_contract_layered_retrieval.py:24-62`），不锁构造参数。两个服务的存量单测按位置参数构造（`tests/unit/application/test_hybrid_search_service.py`、`tests/unit/application/services/test_layered_retrieval_service.py`）。
+9. **检索入口不打点**：`HybridSearchService.search`（`src/application/services/hybrid_search_service.py:71-176`；入参校验在 `:100-105`，失败抛 `ValidationError`）与 `LayeredRetrievalService.search_top_down`/`search_bottom_up`（`src/application/services/layered_retrieval_service.py:124`、`:197`；`retrieve` 委托 `search_top_down`，`:117-122`）没有任何计时；对不存在的 collection 检索不抛异常——稀疏通道自身吞异常返回空列表（`src/infrastructure/storage/qdrant/vector_storage.py:241-243`）、Graph 通道不依赖 collection，「三路全失败」的合取不成立，调用通常以空列表成功结束。`CacheMetricsPort.record_cache_latency` 的样本只进一个不可查询的 deque（声明在 `src/application/ports/cache_metrics_port.py:47`，deque 在 `src/infrastructure/monitoring/event_metrics.py:55-56`）。组合根注册：`hybrid_search_service` v1.1.0（`composition_root.py:1894-1911`，interface 绑定具体类）、`layered_retrieval_service` v1.0.0（`:1971-1984`）；两者的契约测试只锁 `spec.interface`、module 与生命周期（`tests/contracts/test_port_contract_search_services.py:71-126`、`tests/contracts/test_port_contract_layered_retrieval.py:24-62`），不锁构造参数。两个服务的存量单测按关键字构造（`test_hybrid_search_service.py:75-79`、`test_layered_retrieval_service.py:143-146`），尾部追加 keyword-only 可选参数对两种构造形态都兼容。
 10. **缓存指标端口有读面**：`CacheMetricsPort` 的 `hit_rate`/`cache_hits_total`/`cache_misses_total`/`estimated_tokens_saved` 可直接读取（`cache_metrics_port.py:29-56`），语义缓存中间件已向它写入（`src/application/services/semantic_cache_middleware.py`，端口注册 `composition_root.py:1918-1927`）。
-11. **Agent 状态可按 ID 读、不可枚举**：`AgentRepository` 只有 `save`/`get_by_id`/`delete`/`exists`（`src/domain/ports/agent_repository.py:42-78`），唯一实现是 `RedisAgentRepository`（键 `sisys:agent:{agent_id}`，Hash 单 field `latest`，`src/infrastructure/storage/redis/redis_agent_repository.py:6-8`、`:86`、`:105`；`scan_iter` 的用例先例在 `redis_adapter.py:71-74`）。端口契约测试断言 `REQUIRED_METHODS` 四方法与版本 `v1.0.0`（`tests/contracts/test_port_contract_agent_repository.py:53`、`:69-70`）。Agent 状态值域为 IDLE/RUNNING/WAITING/COMPLETED/FAILED，带 `failure_reason`（`src/domain/entities/agent.py:29`、`:61-70`）。
-12. **评估分数可只读取得，但恢复式接口带副作用**：评估快照以 `agent-evaluation-{agent_id}` 为会话键（`EVALUATION_SESSION_PREFIX`，`src/application/ports/agent_checkpoint.py:55`）；`snapshot_repository.load(session_id) -> CheckpointSnapshot | None`（`src/domain/ports/snapshot_repository_protocol.py:28`）加 `CheckpointWithEvaluation.from_snapshot` 纯转换（`agent_checkpoint.py:216-217`）可无副作用读出；`AgentCheckpointPort.restore` 是「恢复式语义——非只读查询」（`:297-300` docstring，会把窗口灌回记录器内存）。`EvaluationCheckpoint` 七字段含四个分数（`:69-100`）。
-13. **组件探活能力参差**：PostgreSQL、Redis、Qdrant、Neo4j 四个连接管理器实现 `ConnectionManager.health_check() -> bool`（`src/domain/ports/connection_manager.py:20`；`postgresql_manager.py:111`、`redis_manager.py:70`、`qdrant_manager.py:63`、`neo4j_manager.py:65`），组合根以 `postgresql_connection_manager`/`redis_connection_manager`/`qdrant_connection_manager`/`neo4j_connection_manager` 四个端口注册（`composition_root.py:148-213`）；MinIO 的 `health_check` 是同步方法且 `MinIOManager` 不是注册端口（`src/infrastructure/storage/minio/minio_manager.py:101`；`l4_object` 工厂内联构造 `BucketManager`，`composition_root.py:380-424`）；RabbitMQ 发布器没有 health_check，只有私有 `_connection.is_closed`（`src/infrastructure/messaging/rabbitmq_publisher.py:35`、`:106`），连接参数取自 `RabbitMQConfig`（`src/infrastructure/config/rabbitmq.py:61-68`）；云端 LLM 的 `CloudHealthChecker.check()` 超时 30 秒（`src/infrastructure/external_services/llm/cloud_health_checker.py:31`——1-17 AC-5）。
+11. **Agent 状态可按 ID 读、不可枚举**：`AgentRepository` 只有 `save`/`get_by_id`/`delete`/`exists`（`src/domain/ports/agent_repository.py:42-78`），唯一实现是 `RedisAgentRepository`（键 `sisys:agent:{agent_id}`，Hash 单 field `latest`，`src/infrastructure/storage/redis/redis_agent_repository.py:6-8`、`:86`、`:105`；`scan_iter` 的用例先例在 `redis_adapter.py:71-75`）。端口契约测试断言 `REQUIRED_METHODS` 四方法与版本 `v1.0.0`（`tests/contracts/test_port_contract_agent_repository.py:53`、`:69-70`）。Agent 状态枚举 `AgentStatus` 的值是小写字符串 `idle`/`running`/`waiting`/`completed`/`failed`（`src/domain/entities/agent.py:29-36`），`failure_reason` 缺省空串（`:66`）；`save(agent, ttl)` 的 `ttl` 是必填参数（`agent_repository.py:42`，下限 60 秒、缺省 86400——`src/domain/value_objects/agent_config.py:61`）。
+12. **评估分数可只读取得，但恢复式接口带副作用**：评估快照以 `agent-evaluation-{agent_id}` 为会话键（`EVALUATION_SESSION_PREFIX`，`src/application/ports/agent_checkpoint.py:55`），Redis 键为 `sisys:snapshot:agent-evaluation-{agent_id}`、TTL 缺省 86400 秒（`src/infrastructure/storage/redis/redis_snapshot_store.py:47`、`:161`）；`snapshot_repository.load(session_id) -> CheckpointSnapshot | None`（`src/domain/ports/snapshot_repository_protocol.py:28`）加 `CheckpointWithEvaluation.from_snapshot` 纯转换（`agent_checkpoint.py:216-217`）可无副作用读出——`load` 把一切异常吞为 None（`redis_snapshot_store.py:179-181`，故障与无快照同形）；`AgentCheckpointPort.restore` 是「恢复式语义——非只读查询」（`:297-300` docstring，会把窗口灌回记录器内存）。`EvaluationCheckpoint` 七字段 = `recorded_at`/`agent_id` + 五个分数（`:93-99`，第五个是 `predicted_confidence`）；评估历史随快照持久化，最近一次即 `evaluation_history[-1]`（`:144`）。写入入口 `record(agent_id: str, evaluation_result: EvaluationResult, predicted: float)`（`:270-275`）有生产写方（`src/application/use_cases/run_agent_workflow.py:242`）。`AgentCheckpointPort` 与只读通道所需的 `CheckpointWithEvaluation`、`EVALUATION_SESSION_PREFIX` 同住一个模块（`:39`、`:55`、`:128`、`:253`）——只读通道守护只能按名字判定，不能按模块判定。
+13. **组件探活能力参差**：PostgreSQL、Redis、Qdrant、Neo4j 四个连接管理器实现 `ConnectionManager.health_check() -> bool`（`src/domain/ports/connection_manager.py:20`；`postgresql_manager.py:111`、`redis_manager.py:70`、`qdrant_manager.py:63`、`neo4j_manager.py:65`），组合根以四个 `*_connection_manager` 端口注册（`composition_root.py:148-213`）；四个 `health_check()` 都是 async、吞掉一切异常只返回 False 且不记日志（`postgresql_manager.py:111-125` 的形态——真实断链最常见的表现是返回 False 而不是抛异常），各自的连接超时都不小于 2 秒，与外层统一超时权威相容。MinIO 的 `health_check()` 是同步方法，经 `list_buckets()`（`src/infrastructure/storage/minio/minio_manager.py:101-112`），`MinIOManager` 不是注册端口（`l4_object` 工厂内联构造 `BucketManager`，`composition_root.py:380-424`）；`MinIOManager.from_config` 构造客户端时不传 `http_client`，配置里的 `connect_timeout`/`read_timeout`（5/30 秒，`src/infrastructure/config/minio.py:37-38`）并未生效——minio-py 客户端缺省超时是 5 分钟（`minio_manager.py:46-62`）。RabbitMQ 发布器没有 health_check，只有私有 `_connection.is_closed`（`src/infrastructure/messaging/rabbitmq_publisher.py:35`、`:106`），连接参数取自 `RabbitMQConfig`（`src/infrastructure/config/rabbitmq.py:61-68`；字段是 `username`/`virtual_host`，aio_pika 的关键字是 `login`/`virtualhost`）。云端 LLM 的 `CloudHealthChecker.check()` 超时 30 秒、结果缓存 300 秒（`src/infrastructure/external_services/llm/cloud_health_checker.py:31-54`——1-17 AC-5）。
 14. **既有 `HealthCheckPort` 语义不同**：`HealthCheckPort.check() -> bool`（`src/domain/ports/health_check.py`，端口 `cloud_health_checker`——`composition_root.py:1699-1717`）是 UDMR 云端模型可用性的布尔判定，没有组件身份、耗时与失败详情。
-15. **span 通道**：`AgentTracingPort.create_span(name, attributes) -> AbstractContextManager[SpanHandle | None]`（`src/application/ports/agent_tracing.py:70-89`），实现 `PhoenixTracer(config=None, tracer_provider=None)`（`src/infrastructure/monitoring/phoenix_tracer.py:84`），`PHOENIX_TRACING_ENABLED` 缺省 false 时无可用 tracer 来源即 yield None；span 名与属性键的单一真源是 `SpanNames`/`SpanAttributeKeys`（`agent_tracing.py:105-140`）；接线函数 `wire_agent_tracing()`（`src/infrastructure/config/agent_tracing.py:15`，`composition_root.py:3381-3383`）。OTel 只有 Trace SDK，没有 MeterProvider（`src/infrastructure/monitoring/otel_config.py:167-263`）。验收观察 span 的既有通道：场景级 `TracerProvider + SimpleSpanProcessor + InMemorySpanExporter` 经真实 `PhoenixTracer(...).initialize()`，加文件级 autouse 双复位 `PhoenixTracer.reset_for_testing()`（`tests/acceptance/test_acceptance_phoenix_tracer.py:28-37`、`:123-129`）。
+15. **span 通道**：`AgentTracingPort.create_span(name, attributes) -> AbstractContextManager[SpanHandle | None]`（`src/application/ports/agent_tracing.py:70-89`），实现 `PhoenixTracer(config=None, tracer_provider=None)`（`src/infrastructure/monitoring/phoenix_tracer.py:84`），`PHOENIX_TRACING_ENABLED` 缺省 false 时无可用 tracer 来源即 yield None（`:241-250`——降级判据是「无 tracer 来源」而非「未 initialize」：全局 provider 已 set 时，未注入 provider 的实例经全局 API 取到同一 provider；instrumentation scope 硬编码 `sisys.agent`，`:244`）；span 名与属性键的单一真源是 `SpanNames`/`SpanAttributeKeys`（`agent_tracing.py:105-140`；既有键的字面值已被 `tests/unit/application/test_tracing_decorator.py:184-193` 锁定）；接线函数 `wire_agent_tracing()`（`src/infrastructure/config/agent_tracing.py:15`，`composition_root.py:3381-3383`）。OTel 只有 Trace SDK，没有 MeterProvider（`src/infrastructure/monitoring/otel_config.py:167-275`）。验收观察 span 的既有通道：场景级 `TracerProvider + SimpleSpanProcessor + InMemorySpanExporter` 经真实 `PhoenixTracer(...).initialize()`，加文件级 autouse 双复位 `PhoenixTracer.reset_for_testing()`（`tests/acceptance/test_acceptance_phoenix_tracer.py:28-37`、`:122-131`）。
 16. **查询聚合面的直接先例是 6-8 高管视图**：DTO 住 `src/application/ports/executive_view.py`（frozen dataclass、`available`/`degraded` 哨兵、负计数抛 242），`ExecutiveViewService` 以 keyword-only 构造注入四个依赖、段级独立容错「单源异常只把该段标 degraded、视图不抛」、模块级纯函数 `derive_health` 做状态推导（`src/application/services/executive_view_service.py:67-153`）；用例 `GetExecutiveViewUseCase`（`src/application/use_cases/get_executive_view.py:18-48`）；两个端口 SINGLETON 注册（`composition_root.py:2128-2157`）。「查询面零事件」是 6-7 至 6-10 的既定口径族（`deferred-work.md:170` 各 Task 0 处置注记）。
 17. **网关准入**：缺省规则对全域要求认证（`gateway_route_policy.py:349-359`）；admin 门由网关规则的 `required_role="admin"` 与路由函数体内的 `has_any_role("admin")` 双向对账（`tests/unit/architecture/test_arch_api_gateway.py:240-272`，admin 辅助函数先例 `src/interfaces/api/audit.py:122-135`）；具名规则计数被锁在「10 条具名规则 + 1 条缺省规则」（`tests/unit/domain/services/test_gateway_route_policy.py:203-207`）；运行时认证矩阵 `_PROTECTED_OPERATIONS` 是手写常量，路由增删须同步（`tests/unit/interfaces/api/test_app.py:163-224`，对账 `:285-297`）；系统内唯一的特权角色名是 `admin`。响应 CSP `default-src 'none'`（`src/interfaces/api/middleware/api_gateway.py:64`）会压制 `/api/v1` 下任何页面脚本。
 18. **路由与装配先例**：新路由文件平铺在 `src/interfaces/api/`（7-2 OD-4）；工厂 `create_*_router(...)` 加 `_lazy` 三级获取（`src/interfaces/api/plans.py:171-193`）；挂载于 `create_app()`（`src/entrypoints/api_app.py:154-168`）；interfaces 层不得 import infrastructure 与组合根（`.importlinter:78-84`）。
@@ -52,10 +53,18 @@
 24. **依赖版本**（`pyproject.toml`）：fastapi `^0.111.0`（`:16`）、pydantic `^2.5.2`（`:49`）、opentelemetry-api/sdk/exporter-otlp `^1.21.0`（`:89-91`，锁定 1.44.0）、prometheus-client `^0.21.1`（`:92`）、pytest-bdd `^8.0.0`（`:122`）——本 Story 零新增运行时依赖。
 25. **部署面没有可视化承载**：仓内无前端工程、无静态资源挂载；compose 栈没有 Prometheus/Grafana；k3s 应用以 `SISYS_ENTRYPOINT_MODE=placeholder` 运行（`deploy/kubernetes/apps/sisys/base/deployment.yaml:83`）。Grafana 看板 JSON 与 Prometheus 清单都不在 kustomization 资源列表内。
 26. **文档现状与强制契约**：`architecture.md:2174` 的 `system_routes.py`、`:2077` 的 `settings.py`、`:2342-2343` 的 `collect_metrics.py`/`check_health.py`、`README.md:136` 的 `sisys system doctor` 均与仓库不符（存量漂移，本 Story 只修订与自身交付面直接相关的条目）；`architecture.md:155-160` 写「禁止 infrastructure import application」，而 `.importlinter` 强制的是 domain 零外依赖（`:8`）、interfaces→application→domain 层序（`:45`）与三层互不反向依赖（`:54`、`:63`、`:78`），既有基础设施模块普遍 import application 端口（如 `src/infrastructure/monitoring/metrics_port_impl.py:10`）——本 Story 以强制契约为准。
-27. **发件箱的运维读面已有半成品**：`PostgreSQLOutboxRepository.count_by_status() -> dict[str, int]`（`src/infrastructure/messaging/outbox/outbox_repository.py:208-215`）按状态分组计数，注释写明「运维巡检面——D11-a 清偿……SQL 巡检的正式替代，供 CLI/metrics 消费」；但它只在实现类上——领域端口 `OutboxRepository` 只有 `save`/`get_unpublished`/`mark_published`/`mark_pending`/`mark_failed`/`cleanup_old_published_records`（`src/domain/ports/outbox.py:24-71`），`InMemoryOutboxRepository` 也没有这个方法（`src/infrastructure/messaging/outbox/inmemory_outbox.py:22`）；端口契约测试的 `REQUIRED_METHODS` 锁四个方法（`tests/contracts/test_port_contract_repositories.py:176-181`）；端口注册 `outbox_repo` v1.0.0、SINGLETON、已注入 `session_factory`（`composition_root.py:625-639`）。发件箱轮询间隔缺省 1 秒（`src/infrastructure/messaging/outbox/outbox_processor.py:38`），轮询器只在 REST 进程的 lifespan 启动（`src/entrypoints/api_app.py:39-40`）——CLI 与心跳路径没有轮询宿主，待发布行会累积（`deferred-work.md:170`）。
-28. **死信读面未上升为端口、PG 实现无会话回退**：`DeadLetterQueue` 只有 `enqueue`/`dequeue`（`src/domain/ports/dead_letter_queue.py:21-23`）；`PostgresDeadLetterQueue` 有 `count_pending()`（`postgres_dead_letter_queue.py:258`）与 `get_by_status()`（`:226`），但 `_session` 只取请求 session、没有 `session_factory` 回退（`:136-138`）；该 Protocol 在组合根没有任何注册（`DeadLetterQueue` 零命中）；`InMemoryDeadLetterQueue` 不继承 Protocol，只有 `__len__`（`src/infrastructure/messaging/inmemory_dead_letter_queue.py:14-40`）。表 `dead_letter_queue` 的状态值域为 pending/processed/error（`postgres_dead_letter_queue.py:13-28`）。
-29. **异常计数是进程生命周期的累计值**：`ExceptionMetricsPort` 只有 `record_exception`（`src/application/ports/exception_metrics_port.py:18-25`）；实现 `ExceptionMetricsImpl.collect_as_dict()` 返回以「类型」或「类型:异常码」为键的计数字典（`src/infrastructure/logging/exception_metrics_impl.py:34`、`:73-79`），重启归零、没有时间窗口；适配器 `ExceptionMetricsAdapter` 持有私有的实现实例并委托（`src/infrastructure/monitoring/exception_metrics_adapter.py:13-34`），以 `exception_metrics` SINGLETON 注册（`composition_root.py:942-950`）；适配器单测只用 `hasattr` 检查 `record_exception`（`tests/unit/infrastructure/monitoring/test_exception_metrics_adapter.py:70-73`）。
-30. **端口扩方法的两类联动点**：显式继承 `OutboxRepository` 的测试替身有三处——`ConcreteOutboxRepository`（`tests/unit/domain/ports/test_outbox_repository.py:37`）与两个 `FailingOutboxRepository`（`tests/integration/test_integration_layer_collaboration.py:77`、`:112`），全仓没有对 `OutboxRepository` 的 `isinstance` 判定，端口加读方法对它们零影响；`DeadLetterQueue` 则不同——`test_protocol_is_runtime_checkable` 以 `isinstance(InMemoryDeadLetterQueue(), DeadLetterQueue)` 断言（`tests/unit/infrastructure/messaging/test_idempotency_retry.py:245-248`，`runtime_checkable` 按方法存在性判定），端口加 `count_pending` 后 `InMemoryDeadLetterQueue` 必须同步实现，否则该用例必红。
+27. **发件箱的运维读面已有半成品**：`PostgreSQLOutboxRepository.count_by_status() -> dict[str, int]`（`src/infrastructure/messaging/outbox/outbox_repository.py:208-215`）按状态分组计数，注释写明「运维巡检面——D11-a 清偿……SQL 巡检的正式替代，供 CLI/metrics 消费」；但它只在实现类上——领域端口 `OutboxRepository` 只有 `save`/`get_unpublished`/`mark_published`/`mark_pending`/`mark_failed`/`cleanup_old_published_records`（`src/domain/ports/outbox.py:24-71`），`InMemoryOutboxRepository` 也没有这个方法（`src/infrastructure/messaging/outbox/inmemory_outbox.py:22`）；端口契约测试的 `REQUIRED_METHODS` 锁四个方法（`tests/contracts/test_port_contract_repositories.py:176-181`）；端口注册 `outbox_repo` v1.0.0、SINGLETON、已注入 `session_factory`（`composition_root.py:625-639`）。发件箱轮询间隔缺省 1 秒（`src/infrastructure/messaging/outbox/outbox_processor.py:38`），轮询器只在 REST 进程的 lifespan 启动（`src/entrypoints/api_app.py:39-40`）——CLI 与心跳路径没有轮询宿主，待发布行会累积（`deferred-work.md:170`）。状态机：`get_unpublished` 取 `pending` 与 `failed` 两种状态（`outbox_repository.py:112`）——`failed` 是会被下一轮恢复重试的瞬态，重试耗尽归档为终态 `archived`（`archive`，`:217`；可经 `requeue` 显式重放，`:228`）；`cleanup_old_published_records`（`:247`）在 `src/` 内零调用——`published` 行无界累积，而 `count_by_status` 是无 WHERE 的全表分组（`:214`），代价随表增长。
+28. **死信读面未上升为端口，死信表从未入迁移链**：`DeadLetterQueue` 只有 `enqueue`/`dequeue`（`src/domain/ports/dead_letter_queue.py:21-23`）；`PostgresDeadLetterQueue` 有 `count_pending()`（`src/infrastructure/messaging/outbox/postgres_dead_letter_queue.py:258`）与 `get_by_status()`（`:226`），但 `_session` 只取请求 session、没有 `session_factory` 回退（`:136-138`）；该 Protocol 在组合根没有任何注册；`InMemoryDeadLetterQueue` 不继承 Protocol，只有 `__len__`（`src/infrastructure/messaging/inmemory_dead_letter_queue.py:14-40`）；状态值域为 pending/processed/error（`postgres_dead_letter_queue.py:46`，列是 `String(20)`、无 CHECK）。**`dead_letter_queue` 表不在迁移链里**：`deploy/postgresql/alembic/versions/` 对它零命中，`DeadLetterQueueModel` 挂在模块内独立的 `Base(DeclarativeBase)` 上（`:28-31`），而 alembic 的 `target_metadata` 是 `pg_registry.metadata`（`deploy/postgresql/alembic/env.py:61`）、验收建表兜底 `Base.metadata.create_all` 只认共享模型包（`tests/acceptance/test_acceptance_postgresql_relational_layer.py:193-201`）——唯一建过这张表的验收在测试专用 schema 里手写 SQL（`tests/acceptance/test_acceptance_event_messaging_refactor.py:117-135`）。生产写入面同样休眠：`enqueue` 的唯一调用点在未注册的消费者（`src/infrastructure/messaging/rabbitmq_consumer.py:205`；`set_dead_letter_queue` 零调用——`rabbitmq_listener.py:65`），`dequeue` 零调用。
+29. **异常计数是进程生命周期的累计值**：`ExceptionMetricsPort` 只有 `record_exception`（`src/application/ports/exception_metrics_port.py:18-25`）；实现 `ExceptionMetricsImpl.collect_as_dict()` 返回以「类型」或「类型:异常码」为键的计数字典（`src/infrastructure/logging/exception_metrics_impl.py:34`、`:73-79`），重启归零、没有时间窗口；适配器 `ExceptionMetricsAdapter` 持有私有的实现实例并委托（`src/infrastructure/monitoring/exception_metrics_adapter.py:13-34`），以 `exception_metrics` SINGLETON 注册（`composition_root.py:942-950`）；适配器单测只用 `hasattr` 检查 `record_exception`（`tests/unit/infrastructure/monitoring/test_exception_metrics_adapter.py:70-74`）。
+30. **端口扩方法的联动点**：显式继承 `OutboxRepository` 的测试替身有三处——`ConcreteOutboxRepository`（`tests/unit/domain/ports/test_outbox_repository.py:37`）与两个 `FailingOutboxRepository`（`tests/integration/test_integration_layer_collaboration.py:77`、`:112`），全仓没有对 `OutboxRepository` 的 `isinstance` 判定，端口加读方法对它们零影响；`DeadLetterQueue` 则不同——`test_protocol_is_runtime_checkable` 以 `isinstance(InMemoryDeadLetterQueue(), DeadLetterQueue)` 断言（`tests/unit/infrastructure/messaging/test_idempotency_retry.py:245-248`，`runtime_checkable` 按方法存在性判定），端口加 `count_pending` 后 `InMemoryDeadLetterQueue` 必须同步实现，否则该用例必红。另有四处须知：生产实现 `InMemoryOutboxRepository`（`inmemory_outbox.py:22`）与 `ExceptionMetricsAdapter`（`src/infrastructure/monitoring/exception_metrics_adapter.py:13`）显式继承 Protocol——未实现的新方法会继承方法体 `...`、静默返回 None，`hasattr` 测不出，须配行为断言；`AgentCheckpointPort` 与只读通道所需的 `CheckpointWithEvaluation`、`EVALUATION_SESSION_PREFIX` 同住一个模块（`agent_checkpoint.py:39`、`:55`、`:128`、`:253`），只读通道守护只能按名字判定；`ExceptionMetricsPort` 不是 `runtime_checkable`（`src/application/ports/exception_metrics_port.py:12`），接线内省锚须对其实现类判定；`ContractGate` 对同一 interface 的原地扩方法恒判兼容且在 `src/` 内没有自动调用点（`src/domain/ports/contract_gate.py:63`）——兼容判定以契约测试断言版本与 `compatibility` 为准。
+31. **Agent 状态机在生产链路没有写方**：`src/` 内唯一的 Agent 持久化是实例化用例的 `save`（`src/application/use_cases/agent_instantiation.py:138`，新建实例的状态恒为 `idle`）；实体的 `start()`/`complete()`/`fail()` 全仓零调用，工作流用例只把仓储当存在性守卫（`src/application/use_cases/run_agent_workflow.py:134`）。当前生产环境下 `status` 恒 `idle`、`failure_reason` 恒空、两个计数恒 0——文档审查 Round 1 新增的披露。
+32. **进程级状态的单进程前提**：滑动窗口、异常计数与缓存计数都是进程内状态；评估检查点端口已自认「MVP 单进程前提，多 worker 下各进程分叉」（`src/application/ports/agent_checkpoint.py:262-267`）；生产清单的副本意图为 3（`deploy/kubernetes/apps/sisys/prod/kustomization.yaml:43-46`，现因 7-3-OD-17 实际渲染为 1），uvicorn 未开 `--workers`（`scripts/entrypoint.sh:66`）。
+33. **PostgreSQL 连接池与 `AsyncSession` 的并发限制**：池 `pool_size=5`/`max_overflow=10`/`pool_timeout=30s`（`src/infrastructure/config/postgresql.py:36-38`）；请求会话惰性建连并持有到请求结束（`src/interfaces/api/middleware/session.py:69-82`）；同一个 `AsyncSession` 上的语句必须串行——连接尚未建立时并发执行会抛 `InvalidRequestError: This session is provisioning a new connection; concurrent operations are not permitted`（只读探针实测间歇复现）。Redis 池上限缺省 100、非阻塞（`src/infrastructure/config/redis.py:82`、`src/infrastructure/storage/redis/redis_manager.py:50-55`）——无界并发取连接会立即抛 `Too many connections`。
+34. **测试环境的共享库基线**：测试缺省解析为 LOCAL 环境、连本机开发库（`tests/environments.py:22-25`、`:224-229`）；开发库 `event_outbox` 有上千行存量 `pending`（轮询器从未运行）——「最老待发布年龄超期」规则在测试环境恒触发，端到端的 `status == healthy` 不可构造；`sisys:agent:*` 当前为 0 键（全库约 1.8 万键，SCAN 实测：缺省步进约 357~666 毫秒，`count=1000` 约 8~16 毫秒）。pytest 的 `addopts` 含 `--dist loadgroup`（`pyproject.toml:285-293`）。
+35. **验收建表走迁移兜底**：验收 conftest 不提供迁移保障，迁移保障是各文件自带的 fixture（`ensure_alembic_migration`——先子进程 `alembic upgrade head`，失败回退共享模型包的 `create_all`，`tests/acceptance/test_acceptance_postgresql_relational_layer.py:151-203`）；集成侧是 `tests/integration/conftest.py:503` 的进程级一次性缓存。CI 的交叉回归把测试目录随机排序（`.gitea/workflows/cr.yaml:309`），验收可能先于集成运行。
+36. **CLI 载荷与执行形态**：`--mock` 载荷是 `{"mock": True, "command", "parameters", "session"}`、`--dry-run` 载荷是 `{"command", "port", "parameters"}`（`src/interfaces/cli/controllers/base.py:59-65`）；JSON 格式化器是 `json.dumps(default=str)`（`src/interfaces/cli/formatters/json_formatter.py:24`）——datetime 输出空格分隔形态、嵌套 dataclass 会被降维成 repr 字符串；控制器以 `asyncio.run` 另起私有循环（`src/interfaces/cli/controllers/archive_controller.py:26`）；7-1 的进程内直调先例是「直调前双清 → `SystemExit` 兜底 → 直调后再双清」（`tests/acceptance/test_acceptance_unified_cli.py:253-268`）。
+37. **admin 门对账只识别一种写法**：`test_admin_gate_operations_equal_admin_rules`（`tests/unit/architecture/test_arch_api_gateway.py:240-272`）按单文件收集——辅助函数须名字以下划线开头且体内含 `has_any_role("admin")` 位置参数形态（`:106-114`），路由函数须以 `ast.Name` 直接调用该辅助函数（`:250-254`）；`Depends(_require_admin)`、关键字实参与跨文件复用都不被识别。7-2 的认证依赖检测器只遍历其冻结的 `_ENDPOINT_MATRIX`（`tests/unit/architecture/test_arch_rest_api.py:26-53`），不覆盖新路由文件；新路由的运行时防线是 `test_app.py` 的认证矩阵（`tests/unit/interfaces/api/test_app.py:163-224`、对账 `:285-297`）。
+38. **锁定版本的两个事实**：prometheus-client 0.21.1 的 `Histogram.DEFAULT_BUCKETS` 是含末位 `INF` 的 15 元组；aio-pika 9.6.2 的 `connect(..., timeout=...)` 以 `asyncio.wait_for` 包裹建连、`connection.ready()` 在其外（`aio_pika/abc.py:709-720`），关键字是 `login`/`virtualhost`。
 
 ---
 
@@ -65,158 +74,171 @@
 
 **Given** 系统正在运行，请求方具备 `admin` 角色
 **When** 请求 `GET /api/v1/system/dashboard`
-**Then** 响应 200，响应体是一次仪表盘快照：`generated_at`（UTC，ISO 8601）、`status`（`healthy`/`degraded`/`unhealthy`）、`build_degraded` 与六个数据段 `components`、`agents`、`latency`、`tokens`、`cache`、`events`——每段恒含 `available` 与 `degraded` 两个哨兵键
-**And** 任一数据源失败时只有对应段降级（`available=false`、`degraded=true`、`error_code` 为该失败的领域异常码），其余段照常返回，响应仍为 200；全部数据源失败时 `status` 不得为 `healthy`
+**Then** 响应 200，响应体是一次仪表盘快照：`generated_at`（UTC，ISO 8601）、`status`（`healthy`/`degraded`/`unhealthy`）、`build_degraded`（六个数据段任一 `degraded=true` 即为 true）与六个数据段 `components`、`agents`、`latency`、`tokens`、`cache`、`events`——每段恒含 `available` 与 `degraded` 两个哨兵键；其中 `latency`、`cache` 与 `events.exceptions` 是**处理该请求的进程**的本地状态（响应模型的字段 description 标注「本进程」——OD-19）
+**And** 某数据段整体失败时该段降级（`available=false`、`degraded=true`、`error_code` 口径见 DC-18），未依赖该数据源的段照常返回，响应仍为 200；同一数据源支撑多个段时一并降级（PostgreSQL 断链同时令 `tokens` 段与 `events` 段的发件箱、死信两个子源降级）；`events` 段单子源失败只置 `degraded=true`（AC-12）；全部数据源失败时 `status` 不得为 `healthy`
 **And** `cache` 段取自语义缓存的真实计数（`cache_metrics` 端口）：`hit_rate`、`hits`、`misses`、`estimated_tokens_saved`
 
 **验证标准/Validation Criteria:**
 - [ ] 全量装配下 admin 请求 200，六段键与两个哨兵齐全（验收）
-- [ ] PostgreSQL 指向未监听端口后：`tokens.available == false`、`tokens.degraded == true`、`status == "unhealthy"`，HTTP 仍 200（验收）
+- [ ] PostgreSQL 指向未监听端口后：`tokens.available == false`、`tokens.degraded == true`、`status == "unhealthy"`，HTTP 仍 200；同时 `events.available == true`、`events.degraded == true`、`events.outbox` 与 `events.dead_letters_pending` 为 null、`events.exceptions` 非 null（验收）
 - [ ] Redis 指向未监听端口后服务级直调：`agents.available == false`、`agents.degraded == true`（验收——该形态下 HTTP 面被网关的限流存储依赖挡住，见 7-3 AC-7）
-- [ ] 样本数为 0 时 `latency` 段的 `sample_count == 0`，四个分位数与 `within_target` 均为 null（验收）
-- [ ] 段级容错逐段成立：六个数据段各注入一种失败（`events` 段按三个子源分别注入），只有对应段降级（单测）
+- [ ] 样本数为 0 时 `latency.items[*]` 的 `sample_count == 0`，四个分位数与 `within_target` 均为 null（验收）
+- [ ] 段级容错逐段成立：五个数据段（`agents`、`latency`、`tokens`、`cache` 与 `events` 的三子源全失败）各注入一种失败 → 该段 `available=false`；`events` 段单子源失败另测（`available=true`、`degraded=true`、对应字段为 null）。`components` 段不参与——探测失败已转化为条目结果，该段哨兵恒为 `available=true`、`degraded=false`（单测）
+- [ ] 哨兵不变量：`available=false` 而 `degraded=false` 的段构造抛 242；`status == healthy` 而存在降级段或 `build_degraded == true` 的快照构造抛 242（单测）
 - [ ] 响应不缓存：经网关的响应带 `Cache-Control: no-store`（7-3 既有头，验收断言）
 
 ### AC-2: 基础设施组件健康
 
 **Given** 六个组件探测已装配——PostgreSQL、Redis、Qdrant、MinIO、Neo4j、RabbitMQ
 **When** 构建仪表盘
-**Then** 六个探测并发执行，`components.items` 恰含这六个组件，各给出 `name`、`critical`、`status`（`healthy`/`unhealthy`）、`latency_ms`（非负）与 `detail`（失败时为失败类别名）
-**And** 单个探测超过 2 秒按不健康处理（`detail` 为 `timeout`）；探测抛异常按不健康处理（`detail` 为异常类名）；`detail` 不含主机、端口、凭据或连接串
+**Then** 六个探测并发执行，`components.items` 恰含这六个组件，各以扁平字段给出 `name`、`critical`、`status`（`healthy`/`unhealthy`）、`latency_ms`（探测完成时非负、超时取消时为 null）与 `detail`（健康时为 null；失败时为失败类别名）
+**And** 失败类别名只有三种取值：单个探测超过 2 秒 → `timeout`；探测抛异常 → 异常类名；`health_check()` 返回 False → `check_failed`（四个连接管理器吞掉异常只返回 False，是真实断链最常见的形态）；`detail` 不含主机、端口、凭据或连接串
 **And** 系统状态由组件健康推导：任一关键组件（PostgreSQL、Redis、RabbitMQ）不健康 → `unhealthy`；只有非关键组件（Qdrant、MinIO、Neo4j）不健康 → `degraded`
-**And** 探测不改变被探测组件的状态——RabbitMQ 探测用独立短连接（不复用发布器连接），其余探测调用各连接管理器自己的 `health_check()`
+**And** 探测不改变被探测组件的状态、不复用业务连接——RabbitMQ 探测用独立短连接（不复用发布器连接），MinIO 探测访问其免认证的健康检查端点（DC-19），其余四个探测调用各连接管理器自己的 `health_check()`
 
 **验证标准/Validation Criteria:**
-- [ ] 六个组件名集合恒等于期望，健康环境下六项皆 `healthy` 且 `latency_ms >= 0`（验收）
-- [ ] Neo4j 指向未监听端口后经 HTTP：`neo4j` 为 `unhealthy`、`status == "degraded"`、200（验收）
+- [ ] 六个组件名集合恒等于期望，健康环境下六项皆 `healthy` 且 `latency_ms >= 0`（验收——需六个服务全部可达，任一不可达时 `pytest.skip`）
+- [ ] Neo4j 指向未监听端口后经 HTTP：`neo4j` 为 `unhealthy`、`detail == "check_failed"`、200（验收——不断言 `status == "degraded"` 的翻转：共享库基线下无判别力）
 - [ ] RabbitMQ 指向未监听端口后经 HTTP：`rabbitmq` 为 `unhealthy`、`status == "unhealthy"`、200（验收）
-- [ ] 超时路径：挂起的探测在 2 秒后被判 `unhealthy` 且 `detail == "timeout"`（单测，超时阈值经策略对象注入为小值）
-- [ ] 异常路径：探测抛出领域异常 → `unhealthy`，`detail` 为异常类名（单测）
+- [ ] 超时路径：挂起的探测在预算耗尽后被判 `unhealthy` 且 `detail == "timeout"`（单测，超时阈值经策略对象注入为小值）
+- [ ] 异常与 False 路径：探测抛出领域异常 → `unhealthy`，`detail` 为异常类名；`health_check()` 返回 False → `detail == "check_failed"`（单测）
 - [ ] `detail` 不含配置中的主机、端口与口令（单测：构造含口令的配置，断言结果对象与日志不出现该口令）
-- [ ] 探测并发：六探测总耗时约等于最慢探测的耗时而非各探测耗时之和（单测：注入带延迟的 `AsyncMock(spec=ComponentProbePort)`）
+- [ ] 探测并发：六探测总耗时约等于最慢探测的耗时而非各探测耗时之和（单测：注入带延迟的探测替身）
+- [ ] RabbitMQ 探测自带严格小于外层预算的连接超时：注入挂起的连接函数 → `detail == "timeout"` 且外层 `wait_for` 未触发（单测）
+- [ ] MinIO 探测：健康端点 200 → `healthy`；503 → `unhealthy` 且 `detail == "http_503"`；连接异常 → 异常类名；请求超时等于探测预算（单测——以 `httpx.MockTransport` 注入响应，不访问真实网络）
 
 ### AC-3: Agent 健康度
 
 **Given** Redis 中存在状态有效期内的 Agent 实例
 **When** 构建仪表盘
-**Then** `agents.items` 列出这些 Agent（按 `updated_at` 降序，至多 200 个）：`agent_id`、`name`、`role`、`status`（IDLE/RUNNING/WAITING/COMPLETED/FAILED）、`health`（FAILED → `unhealthy`，其余 `healthy`）、`failure_reason`、`updated_at`，以及最近一次评估的 `overall_score`、`hallucination_score`、`context_relevance`、`confidence_accuracy`（无评估记录时为 null）
-**And** `agents.active_sessions` 等于状态为 RUNNING 或 WAITING 的 Agent 数，`failed_count` 等于 FAILED 数，`max_sessions` 为 10（architecture.md §1.4 的 MVP 并发 Agent 会话数）
-**And** 评估分数经只读通道取得（`snapshot_repository.load` 加 `from_snapshot` 纯转换），仪表盘不调用带副作用的 `AgentCheckpointPort.restore`
-**And** 枚举经 `AgentRepository.list_all`（端口扩展，v1.0.0 → v1.1.0）：Redis `SCAN` 匹配 `sisys:agent:*` 后逐键读取，单条损坏跳过并记日志，不因一条坏数据让整段失败
+**Then** `agents.items` 列出这些 Agent（按 `updated_at` 降序，至多 200 个）：`agent_id`、`name`、`role`、`status`（线上值为小写 `idle`/`running`/`waiting`/`completed`/`failed`——`AgentStatus` 的枚举值）、`health`（`failed` → `unhealthy`，其余 `healthy`）、`failure_reason`（无失败原因为空串——与实体缺省一致）、`updated_at`，以及最近一次评估的 `overall_score`、`hallucination_score`、`context_relevance`、`confidence_accuracy`（无评估记录时为 null）
+**And** `agents.active_sessions` 与 `agents.failed_count` 对**枚举到的全部** Agent 求和（截断之前）——前者等于状态为 `running` 或 `waiting` 的数，后者等于 `failed` 的数；`max_sessions` 为 10（architecture.md §1.4 的 MVP 并发 Agent 会话数）
+**And** 系统状态推导含两条 Agent 规则：存在 `failed` 的 Agent → `degraded`（语义是「存在需关注的 Agent」而非组件故障——该状态在 Agent 状态 TTL 内存续，直到被重新运行或过期）；`active_sessions >= max_sessions` → `degraded`
+**And** 评估分数经只读通道取得（`snapshot_repository.load` 加 `from_snapshot` 纯转换），仪表盘不调用带副作用的 `AgentCheckpointPort.restore`；最近一次评估取 `evaluation_history[-1]`，空历史时四个分数为 null；读取以有界并发进行（上限 8——低于 Redis 池上限，不得无界 `gather`）
+**And** 枚举经 `AgentRepository.list_all`（端口扩展，v1.0.0 → v1.1.0）：Redis `SCAN`（`count=1000` 显式步进）匹配 `sisys:agent:*` 后以 pipeline 逐键读取；单条损坏跳过并记警告（日志只含 `agent_id` 与异常类名，不含原始 JSON），读取前已过期的键静默跳过，都不因一条坏数据让整段失败；排序与 200 截断在聚合服务内完成——键空间内的有效 Agent 多于扫描上限时不保证是全局最新（如实注记）
+**And** 生产链路的状态迁移写方尚未接入（事实 31）——`running`/`failed` 在当前生产环境不出现，本 Story 交付的是承载面（OD-18）
 
 **验证标准/Validation Criteria:**
-- [ ] 创建 RUNNING 与 FAILED 两个真实 Agent 后，两者的 `status`、`health` 与 `failure_reason` 逐字段相等（验收）
-- [ ] 活跃会话计数等于响应中 RUNNING 与 WAITING 的 Agent 条目数，`failed_count` 等于 FAILED 条目数，`max_sessions == 10`（验收——内部一致性断言，不做跨场景相对计数）
-- [ ] 经真实 `agent_checkpoint.record` 写入一条评估后，四个分数逐值相等（验收）
-- [ ] 无评估记录的 Agent 四个分数为 null（验收，取 FAILED Agent 样本）
-- [ ] `list_all`：键集合、`limit` 上界、损坏条目跳过、Redis 故障包装 `StorageError`（单测 + 真实 Redis 集成）
+- [ ] 创建 `running` 与 `failed` 两个真实 Agent（`save(agent, ttl=3600)`——`ttl` 是必填参数）后，两者的 `status`、`health` 与 `failure_reason` 逐字段相等（验收；这两个状态是夹具构造态，不是当前生产可达态）
+- [ ] 活跃会话计数等于响应中 `running` 与 `waiting` 的 Agent 条目数，`failed_count` 等于 `failed` 条目数，`max_sessions == 10`（验收——内部一致性断言，不做跨场景相对计数）
+- [ ] 经真实 `agent_checkpoint.record(agent_id=str(agent_id), evaluation_result=EvaluationResult(四分数), predicted=0.x)` 写入一条评估后，四个分数逐值相等（验收——先例 `tests/acceptance/test_acceptance_checkpoint_evaluation.py:596-631`）
+- [ ] 无评估记录的 Agent 四个分数为 null（验收，取 `failed` Agent 样本）
+- [ ] `list_all`：键集合、`limit` 上界、损坏条目跳过、过期键跳过、Redis 故障包装 `StorageError`、`scan_iter` 调用参数含 `count`（单测 + 真实 Redis 集成）
+- [ ] 截断语义：300 个键时 `items` 为按 `updated_at` 最新的 200 个，`active_sessions`/`failed_count` 覆盖全部 300 个（单测）
 - [ ] 端口契约同步：`REQUIRED_METHODS` 含 `list_all`、版本 `v1.1.0`、`compatibility` 含 `v1.0.0`（契约测试）
-- [ ] 仪表盘服务与用例模块不依赖 `AgentCheckpointPort`（架构测试 AST）
+- [ ] 只读通道守护：服务与用例模块零 `AgentCheckpointPort` 名字引用、零 `"agent_checkpoint"` 端口解析；从同模块按名导入 `CheckpointWithEvaluation` 与 `EVALUATION_SESSION_PREFIX` 允许（架构测试 AST）
 
 ### AC-4: Token 消耗与成本（真实用量）
 
 **Given** LLM 调用经 `LitellmLLMClient` 返回带 `usage` 的响应
-**When** 响应解析成功（`generate` 与 `structured_generate` 两条路径）
-**Then** 本次调用写入逐次调用明细账本（PostgreSQL 表 `token_usage_log`，一次 LLM 调用一行：发生时刻、实际模型名、路由类型、调用类型 `generate`/`structured_generate`、`prompt_tokens`/`completion_tokens`/`total_tokens`、按调用时单价算出的成本、调用耗时；以独立短事务提交——不随请求事务回滚），成本按 `CostCalculator` 计算；同一份用量转发到既有 `metrics.record_token_usage`/`record_cost`（Prometheus 计数器自此有真实写入方）
-**And** 路由类型按模型是否属于 UDMR 启用中的云端模型判定（是 → `cloud`，否 → `local`）；入账失败只记警告日志，不影响 LLM 调用的返回值与异常
-**And** 仪表盘 `tokens` 段的窗口由 SQL 对明细聚合得到（小时桶 × 模型 × 路由类型）：`today` 与 `month` 两个窗口的 `calls`、`prompt_tokens`、`completion_tokens`、`total_tokens`、`cost_cny`，最近 24 个小时桶的 `trend`，按模型拆分的 `by_model`，以及三个窗口的起始时刻；日界与小时截断按 UTC 计算（日界时区显式固定为单一值——理由见 DC-10）
+**When** 响应解析成功（`generate` 与 `structured_generate` 两条路径——后者在 Schema 转换之前记录，转换失败时用量已实际发生）
+**Then** 本次调用写入逐次调用明细账本（PostgreSQL 表 `token_usage_log`，一次 LLM 调用一行：入账时刻、生效模型名（请求侧 `config.model`——与 UDMR 配置名、价目表键同口径，DC-24）、路由类型、调用类型 `generate`/`structured_generate`、`prompt_tokens`/`completion_tokens`/`total_tokens`（合计由前两者重算）、按调用时单价算出的成本、调用耗时（重试块整体的墙钟耗时，含退避——调用方感知的端到端时长）；以独立短事务提交——不随请求事务回滚），成本按 `CostCalculator` 计算；同一份用量转发到既有 `metrics.record_token_usage`/`record_cost`（Prometheus 计数器自此有真实写入方）
+**And** 路由类型按生效模型名是否属于 UDMR 启用中的云端模型名集合判定（是 → `cloud`，否 → `local`；UDMR 主开关关闭时集合为空——入列项的 `enabled` 恒为真，`_parse_cloud_config` 对停用项返回 None）。转发顺序是先 `metrics`（进程内、零 IO）后账本（IO）；账本写入以 `asyncio.wait_for` 设 1 秒等待上限（DC-20）；入账失败只记警告日志，不影响 LLM 调用的返回值与异常，也不吞掉已转发给 `metrics` 的用量
+**And** 仪表盘 `tokens` 段由**一次** SQL 聚合得到（窗口 `[min(本月起点, 趋势起点), now)`，小时桶 × 模型 × 路由类型——DC-21）：`today` 与 `month` 两个窗口的 `calls`、`prompt_tokens`、`completion_tokens`、`total_tokens`、`cost_cny`；最近 24 个小时桶的 `trend`（`hour_start`、`calls`、`total_tokens`）；按模型拆分的 `by_model`（本月窗口：`model`、`route_type`、`calls`、`prompt_tokens`、`completion_tokens`、`total_tokens`、`cost_cny`）；以及三个窗口的起始时刻。日界与小时截断按 UTC 计算（日界时区显式固定为单一值——理由见 DC-10）
 **And** 明细是成本数据的真相源——保留全部逐次记录，任何维度的统计都能从明细重算；应用重启后今日与本月合计不回退
+**And** 账本口径是「经 `LitellmLLMClient` 的调用」——Embedding 与 Reranker 客户端的 token 不入账（OD-3）
 
 **验证标准/Validation Criteria:**
-- [ ] 经真实账本写入 3 条记录（本场景唯一的模型名）后，`by_model` 中该模型两个路由类型的合计逐值相等，`today` 与 `month` 各列等于 `by_model` 的逐列之和（验收——内部一致性断言）
-- [ ] 当前小时桶的 `trend` 增量等于写入量，`trend` 恰 24 个桶且按小时升序（验收）
-- [ ] 真实 LLM 一次调用后该模型的 `calls` 递增 1（验收；LLM 端点不可达时 `pytest.skip`——接线本身由单测与集成测试无条件承载）
-- [ ] `generate` 与 `structured_generate` 各调用一次记录器，参数取自解析后的 `usage`、实际模型名、调用类型与调用耗时（单测）
-- [ ] 记录器抛出任意异常时 `generate` 仍正常返回（单测）
-- [ ] 账本真实 PG：两次 `record` 落两行明细、同一小时的两次调用聚合为同一小时桶且合计翻倍、跨小时分桶、`query` 的时间范围是半开区间 `[start, end)`、`start >= end` 抛 `ValidationError`（201）、PG 故障包装 `StorageError`（103）（集成）
+- [ ] 经真实账本写入 3 条记录（本场景唯一的模型名，两条 `cloud` 一条 `local`；成本取二进制可精确表示的值）后：`by_model` 中该模型两个路由类型条目的 `calls`/`prompt_tokens`/`completion_tokens`/`total_tokens`/`cost_cny` 逐值等于写入量；`month` 各列等于响应 `by_model` 全部条目的逐列之和（同一次聚合结果的内部一致性，`cost_cny` 用 `pytest.approx`）；`today` 各列不大于 `month` 对应列（验收）
+- [ ] 最近 24 个小时桶：`trend` 恰 24 个桶、按小时升序、末桶为响应 `generated_at` 所在小时、首桶起点等于末桶起点减 23 小时、当前小时桶 `total_tokens` 相对增量不少于写入量（验收）
+- [ ] 真实 LLM 一次调用后该模型的 `calls` 相对增量不少于 1（验收；LLM 端点不可达时 `pytest.skip`——接线本身由单测与集成测试无条件承载；该场景留下的账本行不清理，见测试隔离约束）
+- [ ] `generate` 与 `structured_generate` 各调用一次记录器，参数取自解析后的 `usage`、生效配置、调用类型与测得的耗时；`structured_generate` 在 Schema 转换失败时记录器仍恰被调用一次；`usage` 缺失或 `prompt_tokens`/`completion_tokens` 任一缺失（解析器已滤除 None 值——形态为键不存在）时不调用（单测）
+- [ ] 记录器抛出任意异常或挂起超过 1 秒时 `generate` 仍正常返回且耗时增量小于 1.5 秒（单测）
+- [ ] 账本真实 PG：两次 `record` 落两行明细、同一小时的两次调用聚合为同一小时桶且合计翻倍、跨小时分桶、`query` 的时间范围是半开区间 `[start, end)`、`start > end` 抛 `EntityValidationError`（242）、`start == end` 返回零桶、PG 故障包装 `StorageError`（103）、千行明细下 `query` 单次耗时小于 100ms（集成——1-19「聚合查询延迟 P95<100ms」的同口径）
 - [ ] 明细可追溯：窗口内逐次行数等于写入次数（集成——按本场景唯一模型名直查明细表核对，不为此新增读面）
-- [ ] 记录器 → 账本 → 既有 `metrics` 计数器的整链：真实 PG + 真实记录器 + 手工构造的 `LLMResponse`，账本行与 `sisys_token_prompt_total` 同步增加（集成）
-- [ ] 迁移 `019` 在 head 链上：`upgrade head` 后表存在、`occurred_at` 索引在位且列与 ORM 模型一致（集成）
+- [ ] 记录器 → 账本 → 既有 `metrics` 计数器的整链：真实 PG + 真实记录器 + 手工构造的 `LLMResponse`，账本行与 `sisys_token_prompt_total{model,route_type}` 同步增加（集成）
+- [ ] 迁移 `019` 在 head 链上：测试库中表存在、`occurred_at` 索引在位、列与约束同 ORM 模型（`information_schema` 断言——alembic 与 `create_all` 两条建表路径下均成立；`upgrade head` → `downgrade -1` → `upgrade head` 往返在一次性临时库上手工留痕）（集成）
 
 ### AC-5: 检索延迟
 
 **Given** `hybrid_search_service` 与 `layered_retrieval_service` 的工厂已注入延迟度量端口
-**When** `HybridSearchService.search`、`LayeredRetrievalService.search_top_down` 或 `search_bottom_up` 被调用（成功或失败）
-**Then** 调用耗时（`time.perf_counter`）记入进程内滑动窗口（10 分钟、至多 2048 个样本），并同步观测到 Prometheus 直方图 `sisys_operation_duration_seconds{operation}`；操作名 `retrieval.hybrid` 与 `retrieval.layered` 是常量单一真源
-**And** `latency` 段对两个操作各给出 `operation`、`sample_count`、`p50_ms`、`p95_ms`、`p99_ms`、`max_ms`、`window_seconds`、`target_p95_ms`（800——architecture.md §1.4 的 MVP 检索延迟目标）与 `within_target`（无样本时 null）
-**And** 分位数定义为 nearest-rank：窗口内样本升序排序后取第 `ceil(q × n)` 个
+**When** `HybridSearchService.search`、`LayeredRetrievalService.search_top_down` 或 `search_bottom_up` 被调用（成功或失败——入参校验失败的瞬时拒绝不计）
+**Then** 调用耗时（`time.perf_counter`，计时起点在入参校验之后）记入进程内滑动窗口（10 分钟、至多 2048 个样本——**本进程**状态，OD-19），并同步观测到 Prometheus 直方图 `sisys_operation_duration_seconds{operation}`；操作名 `retrieval.hybrid` 与 `retrieval.layered` 是常量单一真源
+**And** `latency.items` 对两个操作各给出 `operation`、`sample_count`、`p50_ms`、`p95_ms`、`p99_ms`、`max_ms`、`window_seconds`、`target_p95_ms`（800——architecture.md §1.4 的 MVP 检索延迟目标）与 `within_target`；`within_target` 在无样本或样本数不足 20 时为 null（nearest-rank 的 P95 在 n ≤ 19 时恒等于最大值——一次慢检索不足以判定超标）
+**And** 任一操作的 `within_target == false` → 系统状态 `degraded`（样本不足时不参与推导）
+**And** 分位数定义为 nearest-rank：窗口内样本升序排序后取第 `ceil(q × n)` 个；分位点取闭集 {0.5, 0.95, 0.99}
 
 **验证标准/Validation Criteria:**
-- [ ] 真实检索调用一次后，`retrieval.layered` 的 `sample_count` 恰递增 1、`retrieval.hybrid` 至少递增 1（验收——不经旁路的接线证据）
+- [ ] 真实检索调用一次后，`retrieval.layered` 的 `sample_count` 恰递增 1、`retrieval.hybrid` 至少递增 1（验收——不以调用结果形态为前置：对不存在的 collection 检索时稀疏通道吞异常返回空、Graph 通道不依赖 collection，调用通常以空列表成功结束；成功与异常出口都计样本）
 - [ ] 已知样本集的 `p50`/`p95`/`p99`/`max` 精确值（验收·服务级 + 单测，含 n=1、n=2、全等样本、样本滑出窗口四种形态）
+- [ ] 样本不足判据：记入 19 个超标样本 → `within_target == null` 且系统状态不因此降级；第 20 个样本记入后 → `within_target == false`（单测）
 - [ ] 样本超出窗口后不再计入（单测，时钟注入）
-- [ ] 检索延迟超出目标时 `status == "degraded"`（验收·服务级）
-- [ ] 失败路径同样记样本且异常原样上抛（单测：内层抛 `HybridSearchError` → 样本数 +1、异常透传）
+- [ ] 检索延迟超出目标时 `status == "degraded"`（验收·服务级——记入至少 20 个样本）
+- [ ] 失败路径同样记样本且异常原样上抛（单测：内层抛 `HybridSearchError` → 样本数 +1、异常透传）；入参校验失败（`ValidationError`）不记样本（单测）
 - [ ] 未注入端口时零行为变化：两个服务的存量单测零改动全绿
 - [ ] `/api/v1/system/metrics` 文本含 `sisys_operation_duration_seconds_bucket` 与 `_count`（集成）
-- [ ] 直方图边界取 `Histogram.DEFAULT_BUCKETS`，与 OTel semconv 的 ExplicitBucketBoundaries 逐值相等（单测锁——防两侧演进后静默分叉）
+- [ ] 直方图有限边界锁：`Histogram.DEFAULT_BUCKETS` 去掉末位 `INF` 后与 OTel semconv 的 14 个 ExplicitBucketBoundaries 逐值相等（semconv 边界以字面量元组写在测试里并注规范出处——锁定版 SDK 的 semconv 包不含桶边界常量；锁定版 `DEFAULT_BUCKETS` 是含 `INF` 的 15 元组）（单测锁，防两侧演进后静默分叉）
+- [ ] 分位点闭集：`q` 不在 {0.5, 0.95, 0.99} 抛 242；闭集内全部 `(q, n)`（n ≤ 2048）的位次等于整数精确算术结果（单测全量枚举）
 
 ### AC-6: 指标经 OpenTelemetry Trace 输出
 
 **Given** 全局 TracerProvider 已由追踪开关或注入通道就位
 **When** 构建仪表盘
-**Then** 发射一个根 span `health_dashboard`，属性取值与同一快照的响应体同源：`health.status`、`health.build_degraded`、`health.failed_components`、`agents.active`、`agents.failed`、`retrieval.hybrid.p95_ms`、`retrieval.layered.p95_ms`、`token.today.total_tokens`、`token.month.total_tokens`、`token.month.cost_cny`、`cache.hit_rate`、`events.outbox_pending`、`events.outbox_oldest_pending_age_seconds`、`events.dead_letters_pending`、`events.exception_total`（不可用的段与子源其属性不写入）
-**And** 每个组件探测一个子 span `health.probe`（`health.component`、`health.component_status`、`health.latency_ms`），每个数据段一个子 span `health.section.<段名>`（`health.section.available`、`health.section.degraded`）；span 名与属性键登记在 `SpanNames`/`SpanAttributeKeys`
+**Then** 发射一个根 span `health_dashboard`，属性取值与同一快照的响应体同源：`health.status`、`health.build_degraded`、`health.failed_components`（不健康组件数，int）、`agents.active`、`agents.failed`、`retrieval.hybrid.p95_ms`、`retrieval.layered.p95_ms`、`token.today.total_tokens`、`token.month.total_tokens`、`token.month.cost_cny`、`cache.hit_rate`、`events.outbox_pending`、`events.outbox_oldest_pending_age_seconds`、`events.dead_letters_pending`、`events.exception_total`（不可用的段与子源、取值为 null 的指标其属性不写入——服务在传入前滤除 None，不依赖 SDK 的静默丢弃）
+**And** 每个组件探测一个子 span `health.probe`（`health.component`、`health.component_status`、`health.latency_ms`），每个数据段一个子 span `health.section.<段名>`（`health.section.available`、`health.section.degraded`）；span 名与属性键登记在 `SpanNames`/`SpanAttributeKeys`；仪表盘 span 归入 5.7 既有的 instrumentation scope `sisys.agent`
 **And** 追踪未启用（无可用 tracer 来源，`create_span` yield None）时仪表盘照常返回；span 写入失败不影响构建结果
 
 **验证标准/Validation Criteria:**
 - [ ] 经真实 `PhoenixTracer(...).initialize()` 加 `InMemorySpanExporter` 的全量装配请求：根 span 恰 1 个、`health.probe` 恰 6 个、`health.section.*` 恰 6 个，属性逐值与响应体相等（验收）
-- [ ] 全局 provider 未 set：请求 200 且 exporter 无 span（验收）
+- [ ] 全局 provider 未 set：先断言 `agent_tracing` 端口的 `create_span` 句柄为 None（降级判据可观测），再经 HTTP 断言 200 且六段齐全（验收——该形态下没有导出器可挂，「导出器零 span」恒真不作断言）
 - [ ] `create_span` yield None 的分支被覆盖且结果与可用分支一致（单测）
 - [ ] 键字符串单一真源：新增键的字面值被字面断言锁定（单测，防拼写漂移）
-- [ ] 属性值类型符合 OTel 契约（str/bool/int/float，None 不写入）（单测）
+- [ ] 属性值类型符合 OTel 契约（str/bool/int/float；None 不传入）（单测）
 
 ### AC-7: 访问控制与网关准入
 
-**Given** 端点 `GET /api/v1/system/dashboard` 已挂载，并在网关路由表登记具名规则 `system-dashboard`（需认证、`admin`、标准限流档与标准请求体档）
+**Given** 端点 `GET /api/v1/system/dashboard` 已挂载，并在网关路由表登记具名规则 `system-dashboard`（需认证、`admin`、标准限流档与标准请求体档——`RateLimitTier.IP_AND_USER` 与 `BodyLimitTier.STANDARD`，与两条既有 admin 规则同档；`methods=frozenset({"GET"})`、`match=PathMatch.EXACT`，置于 `metrics` 规则之后）
 **When** 未携带令牌 / 非 admin 用户 / admin 用户请求
 **Then** 依次为 401（`EXCEPTION_205`，`WWW-Authenticate: Bearer`）/ 403（`EXCEPTION_204`，`context.stage == "role_routing"`）/ 200
-**And** 路由函数体内保留 admin 判定（纵深防御），与网关规则双向对账
+**And** 路由函数体内保留 admin 判定（纵深防御），与网关规则双向对账——判定须取 7-3 对账检测器识别的写法（事实 37）：`_require_admin` 在路由文件内本地定义（下划线开头、体内含 `has_any_role("admin")` 位置参数形态），路由函数体内按名直接调用 `_require_admin(current_user)`；`Depends(_require_admin)`、关键字实参与跨文件复用辅助函数都不被识别
 
 **验证标准/Validation Criteria:**
 - [ ] 三类请求的端到端断言（验收；错误体断言 `error.code`、`error.context` 与 `request_id`，响应头 `X-Error-Code`、`X-Request-ID`）
-- [ ] 运行时认证矩阵：`_PROTECTED_OPERATIONS` 增 `("GET", "/api/v1/system/dashboard")`，对账用例全绿
+- [ ] 运行时认证矩阵：`_PROTECTED_OPERATIONS` 增 `("GET", "/api/v1/system/dashboard")`（置于 `/api/v1/search/trace/{document_id}` 之后，保持字典序惯例；对账是集合比较，不强制顺序），对账用例全绿
 - [ ] admin 门对账：路由级判定与网关 `required_role == "admin"` 的操作集合双向相等
-- [ ] 缺省路由表：具名规则 11 条 + 缺省 1 条，ID 唯一；`system-dashboard` 与任何规则无同优先级路径重叠
+- [ ] 缺省路由表：规则总数 12（具名 11 + 缺省 1），ID 唯一；`system-dashboard` 与任何规则无同优先级路径重叠
 - [ ] 透传面不变：仍恰为 5 个操作，`_AUTH_EXEMPT_PATHS` 零改动
 - [ ] 7-3 的 admin 门与透传面对账用例零改动全绿
 
 ### AC-8: CLI 触点
 
-**Given** `sisys system` 命令组已挂载，含 `health` 与 `monitor` 两个命令
+**Given** `sisys system` 命令组已挂载，含 `health` 与 `monitor` 两个命令（两级形态——service + action，interface-design §4.3 既有口径）
 **When** 执行 `sisys system health [--format json|table|pretty]` 或 `sisys system monitor [--format …]`
-**Then** 命令直接经端口解析器调用仪表盘用例（不走 HTTP）：`health` 的输出含六个组件名与各自状态；`monitor` 的 `json` 输出完整快照，`table` 与 `pretty` 输出摘要行（系统状态、不健康组件数、活跃会话、检索 P95、今日 Token、缓存命中率、发件箱待发布数、死信待处理数）
-**And** `--yes`/`--dry-run`/`--mock` 遵守 7-1 的既有短路契约（`--dry-run` 不装配不执行，`--mock` 返回 mock DTO）；`--format` 非法值退出码 2；`sisys system --help` 与两条命令的 `--help` 退出码 0
+**Then** 命令直接经端口解析器调用仪表盘用例（不走 HTTP）：`health` 的 `table` 与 `pretty` 输出六组件行（`name`、`status`、`latency_ms`、`critical`、`detail`），`json` 输出快照的 `components` 段；`monitor` 的 `json` 输出完整快照（与 HTTP 面逐字节同形——复用响应模型的 `model_dump(mode="json")`，DC-23），`table` 与 `pretty` 输出摘要行（系统状态、`generated_at`、`build_degraded`、降级段的 `error_code`、不健康组件数、活跃会话、今日 Token 与成本、发件箱待发布数与最老年龄、死信待处理数）；检索延迟、缓存命中与异常计数三项是进程本地状态，在独立进程的 CLI 面恒为空值，不进摘要
+**And** 两条命令是查询命令，退出码恒 0（系统状态经输出表达——探针语义归 7-3-OD-13 的独立就绪探针；脚本判定解析 `--format json` 的 `status`）；`--yes`/`--dry-run`/`--mock` 遵守 7-1 的既有短路契约（`--dry-run` 不装配不执行，`--mock` 返回 mock 载荷）；`--format` 非法值退出码 2；`sisys system --help` 与两条命令的 `--help` 退出码 0
+**And** CLI 面不经网关、无角色门——信任边界是主机账号与 `.env` 读权限（7-1 既定口径，OD-20）
 
 **验证标准/Validation Criteria:**
-- [ ] `system health --format table` 退出 0 且输出六组件名（验收，进程内直调 `main_cli.main`）
-- [ ] `system monitor` 三种格式各退出 0，`json` 可解析且含 `status`（验收）
-- [ ] `--dry-run` 与 `--mock` 短路输出（验收）
-- [ ] `--help` 可达与 `--format` 非法值退出码（单测）
+- [ ] `system health --format table` 退出 0 且输出六组件名与状态（验收，进程内直调 `main_cli.main`）
+- [ ] `system monitor` 三种格式各退出 0，`json` 可解析、含 `status` 且 `generated_at` 以 `T` 连接日期与时间、以 `Z` 结尾（验收）
+- [ ] `--dry-run --format json` 输出的 `port` 等于 `health_dashboard_use_case`；`--mock --format json` 输出含 `"mock": true`（验收——JSON 键带引号，7-1 `test_cli_framework.py:211` 同款；`table`/`pretty` 不以其断言）
+- [ ] `--help` 可达与 `--format` 非法值退出码；摘要行字段；`health` 的 `json` 载荷可被响应模型的 `components` 字段反向校验；「零端口解析」以 stub 解析器的调用计数断言（单测）
 - [ ] 命令-端口消费对 `("system health", "health_dashboard_use_case")`、`("system monitor", "health_dashboard_use_case")` 注册可达（契约测试）
 - [ ] 7-1 的 12 命令 / 13 消费对契约文件零改动全绿
 
 ### AC-9: 性能与并发
 
 **Given** 六个组件健康，admin 令牌有效
-**When** 连续请求仪表盘（预热后采样）与 20 路并发请求
+**When** 连续请求仪表盘（预热 5 次后串行采样 50 次）与 20 路并发请求
 **Then** 仪表盘数据刷新延迟 P95 < 500ms（epics 的性能条目；阈值乘并行因子 `SISYS_TEST_PARALLELISM`，集成测试承载）
-**And** 20 路并发查看全部 2xx——epics「API 可用性≥99%」在本 Story 的验证口径即该场景的成功率（可用性比率本身不可在测试中证明，口径同 7-3-OD-10）
+**And** 20 路并发查看全部 2xx，且连接无泄漏——PG 池检出数回到用例前的基线、Redis 池可被取满（在用数回 0）。epics「API 可用性≥99%」在本 Story 的验证口径即该场景的成功率（可用性比率本身不可在测试中证明，口径同 7-3-OD-10）
+**And** 单次构建对 PostgreSQL 的业务查询有上界：账本聚合 1 次 + 发件箱 2 次 + 死信 1 次 = 4 次（不含组件探测的 `SELECT 1`）。池上限 15 条连接、`pool_timeout` 30 秒（事实 33）——并发下短连接的排队只影响时延，不致失败
 
 **验证标准/Validation Criteria:**
 - [ ] 20 路并发全部 200，响应体均为合法快照（验收）
 - [ ] 预热后采样的 P95 小于 500ms × 并行因子（集成）
-- [ ] 单次构建对 PostgreSQL 的往返次数有上界：账本聚合 2 次 + 发件箱 2 次 + 死信 1 次 = 5 次查询（集成，手写计数薄包装断言）
+- [ ] 单次构建的 PG 业务查询恰 4 次（集成——以 SQLAlchemy 的 `before_cursor_execute` 事件钩子计数：官方机制、非替身、天然覆盖请求 session 与独立短会话两类来源；按语句稳定子串分类并排除探测的 `SELECT 1`；`finally` 移除监听并断言已移除）
+- [ ] 20 路并发后 PG 池检出回基线、Redis 池可取满（集成——`test_integration_api_gateway.py:605-624` 形态）
 
 ### AC-10: API 契约与向后兼容
 
 **Given** `docs/api/openapi.yaml` 新增 `/system/dashboard`
 **When** 运行契约测试
-**Then** yaml 通过 OpenAPI 3.1 校验；path 的 `security` 为 `OAuth2: []`，200 引用 `HealthDashboardResponse`，401 与 403 引用 `DomainErrorResponse`；yaml 与 `create_app().openapi()` 的结构对账零差异；验收取得的真实响应实例通过该 schema 的 jsonschema 校验
+**Then** yaml 通过 OpenAPI 3.1 校验；path 的 `security` 为 `OAuth2: []`，200 引用 `HealthDashboardResponse`，401 与 403 引用 `DomainErrorResponse`；yaml 与 `create_app().openapi()` 的结构对账零差异（对账域 = 方法集 + 响应 schema 的字段名集合——解 `$ref` 后比较 `properties` 键，可空字段的运行时 `anyOf` 包装按内部类型归一；`operationId` 不入对账——仓内路由一律不显式声明 `operation_id`，运行时 operationId 是路由函数名，7-2 的对账域口径）；验收取得的真实响应实例通过该 schema 的 jsonschema 校验
 **And** 既有系统端点零变化：`/api/v1/system/health` 与 `/api/v1/system/metrics` 的响应不变，`/api/v1/system` 下的既有路径集合只多出 `dashboard`
 
 **验证标准/Validation Criteria:**
-- [ ] yaml 合法性、安全声明、响应引用、`operationId`（契约测试）
+- [ ] yaml 合法性、安全声明、响应引用、`operationId` 的存在性与 camelCase 形态（契约测试）
 - [ ] yaml 与运行时结构对账（契约测试）
 - [ ] 真实响应实例的 jsonschema 校验（验收）
 - [ ] 既有两端点行为不变（验收）
@@ -227,12 +249,12 @@
 **Given** 本 Story 交付的六边形四层代码
 **When** 运行架构验证测试
 **Then** 四层落点成立——领域值对象、三个基础端口与分位数纯函数在 domain；DTO 族、应用端口、聚合服务与用例在 application；滑动窗口、账本仓储、记录器、探测适配器在 infrastructure；路由、响应模型、CLI 命令与控制器在 interfaces；注册与装配在组合根与 `create_app()`
-**And** interfaces 层新增文件零 infrastructure/composition_root import；domain 新增文件零第三方依赖；新增模块之间模块级 import 无环
+**And** interfaces 层新增文件零 infrastructure/composition_root import；domain 新增文件零第三方依赖，且全文（含 docstring 与注释）不出现 `sqlalchemy`、`from src.infrastructure`、`import src.infrastructure` 字样；新增模块之间模块级 import 无环
 **And** 查询面零事件、零副作用：仪表盘服务、用例、路由与控制器不依赖事件发布，不调用任何写方法；`configs/event_channels.yaml` 与 `ChannelRouter.DEFAULT_MAPPINGS` 零 diff；存量 Gauge 不被仪表盘代写
 
 **验证标准/Validation Criteria:**
-- [ ] 分层守护（AST：新增 interfaces 文件 import 白名单；domain 新增文件第三方 import 零命中）（架构测试）
-- [ ] 端口 SSOT：七个新注册端口与四个端口的方法扩展（`agent_repository`、`outbox_repo`、`dead_letter_queue`、`exception_metrics`）的注册、版本、生命周期、owner、interface 与 resolve 可达（契约测试）
+- [ ] 分层守护（AST：新增 interfaces 文件 import 白名单；domain 新增文件第三方 import 零命中；domain 新增文件全文子串零命中；新路由端点挂认证依赖的三写法；聚合服务零 `AgentCheckpointPort` 名字引用与零 `"agent_checkpoint"` 端口解析）（架构测试）
+- [ ] 端口 SSOT：七个新注册端口（六个新增，加 `dead_letter_queue` 为既有 Protocol 首次注册）与另三个既有端口的方法扩展（`agent_repository`、`outbox_repo`、`exception_metrics`）的注册、版本、生命周期、owner、interface 与 resolve 可达（契约测试）
 - [ ] 链路接线断言清单逐项由归属测试承载（见 Task 0 的清单表）
 - [ ] 零事件：四个模块 AST 零 `EventPublisher`/`publish`/`subscribe`（验收 + 架构测试）；`_FROZEN_EVENT_COUNT` 与事件通道映射的既有守护零变化（全量回归）
 - [ ] 零副作用：服务与用例模块 AST 零写方法调用（按属性名精确匹配 `record`/`save`/`publish`/`enqueue`/`delete`/`set`/`set_nx`/`set_with_ttl`/`hset`——`set_attribute` 不在列）（验收 + 架构测试）
@@ -242,20 +264,23 @@
 
 **Given** 系统正在运行（事件发件箱、死信队列与异常计数都是真实数据源）
 **When** 构建仪表盘
-**Then** `events` 段给出：`outbox.counts_by_status`（发件箱各状态行数——`pending`/`published`/`failed`/`archived` 中实际出现者）、`outbox.oldest_pending_age_seconds`（最老待发布行的年龄；无待发布行时 null）、`dead_letters_pending`（待处理死信数）、`exceptions.total` 与 `exceptions.by_code`（进程启动以来经 `exception_metrics` 记录的异常，按领域异常码聚合；无异常码的归入 `UNCODED`）
-**And** 三个子源各自容错：任一子源失败只把该子源字段置 null 并令 `events.degraded=true`；三个子源全部失败才 `available=false`
-**And** 系统状态推导增两条规则：`dead_letters_pending > 0` → `degraded`（死信需人工处置）；`oldest_pending_age_seconds` 超过 `DashboardPolicy.outbox_stale_seconds`（缺省 300 秒——发件箱轮询间隔 1 秒的三百倍，发布链路停滞的保守判据）→ `degraded`
+**Then** `events` 段给出：`outbox.counts_by_status`（发件箱各状态行数——`pending`/`published`/`failed`/`archived` 中实际出现者；UI 取值用 `.get(key, 0)`）、`outbox.oldest_pending_age_seconds`（最老待发布行的年龄；无待发布行时 null）、`dead_letters_pending`（待处理死信数）、`exceptions.total`、`exceptions.server_errors`（映射到 HTTP 5xx 的异常码之和）与 `exceptions.by_code`（进程启动以来经 `exception_metrics` 记录的异常，按领域异常码聚合；无异常码的归入 `UNCODED`；计数源是 REST 入口链的统一异常处理器与网关，含 401/403/404/429 等客户端拒绝类——后台与 Agent 执行链的异常不在其中，`total` 会被扫描与限流流量主导，判读以 `server_errors` 为准）
+**And** 三个子源各自容错：任一子源失败只把该子源字段置 null、令 `events.degraded=true` 并把该子源的异常码写入 `error_code`（多个子源失败取第一个）；三个子源全部失败才 `available=false`。发件箱子源的两个读方法任一失败即视该子源失败（`outbox` 整体置 null）
+**And** 三个子源顺序执行——发件箱两读与死信读在 HTTP 路径共用请求 session，`AsyncSession` 不允许并发语句（事实 33）；仅进程内的 `exception_metrics.collect_as_dict()` 可与之为并发
+**And** 系统状态推导增两条规则：`dead_letters_pending > 0` → `degraded`（死信需人工处置——处置入口归事件消费基建专项，OD-6）；`oldest_pending_age_seconds` 超过 `DashboardPolicy.outbox_stale_seconds`（缺省 300 秒——发件箱轮询间隔 1 秒的三百倍，发布链路停滞的保守判据）→ `degraded`。只看 `pending`：`failed` 是轮询器下一轮即恢复重试或归档的瞬态，`archived` 是重试耗尽的终态（按 91-2 语义保留、经 `requeue` 显式重放）——两者展示计数但不设降级规则（DC-16）
 **And** 读面一律经端口：发件箱经 `OutboxRepository.count_by_status()` 与 `oldest_pending_at()`（PG 实现已有前者、本 Story 上升到端口并补 `InMemoryOutboxRepository`），死信经 `DeadLetterQueue.count_pending()`（为该 Protocol 首次注册端口 `dead_letter_queue`），异常经 `ExceptionMetricsPort.collect_as_dict()`
+**And** 死信表首次入迁移链（文档审查 Round 1 新增·未追认）：`dead_letter_queue` 的 ORM 模型此前挂在独立 `Base` 上，既不在 alembic 元数据里也不在迁移链中（事实 28）——本 Story 把模型迁入共享模型包并新增迁移 `020_dead_letter_queue.py`（建表、`event_id` 索引、状态 CHECK），原模块 re-export 使既有 import 零改动（DC-22）
 
 **验证标准/Validation Criteria:**
 - [ ] 写入 N 条真实待发布事件后，`outbox.counts_by_status["pending"]` 相对增量不少于 N 且最老待发布年龄非负（验收）
-- [ ] 入队一条真实死信后经 HTTP：`events.dead_letters_pending` 相对增量恰为 1（验收）。「死信待处理 → degraded」规则由规则表单测承载——共享库里其他场景遗留的死信或超期待发布行会让状态在入队前已是 degraded，端到端的状态翻转断言没有判别力，验收不构造
-- [ ] 经真实 `exception_metrics` 记录 N 次后，`exceptions.by_code` 中该异常码相对增量恰为 N（验收）
+- [ ] 入队一条真实死信后经 HTTP：`events.dead_letters_pending` 相对增量不少于 1，且本场景条目经 `get_by_status` 可定位（验收——其他 worker 的集成测试可能并发入队）。「死信待处理 → degraded」规则由规则表单测承载——共享库里其他场景遗留的死信或超期待发布行会让状态在入队前已是 degraded，端到端的状态翻转断言没有判别力，验收不构造
+- [ ] 经真实 `exception_metrics.record_exception("SomeError", "EXCEPTION_nnn")` 记录 N 次后，`exceptions.by_code` 中该异常码相对增量恰为 N（验收——进程内计数器，同 worker 串行）
 - [ ] 积压超期规则：注入时钟使最老待发布年龄超过阈值 → `degraded`（单测——验收不构造：需要回填 `created_at`）
-- [ ] 子源容错：三个子源各注入一种失败（单测）
+- [ ] 子源容错：三个子源各注入一种失败（单测）；三子源串行——替身在方法执行期间置「进行中」标志，并发调用即红（单测）
 - [ ] 端口扩展的契约同步：`OutboxRepository`（`count_by_status`/`oldest_pending_at`，v1.0.0 → v1.1.0）、`DeadLetterQueue`（`count_pending`；新注册 `dead_letter_queue`）、`ExceptionMetricsPort`（`collect_as_dict`，v1.0.0 → v1.1.0）（契约测试）
-- [ ] `InMemoryDeadLetterQueue` 同步实现 `count_pending`——`test_protocol_is_runtime_checkable` 的 `isinstance` 断言保持绿（回归）
+- [ ] `InMemoryDeadLetterQueue` 以 async 签名实现 `count_pending`——`test_protocol_is_runtime_checkable` 的 `isinstance` 断言保持绿（回归）；显式继承 Protocol 的两个实现（内存发件箱、异常适配器）的新读方法各有行为断言（未实现的 Protocol 方法体是 `...`，静默返回 None，`hasattr` 测不出）
 - [ ] 无请求 session 的 CLI 路径：发件箱与死信读面经各自的 `session_factory` 回退执行（集成）
+- [ ] 迁移 `020` 在 head 链上：测试库中 `dead_letter_queue` 表存在、`event_id` 索引与状态 CHECK 到位（集成——口径同 `019`）
 
 ---
 
@@ -274,48 +299,50 @@
 
 #### 数据模型 (Data Models)
 
-**领域值对象**（`src/domain/value_objects/`，标准库 frozen dataclass，零第三方依赖）：
+**领域值对象**（`src/domain/value_objects/`，标准库 frozen dataclass，零第三方依赖；查询对象按项目约定定义在端口文件）：
 
 | 值对象 | 模块 | 字段 | 不变量（违例抛 `EntityValidationError`，EXCEPTION_242） |
 |--------|------|------|--------------------------------------------------------|
-| `HealthStatus` | `health_status.py` | `HEALTHY`/`DEGRADED`/`UNHEALTHY`/`UNKNOWN`（`str, Enum`） | — |
-| `ComponentSpec` | `component_health.py` | `name`、`display_name`、`critical: bool` | `name` 非空小写标识符 |
+| `HealthStatus` | `health_status.py` | `HEALTHY="healthy"`/`DEGRADED="degraded"`/`UNHEALTHY="unhealthy"`（`str, Enum`；组件与 Agent 条目只取 `healthy`/`unhealthy`） | — |
+| `ComponentSpec` | `component_health.py` | `name`、`critical: bool` | `name` 非空小写标识符 |
 | `COMPONENTS` | 同上 | 六个 `ComponentSpec` 的元组（组件清单单一真源） | `postgresql`/`redis`/`rabbitmq` 为关键，`qdrant`/`minio`/`neo4j` 非关键；名唯一 |
-| `ComponentProbeResult` | 同上 | `component`、`status`、`latency_ms: float \| None`、`detail: str = ""` | `latency_ms` 非负；`healthy` 时 `latency_ms` 非 None |
+| `ComponentProbeResult` | 同上 | `name`、`critical`、`status`、`latency_ms: float \| None`、`detail: str \| None` | `latency_ms` 非负；`healthy` 时 `latency_ms` 非 None 且 `detail` 为 None |
 | `LatencyWindow` | `latency.py` | `window_seconds: int`、`max_samples: int` | 两者为正 |
 | `LatencySnapshot` | 同上 | `operation`、`sample_count`、`p50_ms`/`p95_ms`/`p99_ms`/`max_ms: float \| None`、`window_seconds` | `sample_count` 非负；为 0 时四个分位数为 None，大于 0 时均非 None |
-| `TokenUsageRecord` | `token_usage.py` | `consumption: TokenConsumption`（**复用既有值对象** `token_consumption.py`——非负与合计不变量由其守护，不重复定义 tokens 三元组）、`model`（非空）、`route_type`（`local`/`cloud`）、`call_kind`（`generate`/`structured_generate`）、`latency_ms`（非负 int——该次 LLM 调用的端到端耗时）、`cost_cny`（非负 float——按调用时单价计算，写入后不随价目变更改写）、`occurred_at`（带时区 datetime） | `model` 非空、`route_type` 与 `call_kind` 取值域、`latency_ms`/`cost_cny` 非负、`occurred_at` 带时区 |
-| `TokenUsageQuery` | 同上 | `start`、`end`（带时区）、`model: str \| None`、`route_type: str \| None` | 带时区；`start < end` 违例抛 `ValidationError`（EXCEPTION_201——应用层输入校验） |
-| `TokenUsageBucket` | 同上 | `hour_start`、`model`、`route_type`、`calls`、`consumption: TokenConsumption`、`cost_cny` | 计数非负 |
-| `TokenUsageTotals` | 同上 | `calls`、`consumption: TokenConsumption`、`cost_cny` | 非负 |
-| `TokenUsageSummary` | 同上 | `buckets: tuple[TokenUsageBucket, ...]`、`totals: TokenUsageTotals` | `totals` 等于 `buckets` 逐列合计 |
+| `TokenUsageRecord` | `token_usage.py` | `consumption: TokenConsumption`（**复用既有值对象** `token_consumption.py`——非负与合计不变量由其守护，不重复定义 tokens 三元组）、`model`（非空）、`route_type`（`local`/`cloud`）、`call_kind`（`generate`/`structured_generate`）、`latency_ms`（非负 int——该次 LLM 调用的端到端耗时）、`cost_cny`（非负 float——按调用时单价计算，写入后不随价目变更改写）、`occurred_at`（带时区 datetime——入账时刻） | `model` 非空、`route_type` 与 `call_kind` 取值域、`latency_ms`/`cost_cny` 非负、`occurred_at` 带时区 |
+| `TokenUsageQuery` | `src/domain/ports/token_usage_ledger.py`（查询对象按项目约定定义在端口文件——`DocumentQuery`/`AuditSearchCriteria` 同款） | `start`、`end`（带时区）、`model: str \| None`、`route_type: str \| None` | 带时区；`start > end` 违例抛 `EntityValidationError`（242——`__post_init__` 不变量口径，`IsolationSwitchLogQuery` 先例同款）；`start == end` 是合法空窗 |
+| `TokenUsageBucket` | `token_usage.py` | `hour_start`（带时区）、`model`、`route_type`、`calls`、`prompt_tokens`、`completion_tokens`、`total_tokens`、`cost_cny` | 计数非负；`total_tokens == prompt_tokens + completion_tokens`；`hour_start` 带时区 |
+| `TokenUsageTotals` | 同上 | `calls`、`prompt_tokens`、`completion_tokens`、`total_tokens`、`cost_cny` | 同上 |
+| `TokenUsageSummary` | 同上 | `buckets: tuple[TokenUsageBucket, ...]`、`totals: TokenUsageTotals` | `totals` 等于 `buckets` 逐列合计（`cost_cny` 用 `math.isclose(abs_tol=1e-9)`——求和以 `Decimal` 进行、最后一步转 float 一次） |
 
-**领域纯函数**：`percentile(values: Sequence[float], q: float) -> float`（`src/domain/services/latency_percentiles.py`）——nearest-rank：升序排序后取第 `ceil(q × n)` 个（下标 `ceil(q × n) − 1`）；`values` 为空或 `q` 不在 `(0, 1]` 抛 `EntityValidationError`（242）。自写而不取现成：标准库 `statistics.quantiles` 的切点定义（exclusive/inclusive）不是 nearest-rank，numpy 在领域层禁入。
+**领域纯函数**：`percentile(values: Sequence[float], q: float) -> float`（`src/domain/services/latency_percentiles.py`）——nearest-rank：升序排序后取第 `ceil(q × n)` 个（下标 `ceil(q × n) − 1`）；`values` 为空或 `q` 不在闭集 {0.5, 0.95, 0.99} 抛 `EntityValidationError`（242）。分位点取闭集是为避开任意 `q` 的浮点误差面（`0.07 × 100` 的浮点积略大于 7，`ceil` 会多进一位）；闭集内全部 `(q, n)`（n ≤ 2048）的位次与整数精确算术一致（单测全量枚举）。自写而不取现成：标准库 `statistics.quantiles` 的切点定义（exclusive/inclusive）不是 nearest-rank，numpy 在领域层禁入。
 
-**应用层读侧 DTO**（`src/application/ports/health_dashboard.py`，frozen dataclass——6-8 高管视图同层同风格）：
+**应用层读侧 DTO**（`src/application/ports/health_dashboard.py`，frozen dataclass——6-8 高管视图同层同风格）。六个数据段 DTO 的公共不变量：`available=False` 必须 `degraded=True`（违例抛 242）；段可用时 `error_code` 为 None：
 
 | DTO | 字段 | 不变量 |
 |-----|------|--------|
-| `AgentHealth` | `agent_id`、`name`、`role`、`status`、`health: HealthStatus`、`failure_reason`、`updated_at`、`overall_score`/`hallucination_score`/`context_relevance`/`confidence_accuracy: float \| None` | `agent_id` 非空 |
+| `AgentHealth` | `agent_id`、`name`、`role`、`status`、`health: HealthStatus`、`failure_reason`（空串表示无）、`updated_at`、`overall_score`/`hallucination_score`/`context_relevance`/`confidence_accuracy: float \| None` | `agent_id` 非空 |
 | `AgentsSection` | `items`、`active_sessions`、`failed_count`、`max_sessions`、`available`、`degraded`、`error_code: str \| None` | 计数非负 |
-| `ComponentsSection` | `items: tuple[ComponentProbeResult, ...]`、`available`、`degraded`、`error_code` | — |
-| `LatencyStat` | `operation`、`sample_count`、`p50_ms`/`p95_ms`/`p99_ms`/`max_ms`、`window_seconds`、`target_p95_ms`、`within_target: bool \| None` | `within_target` 为 None 当且仅当 `p95_ms` 为 None |
+| `ComponentsSection` | `items: tuple[ComponentProbeResult, ...]`、`available`、`degraded`、`error_code` | 哨兵恒为 `available=True`、`degraded=False`（探测失败已转化为条目结果） |
+| `LatencyStat` | `operation`、`sample_count`、`p50_ms`/`p95_ms`/`p99_ms`/`max_ms`、`window_seconds`、`target_p95_ms`、`within_target: bool \| None` | `within_target` 为 None 当且仅当 `p95_ms` 为 None 或 `sample_count < min_samples_for_target` |
 | `LatencySection` | `items: tuple[LatencyStat, ...]`、`available`、`degraded`、`error_code` | — |
 | `TokenTrendPoint` | `hour_start`、`calls`、`total_tokens` | 非负 |
-| `ModelTokenUsage` | `model`、`route_type`、`calls`、`total_tokens`、`cost_cny` | 非负 |
-| `TokenUsageSection` | `today`/`month: TokenUsageTotals`、`trend: tuple[TokenTrendPoint, ...]`、`by_model: tuple[ModelTokenUsage, ...]`、`today_start`/`month_start`/`trend_start`、`available`、`degraded`、`error_code` | — |
+| `ModelTokenUsage` | `model`、`route_type`、`calls`、`prompt_tokens`、`completion_tokens`、`total_tokens`、`cost_cny` | 非负 |
+| `TokenUsageSection` | `today`/`month: TokenUsageTotals`、`trend: tuple[TokenTrendPoint, ...]`、`by_model: tuple[ModelTokenUsage, ...]`（本月窗口）、`today_start`/`month_start`/`trend_start`、`available`、`degraded`、`error_code` | — |
 | `CacheSection` | `hit_rate`、`hits`、`misses`、`estimated_tokens_saved`、`available`、`degraded`、`error_code` | `hit_rate` 在 `[0, 1]` |
 | `OutboxBacklog` | `counts_by_status: dict[str, int]`（只含实际出现的状态键）、`oldest_pending_age_seconds: float \| None` | 计数非负；年龄非负 |
-| `ExceptionCounts` | `total: int`、`by_code: dict[str, int]`（键为领域异常码；无码异常归 `UNCODED`） | 非负；`total` 等于 `by_code` 之和 |
+| `ExceptionCounts` | `total: int`、`server_errors: int`、`by_code: dict[str, int]`（键为领域异常码；无码异常归 `UNCODED`） | 非负；`total` 等于 `by_code` 之和；`server_errors` 等于映射到 HTTP 5xx 的异常码之和（`EXCEPTION_HTTP_MAP`，未知码不计） |
 | `EventsSection` | `outbox: OutboxBacklog \| None`、`dead_letters_pending: int \| None`、`exceptions: ExceptionCounts \| None`、`available`、`degraded`、`error_code: str \| None` | 计数非负 |
-| `HealthDashboard` | `generated_at`、`status: HealthStatus`、`build_degraded`、`components`、`agents`、`latency`、`tokens`、`cache`、`events` | — |
+| `HealthDashboard` | `generated_at`、`status: HealthStatus`、`build_degraded`（六段 `degraded` 的逻辑或）、`components`、`agents`、`latency`、`tokens`、`cache`、`events` | `status == healthy` 时六段皆 `degraded=False` 且 `build_degraded=False` |
 
-**聚合策略**：`DashboardPolicy`（`src/application/services/health_dashboard_service.py`，frozen dataclass，缺省值即规格，不读环境变量）——`probe_timeout_seconds=2.0`、`token_trend_hours=24`、`max_agents=200`、`max_agent_sessions=10`（architecture.md §1.4 MVP 并发 Agent 会话）、`retrieval_p95_target_ms=800.0`（architecture.md §1.4 MVP 检索延迟 P95）、`outbox_stale_seconds=300.0`（发件箱轮询间隔 1 秒的三百倍——最老待发布行超过该年龄判发布链路停滞）；「今日/本月」与小时截断的日界时区固定为 UTC（不设参数——DC-10）；延迟窗口 `LatencyWindow(600, 2048)` 归延迟度量实现的工厂。
+**聚合策略**：`DashboardPolicy`（`src/application/services/health_dashboard_service.py`，frozen dataclass，缺省值即规格，不读环境变量）——`probe_timeout_seconds=2.0`（RabbitMQ 探测的连接超时取其 0.8 倍，由探测工厂派生）、`token_trend_hours=24`、`max_agents=200`、`agent_scan_limit=1000`（枚举的安全上限——超过时不保证展示的是全局最新的 200 个）、`max_agent_sessions=10`（architecture.md §1.4 MVP 并发 Agent 会话）、`retrieval_p95_target_ms=800.0`（architecture.md §1.4 MVP 检索延迟 P95）、`min_samples_for_target=20`（nearest-rank 的 P95 在样本数不足 20 时恒等于最大值——不足以判定超标）、`outbox_stale_seconds=300.0`（发件箱轮询间隔 1 秒的三百倍——最老待发布行超过该年龄判发布链路停滞）；「今日/本月」与小时截断的日界时区固定为 UTC（不设参数——DC-10）；延迟窗口 `LatencyWindow(600, 2048)` 归延迟度量实现的工厂。
 
 - [ ] 模型定义位于 `src/domain/value_objects/`（领域值对象）与 `src/application/ports/health_dashboard.py`（读侧 DTO），领域层零第三方依赖
-- [ ] ORM 模型 `TokenUsageLogModel`（`src/infrastructure/storage/postgresql/models/token_usage.py`，`Base` 取自 `models/outbox.py`，`models/__init__.py` 导出）：表 `token_usage_log`，**一次 LLM 调用一行**——`usage_id`（UUID 主键）、`occurred_at`（`DateTime(timezone=True)`，非空）、`model`（`String(128)`）、`route_type`（`String(16)`）、`call_kind`（`String(32)`）、`prompt_tokens`/`completion_tokens`/`total_tokens`/`latency_ms`（`BigInteger`）、`cost_cny`（`Numeric(18, 6)`）；索引 `ix_token_usage_log_occurred_at`（窗口聚合的访问路径）；CHECK 约束：四个整数列非负、`cost_cny >= 0`、`route_type IN ('local', 'cloud')`、`call_kind IN ('generate', 'structured_generate')`
-- [ ] 迁移 `deploy/postgresql/alembic/versions/019_token_usage_log.py`（`revision = "019"`、`down_revision = "018"`；只增 migration，downgrade 对称删表）
-- [ ] Pydantic 响应模型（`src/interfaces/api/health_dashboard.py`，R4 响应格式化）：与 DTO 逐字段对应的 `…Response` 模型族，顶层 `HealthDashboardResponse`；JSON 字段名与 DTO 字段名逐一相同（snake_case），`None` 序列化为 `null`
+- [ ] ORM 模型 `TokenUsageLogModel`（`src/infrastructure/storage/postgresql/models/token_usage.py`，`Base` 取自 `models/outbox.py`，`models/__init__.py` 导出）：表 `token_usage_log`，**一次 LLM 调用一行**——`usage_id`（UUID 主键）、`occurred_at`（`DateTime(timezone=True)`，非空）、`model`（`String(128)`，非空）、`route_type`（`String(16)`，非空）、`call_kind`（`String(32)`，非空）、`prompt_tokens`/`completion_tokens`/`total_tokens`/`latency_ms`（`BigInteger`，非空）、`cost_cny`（`Numeric(18, 6)`，非空）；索引 `ix_token_usage_log_occurred_at`（窗口聚合的访问路径）；具名 CHECK 约束（`ck_<表>_<列>_<规则>`——`error_case.py:43-49` 惯例）：四个整数列非负、`total_tokens = prompt_tokens + completion_tokens`、`cost_cny >= 0`、`length(model) > 0`、`route_type IN ('local', 'cloud')`、`call_kind IN ('generate', 'structured_generate')`。索引与 CHECK 以 ORM 模型声明为准（`__table_args__`），迁移与模型同源——验收环境的建表兜底是 `create_all`，只认模型声明。本表是系统级账本，不带 `tenant_id`（OD-3）
+- [ ] 迁移 `019_token_usage_log.py`（`revision = "019"`、`down_revision = "018"`；只增 migration，downgrade 对称删表）
+- [ ] Pydantic 响应模型（`src/interfaces/api/health_dashboard.py`，R4 响应格式化）：与 DTO 逐字段对应的 `…Response` 模型族 15 个（名单见 API 契约节），顶层 `HealthDashboardResponse`；JSON 字段名与 DTO 字段名逐一相同（snake_case），`None` 序列化为 `null`；`latency`/`cache`/`events.exceptions` 相关字段的 `description` 标注「本进程」
+- [ ] 死信模型迁入共享模型包（文档审查 Round 1 新增·未追认）：`DeadLetterQueueModel` 从 `postgres_dead_letter_queue.py` 的独立 `Base` 迁至 `src/infrastructure/storage/postgresql/models/dead_letter_queue.py`（共享 `Base`，`models/__init__.py` 导出），原模块 re-export `DeadLetterQueueModel`（既有 import 零改动）；补具名 CHECK `ck_dead_letter_queue_status_values`（`status IN ('pending', 'processed', 'error')`），`event_id` 索引随模型的 `index=True`
+- [ ] 迁移 `020_dead_letter_queue.py`（`revision = "020"`、`down_revision = "019"`；建表 + `event_id` 索引 + 状态 CHECK；downgrade 对称删表）——存量死信表从未入迁移链，全新部署与验收环境都没有这张表
 
 #### 统一端口定义注册与管理 (Port Contract)
 - [ ] 端口契约定义位于 `src/domain/ports` 与 `src/application/ports`
@@ -341,14 +368,14 @@
 | 端口名 | 版本 | 接口 | 实现 | 生命周期 | owner | 说明 |
 |--------|------|------|------|----------|-------|------|
 | `latency_metrics`（新增） | v1.0.0 | `LatencyMetricsPort`（`src/domain/ports/latency_metrics.py`） | `SlidingWindowLatencyMetrics`（`src/infrastructure/monitoring/latency_metrics.py`；工厂 `build_latency_metrics`，`src/infrastructure/config/latency_metrics.py`） | SINGLETON | monitoring-team | 操作耗时样本的进程内滑动窗口与分位数读取 |
-| `token_usage_ledger`（新增） | v1.0.0 | `TokenUsageLedgerPort`（`src/domain/ports/token_usage_ledger.py`） | `PostgreSQLTokenUsageLedger`（`src/infrastructure/storage/postgresql/repository/token_usage_ledger_repository.py`；工厂 `build_token_usage_ledger`，`src/infrastructure/config/token_usage.py`） | SINGLETON | monitoring-team | 逐次 LLM 调用的用量与成本明细账本（L2 持久化；仪表盘窗口经 SQL 聚合） |
-| `llm_usage_recorder`（新增） | v1.0.0 | `LLMUsageRecorder`（具体类，接口绑定自身类型——`sparse_search_service` 先例） | 同模块 `src/infrastructure/monitoring/llm_usage_recorder.py`；工厂 `build_llm_usage_recorder`（`src/infrastructure/config/token_usage.py`） | SINGLETON | monitoring-team | LLM 响应用量 → 成本计算 → 账本 + Prometheus 计数器 |
-| `component_health_probes`（新增） | v1.0.0 | `tuple`（内置类型——`PortSpec.interface` 的类型标注是 `Type`，泛型别名不入参；元素契约是 `ComponentProbePort`） | 工厂 `build_component_probes`（`src/infrastructure/config/health_dashboard.py`）返回六个探测适配器（`src/infrastructure/monitoring/component_probes.py`） | SINGLETON | platform | 六个基础设施组件的探测适配器元组（顺序与 `COMPONENTS` 一致） |
+| `token_usage_ledger`（新增） | v1.0.0 | `TokenUsageLedgerPort`（`src/domain/ports/token_usage_ledger.py`） | `PostgreSQLTokenUsageLedger`（`src/infrastructure/storage/postgresql/repository/token_usage_ledger_repository.py`；工厂 `build_token_usage_ledger`，`src/infrastructure/config/token_usage.py`） | SINGLETON | monitoring-team | 逐次 LLM 调用的用量与成本明细账本（L2 持久化；仪表盘三个窗口经一次 SQL 聚合派生） |
+| `llm_usage_recorder`（新增） | v1.0.0 | `LLMUsageRecorder`（具体类，接口绑定自身类型——`sparse_search_service` 先例） | 同模块 `src/infrastructure/monitoring/llm_usage_recorder.py`；工厂 `build_llm_usage_recorder`（`src/infrastructure/config/token_usage.py`） | SINGLETON | monitoring-team | LLM 响应用量 → 成本计算 → Prometheus 计数器 + 账本（进程内转发在前、IO 在后） |
+| `component_health_probes`（新增） | v1.0.0 | `tuple`（内置类型——`PortSpec.interface` 的类型标注是 `Type`，泛型别名不入参；元素契约是 `ComponentProbePort`） | 工厂 `build_component_probes`（`src/infrastructure/config/health_dashboard.py`）返回六个探测适配器（`src/infrastructure/monitoring/component_probes.py`——连接管理器包装、RabbitMQ 短连接、MinIO HTTP 健康端点三类） | SINGLETON | platform | 六个基础设施组件的探测适配器元组（顺序与 `COMPONENTS` 一致） |
 | `health_dashboard_service`（新增） | v1.0.0 | `HealthDashboardPort`（`src/application/ports/health_dashboard.py`） | `HealthDashboardService`（`src/application/services/health_dashboard_service.py`） | SINGLETON | platform | 六段编排（含 `events` 段三子源）、段级容错、状态推导、span 发射 |
 | `health_dashboard_use_case`（新增） | v1.0.0 | `GetHealthDashboardUseCase`（具体类） | `src/application/use_cases/get_health_dashboard.py` | SINGLETON | platform | REST 与 CLI 的统一消费入口 |
-| `agent_repository`（既有，`composition_root.py:3090-3107`） | v1.0.0 → v1.1.0（追加方法，兼容变更；`compatibility=("v1.0.0",)`） | `AgentRepository`（追加 `list_all`） | `RedisAgentRepository`（追加 `list_all`） | SCOPED（不变） | platform（不变） | Agent 枚举 |
+| `agent_repository`（既有，`composition_root.py:3090-3107`） | v1.0.0 → v1.1.0（追加方法，兼容变更；`compatibility=("v1.0.0",)`） | `AgentRepository`（追加 `list_all`） | `RedisAgentRepository`（追加 `list_all`） | SCOPED（不变） | platform（不变） | Agent 枚举（`SCAN count=1000`；排序、截断与计数归聚合服务） |
 | `outbox_repo`（既有，`:625-639`） | v1.0.0 → v1.1.0（追加两个读方法，兼容变更） | `OutboxRepository`（`src/domain/ports/outbox.py`，追加 `count_by_status` 与 `oldest_pending_at`） | `PostgreSQLOutboxRepository`（`count_by_status` 已在 `:208-215`，补 `oldest_pending_at` 与两方法的独立会话回退）；`InMemoryOutboxRepository`（`inmemory_outbox.py`）同步补两方法 | SINGLETON（不变） | messaging-team（不变） | `events` 段的发件箱读源 |
-| `dead_letter_queue`（**新注册**——为既有 Protocol 首次注册） | v1.0.0 | `DeadLetterQueue`（`src/domain/ports/dead_letter_queue.py`，追加 `count_pending`） | `PostgresDeadLetterQueue`（`src/infrastructure/messaging/outbox/postgres_dead_letter_queue.py:125`；`count_pending` 已在 `:258`——构造器补可选 `session_factory` 供该方法回退）；`InMemoryDeadLetterQueue` 同步补 `count_pending` | SINGLETON | messaging-team | `events` 段的死信读源（写侧仍由消费基建专项接线） |
+| `dead_letter_queue`（**新注册**——为既有 Protocol 首次注册） | v1.0.0 | `DeadLetterQueue`（`src/domain/ports/dead_letter_queue.py`，追加 `count_pending`） | `PostgresDeadLetterQueue`（`src/infrastructure/messaging/outbox/postgres_dead_letter_queue.py:125`；`count_pending` 已在 `:258`——构造器补可选 `session_factory` 供该方法回退）；`InMemoryDeadLetterQueue` 同步补 `count_pending`（async 签名）；ORM 模型迁入共享模型包并新增迁移 `020`（原模块 re-export） | SINGLETON | messaging-team | `events` 段的死信读源（写侧仍由消费基建专项接线） |
 | `exception_metrics`（既有，`:942-950`） | v1.0.0 → v1.1.0（追加读方法，兼容变更） | `ExceptionMetricsPort`（`src/application/ports/exception_metrics_port.py`，追加 `collect_as_dict`） | `ExceptionMetricsAdapter`（委托——实现类 `ExceptionMetricsImpl.collect_as_dict` 已在 `:73-79`） | SINGLETON（不变） | monitoring-team（不变） | `events` 段的异常计数读源 |
 | `hybrid_search_service`（既有，`:1894-1911`） | 不变（接口不变，工厂增注 `latency_metrics`） | `HybridSearchService` | 同类，构造器追加可选依赖 | SCOPED（不变） | search-team（不变） | 检索打点接线位 |
 | `layered_retrieval_service`（既有，`:1971-1984`） | 不变 | `LayeredRetrievalPort` | `LayeredRetrievalService`，构造器追加可选依赖 | SCOPED（不变） | search-team（不变） | 检索打点接线位 |
@@ -360,23 +387,23 @@
 | `agent_tracing`（既有，`:3358`） | 不变（接口不变；`SpanNames`/`SpanAttributeKeys` 增键） | `AgentTracingPort` | `PhoenixTracer` | SINGLETON | — | span 发射通道 |
 | 四个 `*_connection_manager`（既有，`:148-213`） | 不变 | `ConnectionManager` | `RedisManager`/`PostgreSQLManager`/`QdrantManager`/`Neo4jManager` | SINGLETON | — | 四个探测的探活执行者 |
 
-**设计规则 R1–R4 的落点**：R1 领域层统一抽象基础端口——新增三个基础端口 `ComponentProbePort`、`LatencyMetricsPort`、`TokenUsageLedgerPort` 均定义在 `src/domain/ports/`（与 7-3 的 `RateLimiterPort`/`InjectionDetectorPort` 同口径；既有 `MetricsPort` 族位于 application/ports 属存量形态，迁层不在本 Story，登记 OD-13）；R2 具体应用端口组合基础端口——`HealthDashboardPort` 的实现以构造注入组合三个新基础端口与既有的 `AgentRepository`、`CacheMetricsPort`、`SnapshotRepositoryProtocol`、`AgentTracingPort`，以及 `events` 段的三个既有端口 `OutboxRepository`、`DeadLetterQueue`、`ExceptionMetricsPort`（只扩展读面，不新增同义端口；组合不继承：聚合服务只需要各端口的方法面，对外不暴露它们）；R3 基础设施层实现端口——滑动窗口度量、账本仓储、用量记录器、六类探测适配器各为实现类，后端可替换为同类技术的其他实现（账本可换存储、度量可换算法、探测可换探活方式）；R4 接口层适配——REST 路由把 DTO 转为响应模型并施加 admin 门，CLI 命令把 DTO 摊平为三格式输出，二者都不含策略与算法。
+**设计规则 R1–R4 的落点**：R1 领域层统一抽象基础端口——新增三个基础端口 `ComponentProbePort`、`LatencyMetricsPort`、`TokenUsageLedgerPort` 均定义在 `src/domain/ports/`（与 7-3 的 `RateLimiterPort`/`InjectionDetectorPort` 同口径；既有 `MetricsPort` 族位于 application/ports 属存量形态，迁层不在本 Story，登记 OD-13）；R2 具体应用端口组合基础端口——`HealthDashboardPort` 的实现以构造注入组合三个新基础端口与既有的 `AgentRepository`、`CacheMetricsPort`、`SnapshotRepositoryProtocol`、`AgentTracingPort`，以及 `events` 段的三个既有端口 `OutboxRepository`、`DeadLetterQueue`、`ExceptionMetricsPort`（只扩展读面，不新增同义端口；组合不继承：聚合服务只需要各端口的方法面，对外不暴露它们）；R3 基础设施层实现端口——滑动窗口度量、账本仓储、用量记录器、三类探测适配器（六个实例）各为实现类，后端可替换为同类技术的其他实现（账本可换存储、度量可换算法、探测可换探活方式）；R4 接口层适配——REST 路由把 DTO 转为响应模型并施加 admin 门，CLI 命令把 DTO 摊平为三格式输出，二者都不含策略与算法。
 
 **`ComponentProbePort` 方法契约**
 
 | 成员 | 语义 | 约束 |
 |------|------|------|
 | `component: ComponentSpec`（属性） | 被探测组件的身份与关键性 | 与 `COMPONENTS` 中的同名项相等 |
-| `async def probe(self) -> ComponentProbeResult` | 执行一次探活并返回结果 | 探测实现自身不设超时（超时权威在聚合服务，见下）；被探测方返回失败 → `UNHEALTHY`；抛出的异常原样上抛，由聚合服务转为结果；`detail` 只写失败类别名，不含主机、端口、凭据 |
+| `async def probe(self) -> ComponentProbeResult` | 执行一次探活并返回结果 | 被探测方返回失败（False）→ `UNHEALTHY` + `detail="check_failed"`；探测实现除 RabbitMQ 的连接超时（见下）外自身不设其他超时；抛出的异常原样上抛，由聚合服务转为结果（`detail` 为异常类名）；`detail` 只写失败类别名，不含主机、端口、凭据 |
 
-- 超时权威：`HealthDashboardService` 对每个 `probe()` 施加 `asyncio.wait_for(…, timeout=DashboardPolicy.probe_timeout_seconds)`；超时 → `UNHEALTHY` + `detail="timeout"`。唯一例外是 RabbitMQ 探测——它自带等于该预算的连接超时并自行失败（不依赖外层取消，避免半开连接泄漏）。经 `asyncio.to_thread` 执行的同步探测在线程中不可取消——超时后结果丢弃、线程自然结束，不在事件循环上留下悬挂任务
-- 适配器三类：`ConnectionManagerComponentProbe`（包装四个连接管理器的 `health_check()`）、`SyncCallComponentProbe`（MinIO——同步 `health_check()` 经 `asyncio.to_thread` 执行）、`RabbitMQComponentProbe`（以 `aio_pika.connect` 建独立短连接后立即关闭——不复用发布器的长连接）
+- 超时权威：`HealthDashboardService` 对每个 `probe()` 施加 `asyncio.wait_for(…, timeout=DashboardPolicy.probe_timeout_seconds)`；超时 → `UNHEALTHY` + `detail="timeout"`。唯一例外是 RabbitMQ 探测——它自带**严格小于**该预算的连接超时（`probe_timeout_seconds × 0.8`）并自行失败：aio-pika 的 `timeout` 以 `asyncio.wait_for` 包裹建连，与外层预算相等时外层必先触发、内层「自行失败」不可达；取 0.8 倍使超时先于外层取消发生，避免 `aio_pika.connect` 在建连阶段被外部取消；探测把自身的 `TimeoutError` 映射为 `detail="timeout"`。知悉注记：aio-pika 的 `connection.ready()` 在其 `wait_for` 之外——服务端接受 TCP 后停滞握手的形态下，取消不保证关闭已建连接（aio-pika 既有形态，登记不修）
+- 适配器三类：`ConnectionManagerComponentProbe`（包装四个连接管理器的 `health_check()`）、`RabbitMQComponentProbe`（以 `aio_pika.connect` 建独立短连接后立即关闭——不复用发布器的长连接；连接函数可注入，缺省 `aio_pika.connect`，供单测注入挂起形态）、`MinioHttpHealthProbe`（DC-19）
 
 **`LatencyMetricsPort` 方法契约**
 
 | 方法 | 语义 | 约束 |
 |------|------|------|
-| `def record(self, operation: str, duration_seconds: float) -> None` | 同步记录一次耗时样本 | `duration_seconds` 非负、`operation` 非空（违例抛 242）；线程安全；窗口与样本上限由实现的构造参数 `LatencyWindow` 决定；同时观测到 Prometheus 直方图 `sisys_operation_duration_seconds{operation}`（桶取 `Histogram.DEFAULT_BUCKETS`）；度量组件自身故障不得影响主链——实现内部吞掉存储类异常并记警告日志 |
+| `def record(self, operation: str, duration_seconds: float) -> None` | 同步记录一次耗时样本 | `duration_seconds` 非负、`operation` 非空（违例抛 242）；线程安全；窗口与样本上限由实现的构造参数 `LatencyWindow` 决定；同时观测到 Prometheus 直方图 `sisys_operation_duration_seconds{operation}`（桶取 `Histogram.DEFAULT_BUCKETS`——含末位 `INF` 的 15 元组）；度量组件自身故障不得影响主链——实现内部吞掉存储类异常并记警告日志 |
 | `def snapshot(self, operation: str) -> LatencySnapshot` | 返回窗口内的分位数快照 | 只统计 `now − window_seconds` 之内的样本；分位数经领域纯函数 `percentile` 计算（毫秒） |
 
 - 操作名常量住端口模块（`LatencyOperations.HYBRID_RETRIEVAL = "retrieval.hybrid"`、`LAYERED_RETRIEVAL = "retrieval.layered"`）——检索服务（写入方）与聚合服务（读取方）共用同一真源
@@ -386,29 +413,29 @@
 
 | 方法 | 语义 | 约束 |
 |------|------|------|
-| `async def record(self, record: TokenUsageRecord) -> None` | 追加一行逐次调用明细 | 纯 `INSERT`（无 Upsert、无热桶竞争）；PG 故障包装 `StorageError`（EXCEPTION_103，`cause` 链保留）。**会话策略——始终经注入的 `session_factory` 走独立短事务**（`session_context`），不并入请求事务：用量在 LLM 调用返回时已实际发生，不得随请求成败回滚。这是与 `brand_template_repository` 双模式先例的刻意差异；`session_factory` 是构造器的必填参数（组合根恒注入），无「无工厂」回退分支 |
-| `async def query(self, query: TokenUsageQuery) -> TokenUsageSummary` | 对 `[start, end)` 内的明细做 SQL 聚合，返回小时桶与合计 | 半开区间；`start >= end` 抛 `ValidationError`（201）；单条聚合查询——`GROUP BY` 小时截断（`date_trunc('hour', occurred_at AT TIME ZONE 'UTC')`）× `model` × `route_type`，`calls = COUNT(*)`、tokens 与成本为 `SUM`；合计由仓储对桶逐列求和得出（`TokenUsageSummary` 的合计不变量由构造守卫）；无数据时 `buckets=()`、`totals` 全 0；结果按 `hour_start` 升序、同小时按 `model`/`route_type` 字典序；会话策略同 `record`；访问路径走 `ix_token_usage_log_occurred_at` |
+| `async def record(self, record: TokenUsageRecord) -> None` | 追加一行逐次调用明细 | 纯 `INSERT`（无 Upsert、无热桶竞争）；PG 故障包装 `StorageError`（EXCEPTION_103，`cause` 链保留——PG 包装链的先例是 `isolation_switch_log_repository.py:98`、`:136`；`brand_template` 仓储包装的是子域专属的 495，不是通用 103）。**会话策略——始终经注入的 `session_factory` 走独立短事务**（`session_context`），不并入请求事务：用量在 LLM 调用返回时已实际发生，不得随请求成败回滚。这是与 `brand_template_repository` 双模式先例的刻意差异；`session_factory` 是构造器的必填参数（组合根恒注入），无「无工厂」回退分支 |
+| `async def query(self, query: TokenUsageQuery) -> TokenUsageSummary` | 对 `[start, end)` 内的明细做 SQL 聚合，返回小时桶与合计 | 半开区间；`start > end` 抛 `EntityValidationError`（242），`start == end` 返回零桶；单条聚合查询——`GROUP BY` 小时截断（`date_trunc('hour', occurred_at AT TIME ZONE 'UTC')`）× `model` × `route_type`，`calls = COUNT(*)`、tokens 与成本为 `SUM`；合计由仓储对桶逐列求和得出（`TokenUsageSummary` 的合计不变量由构造守卫）；`date_trunc` 的结果是 `timestamp without time zone`——仓储对读回的 `hour_start` 做 `.replace(tzinfo=UTC)` 后再构造值对象（否则触发带时区守卫 242）；成本列以 `Decimal` 求和、最后一步转 float 一次；无数据时 `buckets=()`、`totals` 全 0；结果按 `hour_start` 升序、同小时按 `model`/`route_type` 字典序；会话策略同 `record`；访问路径走 `ix_token_usage_log_occurred_at` |
 
 **`OutboxRepository` 追加的读方法契约**
 
 | 方法 | 语义 | 约束 |
 |------|------|------|
 | `async def count_by_status(self) -> dict[str, int]` | 发件箱各状态的行数 | 只读；PG 实现既有（`outbox_repository.py:208-215`，本 Story 上升到端口）；有请求 session 时复用，没有时经注入的 `session_factory` 走独立会话（CLI 与后台路径——与 `save` 的回退同款）；PG 故障包装 `StorageError`；`InMemoryOutboxRepository` 同步实现 |
-| `async def oldest_pending_at(self) -> datetime \| None` | 最老待发布行的 `created_at`；无待发布行返回 None | 只读；单条 `SELECT MIN(created_at) … WHERE status = 'pending'`；**只返回时间戳，不算年龄**——年龄由聚合服务以其单时间锚（`clock`）派生，与 `generated_at` 同锚；会话与异常包装同上 |
+| `async def oldest_pending_at(self) -> datetime \| None` | 最老待发布行的 `created_at`；无待发布行返回 None | 只读；单条 `SELECT MIN(created_at) … WHERE status = 'pending'`（只看 `pending` 的理由见 DC-16）；**只返回时间戳，不算年龄**——年龄由聚合服务以其单时间锚（`clock`）派生，与 `generated_at` 同锚；会话与异常包装同上 |
 
-**`DeadLetterQueue` 追加的读方法契约**：`async def count_pending(self) -> int`——`status = 'pending'` 的死信条数；PG 实现既有（`postgres_dead_letter_queue.py:258-267`），构造器追加可选 `session_factory`，**仅该方法**在无请求 session 时回退独立会话（`enqueue`/`dequeue` 等既有方法的会话形态不动——它们的消费基建归专项）；`InMemoryDeadLetterQueue` 以 `len` 同步实现（`isinstance` 判定依赖方法存在性，见事实 30）；PG 故障包装 `StorageError`。
+**`DeadLetterQueue` 追加的读方法契约**：`async def count_pending(self) -> int`——`status = 'pending'` 的死信条数；PG 实现既有（`postgres_dead_letter_queue.py:258-267`），构造器追加可选 `session_factory`，**仅该方法**在无请求 session 时回退独立会话（`enqueue`/`dequeue` 等既有方法的会话形态不动——它们的消费基建归专项）；`InMemoryDeadLetterQueue` 以 async 签名实现（`return len(self)`——Protocol 全部方法都是 async，同步方法会让 `await dq.count_pending()` 抛 `TypeError`，而 `isinstance` 判定只查方法存在性）；PG 故障包装 `StorageError`。
 
-**`ExceptionMetricsPort` 追加的读方法契约**：`def collect_as_dict(self) -> dict[str, int]`——进程启动以来按「异常类型」或「异常类型:异常码」为键的累计计数（实现类 `exception_metrics_impl.py:73-79` 既有，适配器补委托）；同步方法；不重置计数、不加时间窗口（窗口化的错误率归可观测性专项）。聚合服务把键拆成异常码（无码归 `UNCODED`）并求和为 `total`。
+**`ExceptionMetricsPort` 追加的读方法契约**：`def collect_as_dict(self) -> dict[str, int]`——进程启动以来按「异常类型」或「异常类型:异常码」为键的累计计数（实现类 `exception_metrics_impl.py:73-79` 既有，适配器补委托）；同步方法；不重置计数、不加时间窗口（窗口化的错误率归可观测性专项）。聚合服务把键拆成异常码（无码归 `UNCODED`）并求和为 `total`；`server_errors` 是其中映射到 HTTP 5xx 的异常码之和（`EXCEPTION_HTTP_MAP`，未知码不计）——计数源只有 REST 入口链的统一异常处理器与网关（`src/interfaces/api/exception_handlers.py:414`、`:462`、`src/interfaces/api/middleware/api_gateway.py:404`），`total` 会被 401/429 这类客户端拒绝主导。
 
 **`HealthDashboardPort` 方法契约**
 
 | 方法 | 语义 | 约束 |
 |------|------|------|
-| `async def build_dashboard(self) -> HealthDashboard` | 构建一次六段聚合快照 | 永不因数据源失败抛出（段级容错：失败段 `available=False`；`events` 段按子源容错——子源抛出的非领域异常同样只把类型名写入 `error_code`）；`asyncio.CancelledError` 原样上抛；查询面零副作用——不写业务存储、不发布事件、不代写 Gauge；单次构建对 PostgreSQL 的往返有上界：账本聚合 2 次 + 发件箱 2 次 + 死信 1 次 |
+| `async def build_dashboard(self) -> HealthDashboard` | 构建一次六段聚合快照 | 永不因数据源失败抛出（段级容错：失败段 `available=False`；`events` 段按子源容错——单子源失败只置 `degraded`）；`asyncio.CancelledError` 原样上抛（`gather(return_exceptions=True)` 会把子任务的 `CancelledError` 当失败结果收进列表——返回后须扫描结果，遇 `CancelledError` 立即 `raise`；段级 `except` 只捕获 `Exception`）；查询面零副作用——不写业务存储、不发布事件、不代写 Gauge；单次构建对 PostgreSQL 的业务查询有上界：账本聚合 1 次 + 发件箱 2 次 + 死信 1 次 |
 
-**`AgentRepository.list_all` 方法契约**：`async def list_all(self, *, limit: int = 200) -> list[Agent]`——Redis `SCAN` 匹配 `build_key("agent", "*")`，逐键读 `latest` 并重建实体；`limit` 取 `1..1000`（越界抛 242）；单条损坏（JSON 或字段不可解析）跳过并记警告日志，计数入返回值之外的日志；Redis 故障包装 `StorageError`；返回顺序不约定（排序归聚合服务）。
+**`AgentRepository.list_all` 方法契约**：`async def list_all(self, *, limit: int = 1000) -> list[Agent]`——Redis `scan_iter(match=build_key("agent", "*"), count=1000)` 后以 pipeline 逐键 `hget` 并重建实体；`limit` 是返回的有效 Agent 数上限（取 `1..1000`，越界抛 242）；单条损坏（JSON 或字段不可解析）跳过并记警告（日志只含 `agent_id` 与异常类名）；`hget` 返回 None 视为键已过期，静默跳过、不计损坏（Redis 惰性删除，SCAN 可返回已逻辑过期的键）；Redis 故障包装 `StorageError`；返回顺序不约定——排序、200 截断与计数都在聚合服务内完成（计数在截断之前对全部枚举结果求和）。
 
-**`LLMUsageRecorder` 方法契约**：`async def record(self, response: LLMResponse, config: LLMConfig, *, call_kind: str, duration_seconds: float) -> None`——`call_kind` 取 `generate`/`structured_generate`（由客户端的调用路径给出），`duration_seconds` 为该次 LLM 调用端到端耗时（客户端以 `time.perf_counter` 围绕网络调用测得）；`response.usage` 缺失或两个 tokens 任一为 `None` 时直接返回（不入账、不告警）；路由类型 = `response.model or config.model` 命中 UDMR 启用中的云端模型名集合 → `cloud`，否则 `local`；成本 = `CostCalculator.calculate(TokenConsumption(...), route_type, model)`（按调用时单价）；先写账本再转发 `metrics.record_token_usage`/`record_cost`；自身任何异常由调用方（LLM 客户端）捕获并记警告——记录器内部不吞异常（单一捕获点在客户端，便于断言）。
+**`LLMUsageRecorder` 方法契约**：`async def record(self, response: LLMResponse, config: LLMConfig, *, call_kind: str, duration_seconds: float) -> None`——`call_kind` 取 `generate`/`structured_generate`（由客户端的调用路径给出），`duration_seconds` 为该次调用的端到端耗时（重试块整体，含退避——客户端以 `time.perf_counter` 围绕 `AsyncRetrying` 块测得）；`response.usage` 缺失、或 `prompt_tokens`/`completion_tokens` 任一缺失或非整数时直接返回（不入账、不告警——解析器已滤除 None 值，缺失形态是键不存在）；模型名取请求侧 `config.model`（DC-24），路由类型 = 该模型名命中 UDMR 启用中的云端模型名集合 → `cloud`，否则 `local`；成本 = `CostCalculator.calculate(TokenConsumption(prompt, completion), route_type, model)`（按调用时单价；未知模型回退路由缺省价，不抛异常）；调用顺序为 `metrics.record_token_usage` → `metrics.record_cost` → 账本 `record`；自身任何异常由调用方（LLM 客户端）捕获并记警告——记录器内部不吞异常（单一捕获点在客户端，便于断言）。
 
 #### 领域异常契约 (Domain Exception Contract)
 
@@ -422,16 +449,15 @@
 
 | 场景 | 异常（既有） | code | HTTP | 抛出位置与 `context` |
 |------|--------------|------|------|----------------------|
-| 值对象不变量违例（负耗时、负 tokens、空操作名、`limit` 越界、naive 时间戳、空样本求分位数） | `EntityValidationError` | EXCEPTION_242 | 400 | 值对象 `__post_init__` 与 `percentile` |
-| 账本时间范围非法（`start >= end`） | `ValidationError`（`business_exceptions.py:17-21`） | EXCEPTION_201 | 400 | `TokenUsageQuery.__post_init__`（应用层输入校验口径） |
+| 值对象不变量违例（负耗时、负 tokens、空操作名、`limit` 越界、naive 时间戳、账本窗口 `start > end`、空样本求分位数、闭集外的分位点） | `EntityValidationError` | EXCEPTION_242 | 400 | 值对象 `__post_init__` 与 `percentile` |
 | 账本 PG 读写失败、Agent 枚举的 Redis 故障、发件箱与死信读面的 PG 故障 | `StorageError`（`system_exceptions.py:31`） | EXCEPTION_103 | 500 | 仓储实现包装（`cause` 链保留）；聚合服务捕获后只把异常码写入该段 `error_code` |
 | 路由级 admin 门 | `PermissionDeniedError`（`business_exceptions.py:38`） | EXCEPTION_204 | 403 | 路由函数体内 |
 | 网关认证失败 | `AuthenticationError`（`business_exceptions.py:45`） | EXCEPTION_205 | 401 | 网关共享认证依赖 |
 | 网关角色路由拒绝 | `PermissionDeniedError` | EXCEPTION_204 | 403 | 网关服务，`context.stage="role_routing"` |
 
 - [ ] 唯一编码分配 — 零新增编码；`_code_ranges.py`、`src/domain/exceptions/__init__.py`、`EXCEPTION_HTTP_MAP` 零改动（既有 6 类映射不变）
-- [ ] 构造器参数设计 — 仓储包装 `StorageError` 时保留 `cause`；聚合服务不把原始异常消息写入响应（`error_code` 只含异常码）
-- [ ] 消息安全性审查 — 响应体与 span 属性不含连接串、口令、内部堆栈；探测 `detail` 只含失败类别名（`timeout` 或异常类名）
+- [ ] 构造器参数设计 — 仓储包装 `StorageError` 时保留 `cause`；聚合服务不把原始异常消息写入响应（`error_code` 口径见 DC-18）
+- [ ] 消息安全性审查 — 响应体与 span 属性不含连接串、口令、内部堆栈；探测 `detail` 只含失败类别名（`timeout`、异常类名或 `check_failed`）；Prometheus 指标端点的授权不对称见 DC-8
 - [ ] 编码注册 — 不适用（零新增类）
 - [ ] 导出完整性 — 不适用
 - [ ] 测试覆盖 — 既有门禁保持全绿：`poetry run pytest tests/unit/domain/exceptions/ -v`、`poetry run pytest tests/unit/interfaces/api/test_exception_handlers.py -v`
@@ -439,9 +465,9 @@
 
 #### API 契约 (API Contract)
 - [ ] 遵循 OpenAPI 标准的 API 契约定义位于 `docs/api/openapi.yaml`
-- [ ] API 契约测试通过（`tests/contracts/test_api_contract_health_dashboard.py`——只做 yaml 与进程内可构造响应的断言，不依赖真实服务：yaml 合法性（`openapi_spec_validator.validate`）、path 的方法集与 `operationId`、`security` 声明、响应引用、yaml 与 `create_app().openapi()` 的结构对账（复用 7-2 的 `_structure_diffs` 形态，不改其文件）、错误体实例对 `DomainErrorResponse` 的 jsonschema 校验）
+- [ ] API 契约测试通过（`tests/contracts/test_api_contract_health_dashboard.py`——只做 yaml 与进程内可构造响应的断言，不依赖真实服务：yaml 合法性（`openapi_spec_validator.validate`）、path 的方法集与 `operationId`、`security` 声明、响应引用、yaml 与 `create_app().openapi()` 的结构对账（在本契约文件内照写 7-2 `_structure_diffs` 的形态并自行扩展响应 schema 字段对账——7-2 的对账域只有方法集/参数/查询枚举/请求体，不含响应 schema，且其函数是私有的；不改其文件）、错误体实例对 `DomainErrorResponse` 的 jsonschema 校验）
 - [ ] API 版本管理正确（`/api/v1/system/dashboard`）
-- [ ] 新增 path `/system/dashboard`（tag `system`，块首 `# Story 7-4: …` 注释分隔——7-2 写法，`openapi.yaml:1515-1517`）：`operationId: getSystemDashboard`、`summary: 健康度仪表盘`、`security: - OAuth2: []`；200 引用新增的 `components.schemas.HealthDashboardResponse`；401 与 403 引用既有 `DomainErrorResponse`（`openapi.yaml:2826`）与既有组件级响应；`components.schemas` 新增响应模型族 15 个 schema（含 `events` 段的 `OutboxBacklogResponse`、`ExceptionCountsResponse`、`EventsSectionResponse`），按 Story 分段注释
+- [ ] 新增 path `/system/dashboard`（tag `system`，块首 `# Story 7-4: …` 注释分隔——7-2 写法，`openapi.yaml:1515-1517`）：`operationId: getSystemDashboard`、`summary: 健康度仪表盘`、`security: - OAuth2: []`；200 引用新增的 `components.schemas.HealthDashboardResponse`；401 与 403 引用既有 `DomainErrorResponse`（`openapi.yaml:2826`）与既有组件级响应；`components.schemas` 新增响应模型族 15 个 schema：`HealthDashboardResponse`、`ComponentsSectionResponse`、`ComponentProbeResultResponse`、`AgentsSectionResponse`、`AgentHealthResponse`、`LatencySectionResponse`、`LatencyStatResponse`、`TokenUsageSectionResponse`、`TokenUsageTotalsResponse`、`TokenTrendPointResponse`、`ModelTokenUsageResponse`、`CacheSectionResponse`、`EventsSectionResponse`、`OutboxBacklogResponse`、`ExceptionCountsResponse`（两个领域值对象各映射一个 schema），按 Story 分段注释；`latency`/`cache`/`events.exceptions` 相关字段的 `description` 标注「本进程」
 - [ ] 既有条目零改动：`/system/health`（`:2013-2027`）与 `SystemHealthResponse`（`:3216`）不动；`/system/metrics` 仍无 path 条目（`7-2-DF7` 的归宿不变）
 - [ ] 向后兼容（epics「接口兼容性测试」的承载位）：不改动任何既有 path/operation；新增 path 落在 `/api/v1/system` 族内，由本 Story 的契约测试自带「运行时端点必须有 yaml 契约」防线（7-2 的 `_REST_FAMILY_PREFIXES` 不含本端点，不扩其常量）
 
@@ -470,7 +496,7 @@
 | **interfaces** | ✓ 允许 | ✓ 允许 | — | ✗ 禁止 |
 | **infrastructure** | ✓ 允许 | ✓ 允许 | ✗ 禁止 | — |
 
-> 本 Story 的落点：值对象、三个基础端口与分位数纯函数在 **domain**；DTO 族与 `HealthDashboardPort`、聚合服务、用例、两个检索服务的打点改动在 **application**（检索服务只 import domain 端口 `LatencyMetricsPort`，`test_arch_hybrid_search.py:204` 的「仅导入 domain + application」守护不受影响）；滑动窗口度量、账本仓储、用量记录器、探测适配器与各自工厂在 **infrastructure**；发件箱、死信与异常计数三个读面是对既有端口的方法扩展（`src/domain/ports/outbox.py`、`src/domain/ports/dead_letter_queue.py`、`src/application/ports/exception_metrics_port.py` 各追加读方法，实现在既有类上补齐）；REST 路由、响应模型、CLI 命令与控制器在 **interfaces**；端口注册、工厂参数与既有四处注册的增注（三处工厂注入 `latency_metrics`/`llm_usage_recorder`、一处 `agent_repository` 版本升注）在**组合根**，路由挂载在 `create_app()`。四条落点纪律：①interfaces 层不 import 任何 infrastructure 模块与组合根（`.importlinter:78-84`，类型注解与 `TYPE_CHECKING` 导入都算）；②domain 新增文件的 docstring 与注释不得出现 `import src.infrastructure` 字样（`tests/unit/architecture/test_sqlalchemy_architecture.py` 对 `src/domain/**/*.py` 做全文子串扫描）；③探测适配器不得 import FastAPI/httpx 之外的 Web 框架层对象，RabbitMQ 探测只 import `aio_pika` 与 `RabbitMQConfig`；④聚合服务不得 import `AgentCheckpointPort`（只读通道纪律，AC-3）。
+> 本 Story 的落点：值对象、三个基础端口与分位数纯函数在 **domain**；DTO 族与 `HealthDashboardPort`、聚合服务、用例、两个检索服务的打点改动在 **application**（检索服务只 import domain 端口 `LatencyMetricsPort`，`test_arch_hybrid_search.py:204` 的「仅导入 domain + application」守护不受影响）；滑动窗口度量、账本仓储、用量记录器、探测适配器与各自工厂在 **infrastructure**；发件箱、死信与异常计数三个读面是对既有端口的方法扩展（`src/domain/ports/outbox.py`、`src/domain/ports/dead_letter_queue.py`、`src/application/ports/exception_metrics_port.py` 各追加读方法，实现在既有类上补齐）；REST 路由、响应模型、CLI 命令与控制器在 **interfaces**；端口注册、工厂参数与既有六处注册的增注（三处工厂注入 `latency_metrics`/`llm_usage_recorder`、三处版本升注 `agent_repository`/`outbox_repo`/`exception_metrics`）在**组合根**，路由挂载在 `create_app()`。五条落点纪律：①interfaces 层不 import 任何 infrastructure 模块与组合根（`.importlinter:78-84`，类型注解与 `TYPE_CHECKING` 导入都算）；②domain 新增文件的全文（含 docstring 与注释）不得出现 `sqlalchemy`、`import src.infrastructure`、`from src.infrastructure` 字样（`tests/unit/architecture/test_sqlalchemy_architecture.py:15-41` 对 `src/domain/**/*.py` 做不区分大小写的全文子串扫描——docstring 里写「SQLAlchemy 仓储实现」即红）；③探测适配器只 import 各被探测组件的 SDK 与配置的原始值（`aio_pika`、`httpx`），不 import 其他 Web 框架层对象；④聚合服务不得引用名字 `AgentCheckpointPort`、不得解析端口名 `"agent_checkpoint"`（只读通道纪律，AC-3——从同模块按名导入 `CheckpointWithEvaluation` 与 `EVALUATION_SESSION_PREFIX` 是允许且必需的）；⑤CLI 控制器不得把 DTO 实例直接交给格式化器（`default=str` 会把嵌套 dataclass 降维成 repr 字符串，DC-23）。
 
 #### 验收标准 Gherkin (Acceptance Tests)
 - [ ] 功能测试文件：`tests/acceptance/test_acceptance_health_dashboard.feature`
@@ -484,28 +510,28 @@
 |------------------------------|------|---------|------|
 | 管理员查看健康度仪表盘 | Happy Path | AC-1、AC-7 | admin 令牌 `GET /api/v1/system/dashboard` → 200；六段键与两个哨兵齐全；`generated_at` 可解析为 UTC 时刻；`Cache-Control: no-store` |
 | 仪表盘展示语义缓存命中率 | Happy Path | AC-1 | 经真实 `cache_metrics` 端口记 3 次命中 1 次未命中后，`cache.hits` 相对增量恰为 3、`misses` 恰为 1（进程内计数器跨场景累积——断言相对增量而非绝对值） |
-| Token 账本不可达时令牌段降级而仪表盘仍可用 | Edge | AC-1、AC-4 | 先取 admin 令牌，再把 `POSTGRES_PORT` 指向未监听端口并重建应用：200、`tokens.available == false`、`tokens.degraded == true`、`status == "unhealthy"`（PostgreSQL 是关键组件） |
+| Token 账本不可达时令牌段降级而仪表盘仍可用 | Edge | AC-1、AC-4 | 先取 admin 令牌，再把 `POSTGRES_PORT` 指向未监听端口并重建应用：200、`tokens.available == false`、`tokens.degraded == true`、`status == "unhealthy"`（PostgreSQL 是关键组件）；`events` 段同降级——`available == true`、`degraded == true`、`outbox` 与 `dead_letters_pending` 为 null、`exceptions` 非 null |
 | Agent 状态存储不可达时 Agent 段降级 | Edge | AC-1、AC-3 | `REDIS_PORT` 指向未监听端口并清缓存后**服务级直调**用例：`agents.available == false`、`agents.degraded == true`、`redis` 组件 `unhealthy`——该形态下网关的限流存储不可用，HTTP 面必被 503 挡住（7-3 AC-7），故不走 HTTP |
-| 无检索样本时延迟段为空态 | Edge | AC-1、AC-5 | 服务级：以真实的空窗口度量实例手工装配聚合服务 → `sample_count == 0`、四个分位数与 `within_target` 均为 null |
-| 仪表盘探测全部基础设施组件 | Happy Path | AC-2 | `components.items` 的组件名集合 == {postgresql, redis, qdrant, minio, neo4j, rabbitmq}，健康环境下六项皆 `healthy`、`latency_ms >= 0`、`critical` 取值与 `COMPONENTS` 一致 |
-| Neo4j 不可达时该组件判不健康且系统状态为降级 | Edge | AC-2 | `NEO4J_BOLT_PORT` 指向未监听端口并重建应用后经 HTTP：`neo4j` 为 `unhealthy`、`status == "degraded"`、200 |
+| 无检索样本时延迟段为空态 | Edge | AC-1、AC-5 | 服务级：以真实的空窗口度量实例手工装配聚合服务 → `latency.items[*].sample_count == 0`、四个分位数与 `within_target` 均为 null |
+| 仪表盘探测全部基础设施组件 | Happy Path | AC-2 | `components.items` 的组件名集合 == {postgresql, redis, qdrant, minio, neo4j, rabbitmq}，健康环境下六项皆 `healthy`、`latency_ms >= 0`、`critical` 取值与 `COMPONENTS` 一致；前置对 Neo4j/MinIO/Qdrant/RabbitMQ 做 TCP 探活，任一不可达 `pytest.skip` |
+| Neo4j 不可达时该组件判不健康且系统状态为降级 | Edge | AC-2 | `NEO4J_BOLT_PORT` 指向未监听端口并重建应用后经 HTTP：`neo4j` 为 `unhealthy`、`detail == "check_failed"`、200；不断言 `status == "degraded"` 的翻转（共享库基线下无判别力——见场景推演留痕） |
 | RabbitMQ 不可达时系统状态为不健康 | Edge | AC-2 | `RABBITMQ_PORT` 指向未监听端口并重建应用后经 HTTP：`rabbitmq` 为 `unhealthy`、`status == "unhealthy"`、200（探测超时未到即连接被拒，响应仍在性能预算内） |
-| 仪表盘显示各 Agent 健康度 | Happy Path | AC-3 | 经真实 `agent_repository.save` 写入 RUNNING 与 FAILED（带失败原因）两个 Agent → 两者 `status`/`health`/`failure_reason` 逐字段相等；按精确键名登记清理 |
-| 仪表盘统计活跃会话数与并发上限 | Happy Path | AC-3 | 写入 RUNNING 与 WAITING 两个 Agent → `active_sessions` 等于响应 `items` 中状态为 RUNNING 或 WAITING 的条目数、`failed_count` 等于 FAILED 条目数（**内部一致性断言**——并行场景可能在同一 Redis 写入其他 Agent，不做跨场景相对计数）、`max_sessions == 10` |
-| 仪表盘展示 Agent 最近一次评估分数 | Happy Path | AC-3 | 经真实 `agent_checkpoint.record` 写入一条评估（四分数取非默认值）→ 该 Agent 的四个分数逐值相等；无评估的 Agent 四值为 null |
-| 仪表盘统计今日与本月 Token 消耗与成本 | Happy Path | AC-4 | 经真实账本写入 3 条记录（本场景唯一的模型名，两条 `cloud` 一条 `local`）→ `by_model` 中该模型两个路由类型的 `calls`/tokens/成本逐值相等；`today` 与 `month` 的各列等于响应 `by_model` 全部条目的逐列之和（内部一致性断言）；按唯一模型名精确清理 |
-| 仪表盘展示最近二十四小时 Token 消耗趋势 | Happy Path | AC-4 | 写入落在当前小时桶的记录后，`trend` 恰 24 个桶、按小时升序、末桶为当前小时、首桶起点等于当前小时起点减 23 小时、当前小时桶 `total_tokens` 相对增量等于写入量 |
-| LLM 响应的真实用量自动入账 | Happy Path | AC-4 | 经真实 `llm_client` 发起一次最短生成（`max_tokens` 取小值）→ 该模型 `calls` 递增 1；LLM 端点不可达时 `pytest.skip`（`llm` marker） |
-| 执行一次真实检索调用后检索延迟样本递增 | Happy Path | AC-5 | 经真实 `layered_retrieval_service` 对不存在的 collection 发起一次检索（预期失败——失败调用同样计样本）→ `retrieval.layered` 的 `sample_count` 恰递增 1、`retrieval.hybrid` 至少递增 1（分层检索内部可多次调用混合检索）；embedding 服务不可达时 `pytest.skip`（`qdrant` marker；门控先例 `tests/acceptance/test_acceptance_hybrid_search.py:122-136`） |
+| 仪表盘显示各 Agent 健康度 | Happy Path | AC-3 | 经真实 `agent_repository.save(agent, ttl=3600)` 写入 `running` 与 `failed`（带失败原因）两个 Agent → 两者 `status`/`health`/`failure_reason` 逐字段相等；按精确键名登记清理 |
+| 仪表盘统计活跃会话数与并发上限 | Happy Path | AC-3 | 写入 `running` 与 `waiting` 两个 Agent → `active_sessions` 等于响应 `items` 中状态为 `running` 或 `waiting` 的条目数、`failed_count` 等于 `failed` 条目数（**内部一致性断言**——并行场景可能在同一 Redis 写入其他 Agent，不做跨场景相对计数）、`max_sessions == 10` |
+| 仪表盘展示 Agent 最近一次评估分数 | Happy Path | AC-3 | 经真实 `agent_checkpoint.record(agent_id=str(…), evaluation_result=EvaluationResult(四分数取非默认值), predicted=0.x)` 写入一条评估 → 该 Agent 的四个分数逐值相等；无评估的 Agent 四值为 null |
+| 仪表盘统计今日与本月 Token 消耗与成本 | Happy Path | AC-4 | 经真实账本写入 3 条记录（本场景唯一的模型名，两条 `cloud` 一条 `local`，成本取二进制可精确表示的值）→ `by_model` 中该模型两个路由类型条目的 `calls`/`prompt_tokens`/`completion_tokens`/`total_tokens`/`cost_cny` 逐值等于写入量；`month` 各列等于响应 `by_model` 全部条目的逐列之和（同一次聚合的内部一致性）；`today` 各列不大于 `month` 对应列；按唯一模型名精确清理 |
+| 仪表盘展示最近二十四小时 Token 消耗趋势 | Happy Path | AC-4 | 写入落在当前小时桶的记录后，`trend` 恰 24 个桶、按小时升序、末桶为响应 `generated_at` 所在小时、首桶起点等于当前小时起点减 23 小时、当前小时桶 `total_tokens` 相对增量不少于写入量 |
+| LLM 响应的真实用量自动入账 | Happy Path | AC-4 | 经真实 `llm_client` 发起一次最短生成（`max_tokens` 取小值）→ 该模型 `calls` 相对增量不少于 1；LLM 端点不可达时 `pytest.skip`（`llm` marker） |
+| 执行一次真实检索调用后检索延迟样本递增 | Happy Path | AC-5 | 经真实 `layered_retrieval_service` 对不存在的 collection 发起一次检索（不以结果形态为前置——稀疏通道吞异常返回空、Graph 通道不依赖 collection，调用通常以空列表成功结束；成功与异常出口都计样本）→ `retrieval.layered` 的 `sample_count` 恰递增 1、`retrieval.hybrid` 至少递增 1（分层检索内部可多次调用混合检索）；embedding 服务不可达时 `pytest.skip`（`qdrant` marker；Qdrant 门控先例 `tests/acceptance/test_acceptance_hybrid_search.py:126-136`，embedding 的 TCP 探活按 `tests/acceptance/conftest.py:36` 的 `probe_llm_endpoint_reachable` 同构自建） |
 | 延迟统计反映样本分布 | Happy Path | AC-5 | 服务级：向手工装配的真实窗口实例记入已知样本 [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000] 毫秒 → `p50 == 500`、`p95 == 1000`、`p99 == 1000`、`max == 1000`（nearest-rank） |
-| 检索延迟超出目标时系统状态为降级 | Edge | AC-5 | 服务级：记入超 800 毫秒的样本使 `p95` 超目标 → `within_target == false`、`status == "degraded"` |
-| 仪表盘指标经 OpenTelemetry Trace 输出 | Happy Path | AC-6 | 全局 provider 由真实 `PhoenixTracer.initialize()` 注入 InMemory 导出器后经 HTTP 请求 → 根 span 恰 1 个、`health.probe` 恰 6 个、`health.section.*` 恰 5 个，根 span 的属性逐值等于响应体对应字段 |
-| 追踪未启用时仪表盘构建不受影响 | Edge | AC-6 | 前置双复位使全局 provider 未 set → 200、六段齐全、导出器零 span |
+| 检索延迟超出目标时系统状态为降级 | Edge | AC-5 | 服务级：向手工装配的真实窗口实例记入 20 个 900 毫秒样本使 `p95` 超目标 → `within_target == false`、`status == "degraded"`（发件箱与死信取空的内存实现——真实类，非替身；状态断言的判别力以 `within_target == false` 为主锚） |
+| 仪表盘指标经 OpenTelemetry Trace 输出 | Happy Path | AC-6 | 全局 provider 由真实 `PhoenixTracer.initialize()` 注入 InMemory 导出器后经 HTTP 请求 → 根 span 恰 1 个、`health.probe` 恰 6 个、`health.section.*` 恰 6 个，根 span 的属性逐值等于响应体对应字段 |
+| 追踪未启用时仪表盘构建不受影响 | Edge | AC-6 | 前置双复位使全局 provider 未 set → 先断言 `agent_tracing` 端口的 `create_span` 句柄为 None，再经 HTTP：200、六段齐全 |
 | 未携带令牌请求仪表盘被网关拒绝 | Edge | AC-7 | 401 + `EXCEPTION_205` + `WWW-Authenticate`/`X-Error-Code`/`X-Request-ID`（`request_id` 等于错误体的同名字段） |
 | 普通用户请求仪表盘被网关拒绝 | Edge | AC-7 | 真实登录的普通用户 → 403 + `EXCEPTION_204` + `context.stage == "role_routing"` |
-| 命令行查看系统组件健康 | Happy Path | AC-8 | 进程内直调 `main_cli.main(["system", "health", "--format", "table"])` → 退出 0，输出含六个组件名 |
-| 命令行监控支持三种输出格式 | Happy Path | AC-8 | `system monitor` 的 `json`/`table`/`pretty` 各退出 0；`json` 可解析且含 `status`；`table` 与 `pretty` 含摘要行（系统状态、检索 P95、今日 Token） |
-| 命令行监控的预览与模拟模式 | Happy Path | AC-8 | `--dry-run` 输出含端口名 `health_dashboard_use_case`、`--mock` 输出含 `mock: true`，二者均不触发装配（零端口解析） |
+| 命令行查看系统组件健康 | Happy Path | AC-8 | 进程内直调 `main_cli.main(["system", "health", "--format", "table"])` → 退出 0，输出含六个组件名与状态 |
+| 命令行监控支持三种输出格式 | Happy Path | AC-8 | `system monitor` 的 `json`/`table`/`pretty` 各退出 0；`json` 可解析、含 `status` 且 `generated_at` 以 `T` 连接日期与时间、以 `Z` 结尾；`table` 与 `pretty` 含摘要行（系统状态、不健康组件数、今日 Token） |
+| 命令行监控的预览与模拟模式 | Happy Path | AC-8 | `--dry-run --format json` 输出的 `port` 等于 `health_dashboard_use_case`、`--mock --format json` 输出含 `"mock": true`（零端口解析由单测的 stub 解析器计数承载） |
 | 并发查看二十个仪表盘全部成功 | Happy Path | AC-9 | `asyncio.gather` 20 路并发请求 → 20 个 200，响应体均为合法快照 |
 | 仪表盘响应符合 OpenAPI 契约 | Happy Path | AC-10 | 读取 `docs/api/openapi.yaml`，以 `jsonschema` + `referencing` 校验真实响应实例符合 `HealthDashboardResponse` |
 | 既有系统端点行为保持不变 | Happy Path | AC-10 | `/api/v1/system/health` 仍为 `{status: ok, version}` 且免认证；`/api/v1/system/metrics` 内网来源 200、非内网来源 403（沿用 7-3 验收的来源地址段） |
@@ -513,32 +539,34 @@
 | 仪表盘查询只读不写存储 | 架构 | AC-11 | AST 扫描服务与用例模块：零写方法调用（按属性名精确匹配 `record`/`save`/`publish`/`enqueue`/`delete`/`set`/`set_nx`/`set_with_ttl`/`hset`——`set_attribute` 不在列） |
 | 领域层零第三方依赖 | 架构 | AC-11 | 模板 AC-6 同款：AST 扫描本 Story 新增的 domain 文件，fastapi/pydantic/sqlalchemy/prometheus_client/opentelemetry/redis 等导入零命中 |
 | 仪表盘展示事件发件箱积压 | Happy Path | AC-12 | 经真实 `outbox_repo.save` 写入 N 条待发布事件（在独立会话上下文内提交——`ASGITransport` 不触发 lifespan，轮询器不在运行，行保持 pending）后：`events.outbox.counts_by_status["pending"]` 相对增量不少于 N、`oldest_pending_age_seconds` 非负；收尾按本场景的 `event_id` 精确删除 |
-| 仪表盘展示死信待处理数 | Happy Path | AC-12 | 经真实 `dead_letter_queue.enqueue` 入队一条死信（独立会话上下文）后经 HTTP：`events.dead_letters_pending` 相对增量恰为 1；不断言系统状态的翻转（共享库下无判别力——见场景推演）；收尾经 `get_by_status` 定位本场景条目并以 `mark_action_taken` 置为 processed |
-| 仪表盘展示进程启动以来的异常计数 | Happy Path | AC-12 | 经真实 `exception_metrics.record_exception` 记录 N 次带异常码的异常后，`events.exceptions.by_code` 中该码相对增量恰为 N |
+| 仪表盘展示死信待处理数 | Happy Path | AC-12 | 经真实 `dead_letter_queue.enqueue` 入队一条死信（`reset_session` 后在独立会话上下文内）后经 HTTP：`events.dead_letters_pending` 相对增量不少于 1，且本场景条目经 `get_by_status` 可定位；不断言系统状态的翻转（共享库下无判别力——见场景推演）；收尾经 `get_by_status(status, limit=…)` 定位本场景条目并以 `mark_action_taken` 置为 processed |
+| 仪表盘展示进程启动以来的异常计数 | Happy Path | AC-12 | 经真实 `exception_metrics.record_exception("SomeError", "EXCEPTION_nnn")` 记录 N 次后，`exceptions.by_code` 中该异常码相对增量恰为 N，`server_errors` 按该码的 HTTP 映射同步变化 |
 | 源码完成清单逐项确认 | 收尾 | 全部 | 新增（Task 11） |
 | 测试完成清单逐项确认 | 收尾 | 全部 | 新增（Task 11） |
 
-> 场景计数口径：功能与架构场景 33 个 = AC-1 的 5 个 + AC-2 的 3 个 + AC-3 的 3 个 + AC-4 的 3 个 + AC-5 的 3 个 + AC-6 的 2 个 + AC-7 的 2 个 + AC-8 的 3 个 + AC-9 的 1 个 + AC-10 的 2 个 + AC-11 的 3 个 + AC-12 的 3 个；收尾 2 个。两个场景可被动态跳过（「LLM 响应的真实用量自动入账」「执行一次真实检索调用后检索延迟样本递增」）——跳过条件是外部服务不可达，不是缺陷。
+> 场景计数口径：功能与架构场景 33 个 = AC-1 的 5 个 + AC-2 的 3 个 + AC-3 的 3 个 + AC-4 的 3 个 + AC-5 的 3 个 + AC-6 的 2 个 + AC-7 的 2 个 + AC-8 的 3 个 + AC-9 的 1 个 + AC-10 的 2 个 + AC-11 的 3 个 + AC-12 的 3 个；收尾 2 个。三个场景可被动态跳过（「LLM 响应的真实用量自动入账」「执行一次真实检索调用后检索延迟样本递增」——外部 LLM 与 embedding 服务；「仪表盘探测全部基础设施组件」——Neo4j/MinIO/Qdrant/RabbitMQ 任一不可达）——跳过条件是外部服务不可达，不是缺陷。
 > 异常路径说明：本 Story 的端点是单例查询，无资源 ID——404 与 409 不适用；401、403 与数据源不可达（段降级）各有端到端场景。探测超时在验收中不可稳定构造（需挂起的真实组件），由单测承载并在 AC-2 注明。
 
 **验收测试编写规范（R6：形式严格对齐 `tests/acceptance/test_acceptance_postgresql_relational_layer.feature` 与 `.py`）**
-- feature 文件：首行 `# language: zh-CN`；`功能: 健康度仪表盘`；三行「作为 / 我想要 / 以便」与 Story 描述逐字一致（模板 `:2-6`）；`背景:` 两步——`假如 基础服务可用`、`并且 健康度仪表盘应用已装配完成`（模板 `:8-10` 的 Background 形态）；按 AC 分节，用 `# ====` 横幅注释加 `# AC-n: 标题`（模板 `:12-15`）；场景标题为中文短句、不带 AC 前缀；步骤文本为纯中文业务语言，无引号字面量、无参数化；步骤关键字取 `假如`/`当`/`那么`/`并且`
+- feature 文件：首行 `# language: zh-CN`；`功能: 健康度仪表盘`；三行「作为 / 我想要 / 以便」与 Story 描述逐字一致（模板 `:2-6`）；`背景:` 两步——`假如 基础服务可用`（PG + Redis 双探活——7-3 `_require_services` 形态，`tests/acceptance/test_acceptance_api_gateway.py:171-185`；步内同时执行迁移保障：复用模板 `ensure_alembic_migration` 的形态——子进程 `alembic upgrade head`、失败回退共享模型包的 `create_all`、再失败 `pytest.skip`，`tests/acceptance/test_acceptance_postgresql_relational_layer.py:151-203`——保证 `token_usage_log` 与 `dead_letter_queue` 在位；验收 conftest 不提供迁移保障、CI 交叉回归把目录随机排序，验收可能先于集成运行）、`并且 健康度仪表盘应用已装配完成`（模板 `:8-10` 的 Background 形态）；按 AC 分节，用 `# ====` 横幅注释加 `# AC-n: 标题`（模板 `:12-15`）；场景标题为中文短句、不带 AC 前缀；步骤文本为纯中文业务语言，无引号字面量、无参数化；步骤关键字取 `假如`/`当`/`那么`/`并且`
 - 步骤绑定：只用 `@scenario("test_acceptance_health_dashboard.feature", "场景名")` 逐场景显式绑定（模板 `:212-218` 的多行字面量形态），测试函数体 `pass`；禁用 `scenarios()`——同文件两者并存会使每个场景被收集并执行两遍；加一条对账用例「feature 场景名集合 == `@scenario` 绑定集合」（7-3 `test_acceptance_api_gateway.py:1926-1937` 形态）。不使用未注册的 marker（`--strict-markers`）
-- 步骤实现：模块 docstring 写明「真实服务声明 / 身份隔离 / 事件循环与清理 / Run with」（模板 `:1-18` 与 7-3 `:1-23` 的 docstring 形态）；路径与常量节、fixture 节、Background 节、按 AC 分节的步骤函数、文件尾 `Shared Fixtures` 节（模板 `:41-51`、`:105-107`、`:778-780`、`:849-851` 的节横幅形态）；步骤函数模块级平铺、按名注入 fixture；跨步状态经 `context` fixture 持有（模板的 `outbox_repo` 同样是 fixture 持有对象、步骤按名注入——同构形态）；**所有 `@then` 写真实断言，禁止 `pass` 占位**（模板 AC-3/AC-5 的空步骤是其瑕疵，只取其形不取其瑕——7-3 同款口径）；新模块在步骤函数体内延迟 import（Task 0 的红形态是运行期 ImportError，不得因模块顶层 import 连坐收集）
+- 步骤实现：模块 docstring 写明「真实服务声明 / 身份隔离 / 事件循环与清理 / Run with」（模板 `:1-18` 与 7-3 `:1-23` 的 docstring 形态）；路径与常量节、fixture 节、Background 节、按 AC 分节的步骤函数、文件尾 `Shared Fixtures` 节（模板 `:41-51`、`:105-107`、`:778-780`、`:849-851` 的节横幅形态）；步骤函数模块级平铺、按名注入 fixture；跨步状态经 `context` fixture 持有（模板的 `outbox_repo` 同样是 fixture 持有对象、步骤按名注入——同构形态）；**所有 `@then` 写真实断言，禁止 `pass` 占位**（模板 AC-1~AC-5 的空步骤是其瑕疵，只取其形不取其瑕——7-3 同款口径）；新模块在步骤函数体内延迟 import（Task 0 的红形态是运行期 ImportError，不得因模块顶层 import 连坐收集）
 - 事件循环：HTTP 级经文件级共享事件循环的 `run_until_complete()`（7-3 `:93-133` 的 `_shared_loop` 形态，照写最小必要子集，不改既有文件）；服务级 async 步骤同样在共享循环上 `run_until_complete()`（模板 `:279-286` 的 `event_loop.run_until_complete` 同构）；禁止 `@pytest.mark.asyncio`、禁止 `asyncio.run()` 承载已绑定共享循环的连接池、不定义 `scope=module` 的 `event_loop` fixture
-- 清理：`context` 夹具请求 `monkeypatch`，teardown 顺序 = 登记的清理动作（逆序）→ `monkeypatch.undo()` → 关 Redis 池并双清 resolver 缓存（7-3 `:141-168`）；**清理登记先于断言**；Redis 键按精确键名删除（本场景写入的 `sisys:agent:{agent_id}` 与评估快照键）、账本行按本场景唯一的模型名删除、发件箱行按本场景的 `event_id` 删除、死信条目经 `mark_action_taken` 置为 processed——禁止模式删除与全表删除
-- 标记：文件名 `health_dashboard` 不触发验收 conftest 的自动服务标记（`tests/acceptance/conftest.py:110`、`:138`）——文件级 `pytestmark = [pytest.mark.database, pytest.mark.redis, pytest.mark.xdist_group("health-dashboard-acceptance")]`；两个外部服务门控场景各自加挂 `@pytest.mark.llm` 与 `@pytest.mark.qdrant`
+- 清理：`context` 夹具请求 `monkeypatch`，teardown 顺序 = 登记的清理动作（逆序）→ `monkeypatch.undo()` → 关 Redis 池并双清 resolver 缓存（7-3 `:141-168`）；CLI 三场景在 `context` 上标记「私有循环」——其 teardown 只双清缓存、不关池不 dispose（控制器经 `asyncio.run` 用的是已结束的私有循环；7-1 集成测试同款，`tests/integration/test_integration_unified_cli.py:37-43`）；**清理登记先于断言**；Redis 键按精确键名删除（本场景写入的 `sisys:agent:{agent_id}` 与评估快照键 `sisys:snapshot:agent-evaluation-{agent_id}`）、账本行按本场景唯一的模型名删除、发件箱行按本场景的 `event_id` 删除、死信条目经 `mark_action_taken` 置为 processed——禁止模式删除与全表删除；真实 LLM 场景留下的账本行不清理（与测试套件内其他真实 LLM 调用经同一生产路径留下的行同形态，每次运行一行——如实披露）
+- 标记：文件名 `health_dashboard` 不触发验收 conftest 的自动服务标记（`tests/acceptance/conftest.py:110`、`:138`）——文件级 `pytestmark = [pytest.mark.database, pytest.mark.redis, pytest.mark.xdist_group("health-dashboard-acceptance")]`；需要外部服务的场景各自加挂——两个门控场景 `@pytest.mark.llm` 与 `@pytest.mark.qdrant`，「仪表盘探测全部基础设施组件」另挂 `@pytest.mark.neo4j`、`@pytest.mark.minio`、`@pytest.mark.qdrant`
 - 身份与数据隔离：admin 令牌取「真实用户行 + 真实 `JWTService` 签发的 `roles=["admin"]` 令牌」（共享库无预置 admin 角色行——7-3 `:398-404` 的 `_admin_token` 先例）；用户名前缀 `dash_acc_{uuid8}`；Agent `name` 前缀、账本模型名 `acc-{uuid8}` 均带场景唯一标识——断言只针对本场景身份数据，共享环境下其他测试遗留的 Agent 与指标样本不做绝对计数（进程内计数器一律断言相对增量）
-- 断链构造：`POSTGRES_PORT`/`NEO4J_BOLT_PORT`/`RABBITMQ_PORT`/`REDIS_PORT` 以 `monkeypatch.setenv` 指向 `socket.bind(("127.0.0.1", 0))` 取得的空闲端口（7-3「限流存储不可达」场景先例）；需要登录的场景先登录再断链；重建应用前双清 resolver 缓存
-- 真实服务：全程不使用替身——应用经 `create_app()` 全量装配；span 观察用 OTel SDK 自带的 `InMemorySpanExporter`（真实导出器类——5-7 验收同款通道，`tests/acceptance/test_acceptance_phoenix_tracer.py:123-129`）；「干净窗口」场景以真实类手工装配（新 `CollectorRegistry()` + 新 `SlidingWindowLatencyMetrics`），不注入任何替身
+- 断链构造：`POSTGRES_PORT`/`NEO4J_BOLT_PORT`/`RABBITMQ_PORT`/`REDIS_PORT` 以 `monkeypatch.setenv` 指向 `socket.bind(("127.0.0.1", 0))` 取得的空闲端口（7-3「限流存储不可达」场景先例）；需要登录的场景先登录再断链，admin 令牌与限流键登记必须在断链之前完成——`get_test_env()` 每次调用都会同步端口类环境变量（测试端口模式下是强制覆写，`tests/environments.py:631-680`），断链之后调用任何触发它的助手都会把断链静默解除；重建应用前双清 resolver 缓存
+- 真实服务：全程不使用替身——应用经 `create_app()` 全量装配；span 观察用 OTel SDK 自带的 `InMemorySpanExporter`（真实导出器类——5-7 验收同款通道，`tests/acceptance/test_acceptance_phoenix_tracer.py:122-131`）；「干净窗口」场景以真实类手工装配（新 `CollectorRegistry()` + 新 `SlidingWindowLatencyMetrics`），不注入任何替身
 - OTel 全局状态：场景级 `TracerProvider + SimpleSpanProcessor + InMemorySpanExporter` 经真实 `PhoenixTracer(config, tracer_provider=…).initialize()`（initialize 履行全局 set——测试不直接调 `trace.set_tracer_provider`）；文件级 function-scope autouse 双复位 `PhoenixTracer.reset_for_testing()`（OTel 1.44.0 的 Once 闩锁下单复位不恢复 re-set 能力）
-- 调用计数与计时类断言（PostgreSQL 往返计数、刷新延迟 P95）由集成测试承载；验收不含间谍
+- 调用计数与计时类断言（PostgreSQL 业务查询计数、刷新延迟 P95）由集成测试承载；验收不含间谍
+- 时间边界：Token 的今日/本月与趋势两个场景以响应的 `generated_at` 截断到小时为锚；写入与断言之间若跨越整点或 UTC 日界/月界，断言会错位——距下一个整点不足 5 秒时先等待再取基线
+- CLI 进程内直调：三个 CLI 场景统一走「直调前双清 → `SystemExit` 兜底捕获退出码 → 直调后再双清」的 `_invoke_cli` 形态（7-1 先例，`tests/acceptance/test_acceptance_unified_cli.py:253-268`）——控制器经 `asyncio.run` 另起私有循环，不得复用绑定共享循环的连接池单例；直调后双清防 SINGLETON 连接池跨循环残留
 
 **BDD 步骤实现约束：**
 - 步骤函数用文件级共享事件循环的 `run_until_complete()` 运行 async 测试
 - 同一中文文本可能需要同时支持 given/when 装饰器
 - 不要使用 `@pytest.mark.asyncio`（会导致 context 数据丢失）
-- **Edge Cases 必须包含异常路径** — 401、403 与三类数据源不可达的段降级各有端到端场景，响应体验证 `error.code` + `error.message` + `request_id`（本 Story 不新增资源端点：404 与 409 不适用，见场景表下注记）
+- **Edge Cases 必须包含异常路径** — 401、403 与数据源不可达的段降级各有场景（账本不可达经 HTTP、Agent 存储不可达经服务级直调），响应体验证 `error.code` + `error.message` + `request_id`（本 Story 不新增资源端点：404 与 409 不适用，见场景表下注记）
 
 **Task 0 完成标志：**
 - [ ] 上述规范项全部定义完毕
@@ -549,17 +577,17 @@
 | 组件 | 接线断言 | 承载 |
 |------|----------|------|
 | `latency_metrics` | 组合根注册；`resolve()` 返回实现类实例；两个检索服务的工厂源码含 `latency_metrics` 解析（契约测试 `inspect.getsource` 锚）；**真实检索调用后 `retrieval.layered` 样本数 +1、`retrieval.hybrid` 至少 +1**（验收，不经旁路） | Task 1、Task 2 |
-| `token_usage_ledger` | 注册；`resolve()` 产物实现端口；迁移 `019` 在 head 链上（集成：`upgrade head` 后表存在、`occurred_at` 索引在位） | Task 3 |
+| `token_usage_ledger` | 注册；`resolve()` 产物实现端口；迁移 `019` 在 head 链上（集成：测试库中表存在、`occurred_at` 索引与约束在位；往返升级在一次性临时库上手工留痕） | Task 3 |
 | `llm_usage_recorder` | `llm_client` 工厂把记录器注入 `LitellmLLMClient`（契约测试 getsource 锚 + 单测断言构造参数透传）；`generate`/`structured_generate` 解析后各调用一次记录器（单测）；记录器 → 真实账本 → 既有 `metrics` 计数器整链（集成） | Task 3 |
-| `component_health_probes` | 注册；`resolve()` 返回 6 个探测，组件名与关键性同 `COMPONENTS` 逐一相等（契约测试）；六探测在真实服务上全部 `healthy`（集成） | Task 4 |
+| `component_health_probes` | 注册；`resolve()` 返回 6 个探测，组件名与关键性同 `COMPONENTS` 逐一相等（契约测试）；六探测在真实服务上全部 `healthy`（集成——需六服务可达，动态跳过） | Task 4 |
 | `agent_repository.list_all` | 注册版本 `v1.1.0` 且 `compatibility` 含 `v1.0.0`；`resolve()` 产物具备 `list_all`；真实 Redis 写入后可枚举（集成 + 验收） | Task 5 |
-| `events` 段三个读面 | `outbox_repo` 版本 `v1.1.0` 且 `resolve()` 产物具备 `count_by_status`/`oldest_pending_at`；`dead_letter_queue` 注册可达、产物为 `PostgresDeadLetterQueue` 且具备 `count_pending`；`exception_metrics` 版本 `v1.1.0` 且 `collect_as_dict` 委托到实现；真实待发布事件、死信与异常计数经 HTTP 可见（验收，不经旁路）；无请求 session 时发件箱与死信读面走 `session_factory` 回退（集成） | Task 5 |
-| 评估快照只读通道 | 聚合服务持有 `snapshot_repository` 而非 `agent_checkpoint`（契约测试内省锚：私有依赖属性 isinstance）；真实 `record` 后可读出分数（验收） | Task 5、Task 6 |
-| `health_dashboard_service` / `health_dashboard_use_case` | 注册；`resolve()` 可达；服务的私有依赖属性 isinstance 对应端口或实现（接线内省锚，属性名 = `_` + 构造参数名——本表钉死，防 dev 自创名） | Task 6 |
+| `events` 段三个读面 | `outbox_repo` 版本 `v1.1.0` 且 `resolve()` 产物具备 `count_by_status`/`oldest_pending_at`；`dead_letter_queue` 注册可达、产物为 `PostgresDeadLetterQueue` 且具备 `count_pending`；`exception_metrics` 版本 `v1.1.0` 且 `collect_as_dict` 委托到实现；真实待发布事件、死信与异常计数经 HTTP 可见（验收，不经旁路）；无请求 session 时发件箱与死信读面走 `session_factory` 回退（集成）；迁移 `020` 在 head 链上、死信表在测试库中存在（集成） | Task 5 |
+| 评估快照只读通道 | 聚合服务持有 `snapshot_repository` 而非 `agent_checkpoint`（契约测试内省锚：私有依赖属性 isinstance）；真实 `record` 后可读出分数（验收） | Task 6 |
+| `health_dashboard_service` / `health_dashboard_use_case` | 注册；`resolve()` 可达；服务的私有依赖属性 isinstance 对应端口或实现（`_exception_metrics` 对实现类 `ExceptionMetricsAdapter` 判定——该端口 Protocol 不是 `runtime_checkable`；接线内省锚，属性名 = `_` + 构造参数名——本表钉死，防 dev 自创名） | Task 6 |
 | REST 端点 | `create_app()` 路由表含 `GET /api/v1/system/dashboard`；`_PROTECTED_OPERATIONS` 同步；网关具名规则 11 + 缺省 1；admin 门双向对账；openapi 运行时对账零差异 | Task 7 |
 | CLI 命令组 | `create_cli_app(...)` 的 `--help` 可见 `system`；两条命令 `--help` 退出 0；控制器 `PORT_NAME == "health_dashboard_use_case"`；消费对注册可达 | Task 8 |
 | span 键注册 | `SpanNames.HEALTH_DASHBOARD` 等新增常量的字面值锁定；InMemory 导出器的 span 名与属性逐值断言（验收） | Task 5、Task 6 |
-| Prometheus 输出 | `/api/v1/system/metrics` 文本含 `sisys_operation_duration_seconds_bucket`、`_count` 与 `sisys_token_prompt_total` 的 label 组合（集成） | Task 2、Task 3 |
+| Prometheus 输出 | `/api/v1/system/metrics` 文本含 `sisys_operation_duration_seconds_bucket`、`_count` 与 `sisys_token_prompt_total{model,route_type}` 的 label 组合（集成） | Task 2、Task 3 |
 | 事件零接线 | 四个模块 AST 零 `EventPublisher`/`publish`/`subscribe`；`configs/event_channels.yaml` 与 `ChannelRouter.DEFAULT_MAPPINGS` 零 diff（既有守护全量回归零变化） | Task 9、验收 |
 
 ---
@@ -575,7 +603,7 @@
 | **🟡 变异** | 对新行为契约的断言做突变注入-还原实证（Epic 4 回顾行动项 7.1-2） | 改坏生产代码 → 测试红 → 还原 → 绿（证明断言活着） |
 | **🔄 重构** | 优化代码（保持测试通过） | `ruff check` + `mypy` + `pytest` 全部通过 |
 
-**变异实证纪律**（Epic 4 教训与 7-3 Round 1~5 实战口径）：变异体必须语法合法（用 `pass` 顶替被删语句，不靠删行造成语法错误而红）；「X 失败时不得 Y」类用例落码后必做变异；同族多通道的修复逐通道变异（检索打点两个服务、LLM 客户端两条路径、六类探测）；变异脚本须磁盘备份 + 自愈还原 + 结束校验（被工具超时杀掉时源文件不得残留变异）。
+**变异实证纪律**（Epic 4 教训与 7-3 Round 1~5 实战口径）：变异体必须语法合法（用 `pass` 顶替被删语句，不靠删行造成语法错误而红）；「X 失败时不得 Y」类用例落码后必做变异；同族多通道的修复逐通道变异（检索打点两个服务、LLM 客户端两条路径、三类探测适配器的六个实例）；变异脚本须磁盘备份 + 自愈还原 + 结束校验（被工具超时杀掉时源文件不得残留变异）。
 
 **禁止行为：**
 - ❌ 先写代码后写测试（违反 TDD 测试先行原则）
@@ -593,37 +621,37 @@
 |---------|------|----------|----------|-----------|
 | **TDD 单元测试** | 组件健康值对象 | `HealthStatus`、`ComponentSpec`、`ComponentProbeResult` 的构造与不变量（242）；`COMPONENTS` 六项与关键性 | `tests/unit/domain/value_objects/test_component_health.py` | Task 4 |
 | **TDD 单元测试** | 延迟值对象与分位数 | `LatencyWindow`/`LatencySnapshot` 不变量；`percentile` 的 nearest-rank 四种形态、空样本与非法 q 抛 242 | `tests/unit/domain/value_objects/test_latency.py`、`tests/unit/domain/services/test_latency_percentiles.py` | Task 1 |
-| **TDD 单元测试** | Token 用量值对象 | 负值 242、`start >= end` 201、naive 时间戳拒绝、`call_kind`/`route_type` 取值域；`TokenUsageSummary` 合计一致性 | `tests/unit/domain/value_objects/test_token_usage.py` | Task 3 |
-| **TDD 契约测试** | 端口契约 | 七个新注册端口与四个端口的方法扩展的注册、interface、版本、生命周期、元数据、resolve 可达、工厂依赖内省；`agent_repository`/`outbox_repo`/`exception_metrics` 的 v1.1.0 兼容判定；CLI 两条消费对 | `tests/contracts/test_port_contract_health_dashboard.py`、`tests/contracts/test_port_contract_agent_repository.py`（扩展）、`tests/contracts/test_port_contract_repositories.py`（扩展——`TestOutboxRepository.REQUIRED_METHODS` 增两读方法） | Task 0、Task 1~6、Task 8 |
-| **TDD 单元测试** | 滑动窗口度量 | 记录与快照、窗口滑出、样本上限、时钟注入、线程安全、直方图桶边界锁、度量自身故障隔离 | `tests/unit/infrastructure/monitoring/test_latency_metrics.py` | Task 1 |
-| **TDD 单元测试** | 检索服务打点 | 成功与失败路径样本 +1、异常透传、未注入端口零行为变化（存量用例零改动） | `tests/unit/application/test_hybrid_search_service.py`（扩展）、`tests/unit/application/services/test_layered_retrieval_service.py`（扩展） | Task 2 |
-| **TDD 单元测试** | 账本仓储 | `INSERT` 与聚合查询语句的稳定子串、小时截断表达式、参数绑定、异常包装 103、独立会话策略（断言不调用 `get_session()`） | `tests/unit/infrastructure/storage/test_token_usage_ledger_repository.py` | Task 3 |
-| **TDD 单元测试** | 用量记录器 | `usage` 缺失直接返回、路由分类、成本计算入参、调用类型与耗时透传、账本与 `metrics` 的调用序列、异常上抛（不吞） | `tests/unit/infrastructure/monitoring/test_llm_usage_recorder.py` | Task 3 |
-| **TDD 单元测试** | LLM 客户端用量捕获 | 两条路径各调用一次记录器且入参含各自的调用类型与测得的耗时；记录器异常被吞且返回值不变；`usage` 缺失不调用 | `tests/unit/infrastructure/external_services/llm/test_litellm_llm_client.py`（扩展） | Task 3 |
-| **TDD 单元测试** | 探测适配器 | 连接管理器包装（True/False/异常）、同步调用包装、RabbitMQ 独立连接与关闭、`detail` 不含口令 | `tests/unit/infrastructure/monitoring/test_component_probes.py` | Task 4 |
-| **TDD 单元测试** | Agent 枚举 | 键匹配与实体重建、`limit` 上界、损坏条目跳过、Redis 故障包装 | `tests/unit/infrastructure/storage/redis/test_redis_agent_repository.py`（扩展） | Task 5 |
-| **TDD 单元测试** | `events` 段读面 | 发件箱 PG 实现的两个读方法与独立会话回退、`InMemoryOutboxRepository` 两读方法、`PostgresDeadLetterQueue.count_pending` 的回退、`InMemoryDeadLetterQueue.count_pending`、`ExceptionMetricsAdapter.collect_as_dict` 委托 | `tests/unit/infrastructure/messaging/test_outbox_backlog.py`、`tests/unit/infrastructure/messaging/test_postgres_dead_letter_queue.py`（扩展）、`tests/unit/infrastructure/messaging/test_idempotency_retry.py`（回归——`isinstance` 断言保持绿）、`tests/unit/infrastructure/monitoring/test_exception_metrics_adapter.py`（扩展） | Task 5 |
-| **TDD 单元测试** | DTO 族 | 构造与不变量 242、空态形态 | `tests/unit/application/ports/test_health_dashboard.py` | Task 6 |
-| **TDD 单元测试** | 聚合服务 | `derive_system_health` 规则表全覆盖（含死信与积压超期两条）；六段编排与探测并发、段级容错逐段、`events` 段三子源容错、超时权威、span 发射与 None 降级、UTC 窗口推导、年龄的单时间锚派生、只读（无写调用） | `tests/unit/application/services/test_health_dashboard_service.py` | Task 6 |
+| **TDD 单元测试** | Token 用量值对象 | 负值 242、`start > end` 242、`start == end` 零桶、naive 时间戳拒绝、`call_kind`/`route_type` 取值域；`TokenUsageSummary` 合计一致性 | `tests/unit/domain/value_objects/test_token_usage.py` | Task 3 |
+| **TDD 契约测试** | 端口契约 | 七个新注册端口与另三个既有端口方法扩展的注册、interface、版本、生命周期、元数据、resolve 可达、工厂依赖内省；`agent_repository`/`outbox_repo`/`exception_metrics` 的 v1.1.0 兼容判定；CLI 两条消费对 | `tests/contracts/test_port_contract_health_dashboard.py`、`tests/contracts/test_port_contract_agent_repository.py`（扩展）、`tests/contracts/test_port_contract_repositories.py`（扩展——`TestOutboxRepository.REQUIRED_METHODS` 增两读方法） | Task 0、Task 1~6、Task 8 |
+| **TDD 单元测试** | 滑动窗口度量 | 记录与快照、窗口滑出、样本上限、时钟注入、线程安全、直方图有限边界锁（`DEFAULT_BUCKETS[:-1]` 对 semconv 14 边界）、度量自身故障隔离 | `tests/unit/infrastructure/monitoring/test_latency_metrics.py` | Task 1 |
+| **TDD 单元测试** | 检索服务打点 | 成功与失败路径样本 +1、入参校验失败不记样本、异常透传、未注入端口零行为变化（存量用例零改动） | `tests/unit/application/test_hybrid_search_service.py`（扩展）、`tests/unit/application/services/test_layered_retrieval_service.py`（扩展） | Task 2 |
+| **TDD 单元测试** | 账本仓储 | `INSERT` 与聚合查询语句的稳定子串、小时截断表达式、参数绑定、`hour_start` 读回补时区、`start == end` 零桶、异常包装 103、独立会话策略（断言不调用 `get_session()`） | `tests/unit/infrastructure/storage/test_token_usage_ledger_repository.py` | Task 3 |
+| **TDD 单元测试** | 用量记录器 | `usage` 键缺失直接返回、路由分类（含 UDMR 主开关关闭）、生效模型名取 `config.model`、成本计算入参、调用类型与耗时透传、`metrics` 先于账本的调用序列、异常上抛（不吞） | `tests/unit/infrastructure/monitoring/test_llm_usage_recorder.py` | Task 3 |
+| **TDD 单元测试** | LLM 客户端用量捕获 | 两条路径各调用一次记录器且入参含各自的调用类型与测得的耗时；`structured_generate` 在 Schema 转换失败时仍调用一次；记录器异常被吞且返回值不变；记录器挂起超过 1 秒时返回值不变且耗时有界；`usage` 缺失不调用 | `tests/unit/infrastructure/external_services/llm/test_litellm_llm_client.py`（扩展） | Task 3 |
+| **TDD 单元测试** | 探测适配器 | 连接管理器包装（True/False/异常）、RabbitMQ 独立连接与关闭、RabbitMQ 内层超时先于外层、MinIO 健康端点（200/503/连接异常/超时）、`detail` 不含口令 | `tests/unit/infrastructure/monitoring/test_component_probes.py` | Task 4 |
+| **TDD 单元测试** | Agent 枚举 | 键匹配与实体重建、`SCAN count` 参数、`limit` 上界、损坏条目跳过、过期键跳过、Redis 故障包装 | `tests/unit/infrastructure/storage/redis/test_redis_agent_repository.py`（扩展） | Task 5 |
+| **TDD 单元测试** | `events` 段读面 | 发件箱 PG 实现的两个读方法与独立会话回退、`InMemoryOutboxRepository` 两读方法、`PostgresDeadLetterQueue.count_pending` 的回退、`InMemoryDeadLetterQueue.count_pending`（async 签名与返回值）、`ExceptionMetricsAdapter.collect_as_dict` 委托——行为断言而非 `hasattr`（`InMemoryOutboxRepository` 两读方法同样以返回值形态断言） | `tests/unit/infrastructure/messaging/test_outbox_backlog.py`、`tests/unit/infrastructure/messaging/test_postgres_dead_letter_queue.py`（扩展）、`tests/unit/infrastructure/messaging/test_idempotency_retry.py`（回归——`isinstance` 断言保持绿）、`tests/unit/infrastructure/monitoring/test_exception_metrics_adapter.py`（扩展） | Task 5 |
+| **TDD 单元测试** | DTO 族 | 构造与不变量 242（含段哨兵与顶层 `healthy` 守卫）、空态形态 | `tests/unit/application/ports/test_health_dashboard.py` | Task 6 |
+| **TDD 单元测试** | 聚合服务 | `derive_system_health` 规则表全覆盖（Agent 两条、检索超目标、死信与积压超期、段降级、关键组件）；六段编排与探测并发、段级容错逐段、`events` 段三子源容错与串行、`CancelledError` 透传、超时权威、span 发射与 None 降级、UTC 窗口推导（本地时区非 UTC 下验证）、年龄的单时间锚派生、评估读取有界并发、截断前计数、只读（无写调用） | `tests/unit/application/services/test_health_dashboard_service.py` | Task 6 |
 | **TDD 单元测试** | 查询用例 | 透传 | `tests/unit/application/use_cases/test_get_health_dashboard.py` | Task 6 |
 | **TDD 单元测试** | REST 路由 | 隔离应用下 200 响应形态、admin 门 403、DTO → 响应模型映射、None → null | `tests/unit/interfaces/api/test_health_dashboard_routes.py` | Task 7 |
-| **TDD 单元测试** | CLI 命令与控制器 | `--help` 可达、三格式载荷、dry-run/mock 短路、`--format` 非法值退出码、摘要行字段 | `tests/unit/interfaces/cli/test_system_commands.py` | Task 8 |
+| **TDD 单元测试** | CLI 命令与控制器 | `--help` 可达、三格式载荷（JSON 与 HTTP 同形）、dry-run/mock 短路与零端口解析、`--format` 非法值退出码、`health` 表格列、摘要行字段 | `tests/unit/interfaces/cli/test_system_commands.py` | Task 8 |
 | **TDD 验收测试** | Gherkin 场景 | 业务价值验收 | `test_acceptance_health_dashboard.feature` | Task 0 |
 | **TDD 验收测试** | BDD 步骤实现 | 步骤函数实现 | `test_acceptance_health_dashboard.py` | Task 0 |
 | **TDD 验收测试** | 收尾验收场景 | `src` 与测试目录完成清单最终确认 | `test_acceptance_health_dashboard.feature` | Task 11 |
 | **TDD 验收测试** | 收尾 BDD 步骤实现 | 完成清单断言与步骤函数 | `test_acceptance_health_dashboard.py` | Task 11 |
 | **TDD 契约测试** | API 契约 / openapi 接口 | yaml 合法性、结构对账、错误体 jsonschema（零服务依赖） | `tests/contracts/test_api_contract_health_dashboard.py` | Task 0、Task 7 |
 | **TDD 领域异常测试** | `src/domain/exceptions/` 与 `exception_handlers.py` | 本 Story 零新增异常类——既有门禁保持全绿（基线与收尾各跑一次） | `tests/unit/domain/exceptions/`、`tests/unit/interfaces/api/test_exception_handlers.py` | Task 0、Task 10 |
-| **SDD 架构验证** | 六边形架构约束 | 分层守护、端口对账、接线内省、零事件零写、判环与判环器自检 | `tests/unit/architecture/test_arch_health_dashboard.py` | Task 9 |
+| **SDD 架构验证** | 六边形架构约束 | 分层守护（含 domain 全文子串与新路由的认证依赖三写法）、端口对账、接线内省、零事件零写、只读通道名字级守护、判环与判环器自检 | `tests/unit/architecture/test_arch_health_dashboard.py` | Task 9 |
 | **集成测试** | 检索打点真实链 | 真实 Qdrant 与 embedding 下的一次检索后样本 +1；`/metrics` 含直方图 | `tests/integration/test_integration_health_dashboard.py` | Task 2 |
-| **集成测试** | 账本与记录器真实 PG | 明细落行（两次写入两行）、小时聚合与跨小时分桶、范围查询、迁移在位与索引、记录器整链、独立会话写入（按唯一模型名定向清理，不走事务回滚） | `tests/integration/test_integration_token_usage.py` | Task 3 |
-| **集成测试** | 探测真实服务 | 六探测对真实服务全部 `healthy`；Neo4j 指向断端口后 `unhealthy` | `tests/integration/test_integration_health_dashboard.py` | Task 4 |
+| **集成测试** | 账本与记录器真实 PG | 明细落行（两次写入两行）、小时聚合与跨小时分桶、范围查询、聚合耗时上界、迁移在位（表/索引/约束）、记录器整链、独立会话写入（按唯一模型名定向清理，不走事务回滚） | `tests/integration/test_integration_token_usage.py` | Task 3 |
+| **集成测试** | 探测真实服务 | 六探测对真实服务全部 `healthy`（需六服务可达，动态跳过）；Neo4j 指向断端口后 `unhealthy` | `tests/integration/test_integration_health_dashboard.py` | Task 4 |
 | **集成测试** | Agent 枚举真实 Redis | 写入后 `list_all` 读出；键过期后不再出现 | `tests/integration/test_integration_health_dashboard.py` | Task 5 |
-| **集成测试** | `events` 段读面真实 PG | 待发布事件写入后计数与最老时间戳、死信入队后 `count_pending`、无请求 session 时发件箱与死信读面的回退 | `tests/integration/test_integration_health_dashboard.py` | Task 5 |
-| **集成测试** | 端到端全量装配 | 200 形态、401/403、断链段降级、并发 20、刷新延迟 P95、PostgreSQL 往返计数 | `tests/integration/test_integration_health_dashboard.py` | Task 7、Task 10 |
+| **集成测试** | `events` 段读面真实 PG | 待发布事件写入后计数与最老时间戳、死信入队后 `count_pending`、无请求 session 时发件箱与死信读面的回退、迁移 `020` 在位 | `tests/integration/test_integration_health_dashboard.py` | Task 5 |
+| **集成测试** | 端到端全量装配 | 200 形态、401/403、断链段降级、并发 20、刷新延迟 P95（5 次预热 + 50 次采样）、PG 查询计数、连接无泄漏 | `tests/integration/test_integration_health_dashboard.py` | Task 10 |
 
-> epics 名义测试文件 ↔ 实际落位：`tests/unit/interfaces/test_health_dashboard.py` → 按组件拆入上表单元测试文件（主要面在 `tests/unit/application/services/test_health_dashboard_service.py` 与 `tests/unit/interfaces/api/test_health_dashboard_routes.py`）；`tests/integration/test_health_dashboard_integration.py` → `tests/integration/test_integration_health_dashboard.py`（账本单列 `tests/integration/test_integration_token_usage.py`）；`tests/e2e/test_health_dashboard_e2e.py` → 端到端语义由验收承载（`tests/e2e/` 为空目录，全仓无 `e2e` marker 使用）。文件名一律功能性命名，不含故事编号（登记 OD-2）。
-> 既有测试的改动面（全部为增量，不删不改既有用例）：`tests/unit/interfaces/api/test_app.py`（`_PROTECTED_OPERATIONS` 增一行）、`tests/unit/domain/services/test_gateway_route_policy.py`（具名规则计数 11 → 12）、`tests/contracts/test_port_contract_agent_repository.py`（`REQUIRED_METHODS` 与版本）、两个检索服务的存量单测（只追加用例）、`test_litellm_llm_client.py` 与 `test_redis_agent_repository.py`（只追加用例）、`tests/unit/application/test_tracing_decorator.py`（可选：新增键的字面断言）。
+> epics 名义测试文件 ↔ 实际落位：`tests/unit/interfaces/test_health_dashboard.py` → 按组件拆入上表单元测试文件（主要面在 `tests/unit/application/services/test_health_dashboard_service.py` 与 `tests/unit/interfaces/api/test_health_dashboard_routes.py`）；`tests/integration/test_health_dashboard_integration.py` → `tests/integration/test_integration_health_dashboard.py`（账本单列 `tests/integration/test_integration_token_usage.py`）；`tests/e2e/test_health_dashboard_e2e.py` → 端到端语义由验收承载（`tests/e2e/` 为空目录，全仓无 `e2e` marker 使用）。文件名一律功能性命名，不含故事编号（登记 OD-2）；epics 点名的实施指南 `docs/developer/sdd-tdd-fusion-guide.md`（接口层测试示例）作为接口层测试的形态参考。
+> 既有测试的改动面（全部为增量，不删不改既有用例）：`tests/unit/interfaces/api/test_app.py`（`_PROTECTED_OPERATIONS` 增一行）、`tests/unit/domain/services/test_gateway_route_policy.py`（规则总数 11 → 12、具名 10 → 11；用例改名 `test_default_table_has_twelve_rules` 并同步 docstring——这是「不删不改既有用例」的唯一例外）、`tests/contracts/test_port_contract_agent_repository.py`（`REQUIRED_METHODS` 与版本）、两个检索服务的存量单测（只追加用例）、`test_litellm_llm_client.py` 与 `test_redis_agent_repository.py`（只追加用例）、`tests/unit/application/test_tracing_decorator.py`（新增键的字面断言——落位钉死在此）。
 
 ---
 
@@ -638,9 +666,9 @@
   - 领域层：≥90%（新增值对象与分位数纯函数）
   - 应用层：≥85%（DTO 族、聚合服务、用例与两个检索服务的打点）
   - 基础设施层：≥75%（度量、账本、记录器、探测适配器与工厂）
-  - 本 Story 的自检目标（不入门禁脚本）：接口层新增与改动文件（`health_dashboard.py`、`system_commands.py`、`system_controller.py`、`main.py`）与基础设施层改动文件（`litellm_llm_client.py` 的用量捕获分支、`redis_agent_repository.py` 的 `list_all`）各 ≥85%——以 `coverage report --include` 逐文件查看，未达标补用例
-- [ ] **关键路径覆盖率 100%**：`derive_system_health` 的全部分支（含死信与积压超期两条规则）；`build_dashboard` 六段容错（含 `events` 段三个子源）与超时分支；`percentile`；`LLMUsageRecorder.record`；`SlidingWindowLatencyMetrics` 的窗口与上限分支；`list_all` 的跳过分支；发件箱与死信读面的会话回退分支
-- [ ] **验收出口覆盖 100%**：仪表盘的三种系统状态（healthy/degraded/unhealthy）与三类可构造的段降级（账本不可达、Agent 存储不可达、空窗口）各有端到端场景，401 与 403 各一个（epics「E2E 测试覆盖率≥80%」的落地口径）；死信与积压超期两条降级规则因共享库下无判别力由规则表单测承载（见场景推演）
+  - 本 Story 的自检目标（不入门禁脚本）：epics「接口层覆盖率 ≥85%」以逐文件自检承载——仓内分层门禁脚本只有 domain/application/infrastructure 三档（`scripts/check_coverage_gates.py:66-71`），没有接口层档（OD-25）；接口层新增与改动文件（`health_dashboard.py`、`system_commands.py`、`system_controller.py`、`main.py`）与基础设施层改动文件（`litellm_llm_client.py` 的用量捕获分支、`redis_agent_repository.py` 的 `list_all`）各 ≥85%——以 `coverage report --include` 逐文件查看，未达标补用例
+- [ ] **关键路径覆盖率 100%**：`derive_system_health` 的全部分支（Agent 两条、检索超目标、死信与积压超期、段降级、关键组件）；`build_dashboard` 六段容错（含 `events` 段三个子源的容错与串行）与超时分支；LLM 客户端的记录器调用与等待上限分支；`percentile`；`LLMUsageRecorder.record`；`SlidingWindowLatencyMetrics` 的窗口与上限分支；`list_all` 的跳过分支；发件箱与死信读面的会话回退分支
+- [ ] **验收出口覆盖 100%**：系统状态 `unhealthy` 与 `degraded` 各有端到端场景（`healthy` 由规则表单测承载——共享库里恒有超期待发布行，端到端不可构造）；段降级两种（账本不可达、Agent 存储不可达）与一种空态（空窗口）各有场景，401 与 403 各一个（epics「E2E 测试覆盖率≥80%」的落地口径）；死信与积压超期两条降级规则因共享库下无判别力由规则表单测承载（见场景推演）
 
 #### 代码质量门禁
 - [ ] **Ruff 检查通过**（`ruff check src/`）
@@ -683,7 +711,11 @@
 | 发件箱与死信清理 | 发件箱行按本场景的 `event_id` 精确删除（`DELETE FROM event_outbox WHERE event_id = ANY(:ids)`——6-x 验收 teardown 的定向清理先例）；死信条目经 `mark_action_taken` 置为 processed，不删除 |
 | Agent 数据清理 | 按精确键名删除本场景写入的 `sisys:agent:{agent_id}` 与评估快照键；不用 `scan_iter` 做清理 |
 | 连接池 | 双清 resolver 缓存前在共享循环上关闭 `redis_connection_manager` 的连接池并 dispose PG 引擎（7-3 `:105-133`） |
-| 集成测试计数 | 手写薄包装与哨兵，`finally` 还原并断言已还原；不引用 `unittest.mock`（用户裁定 2026-12-08） |
+| 集成测试计数 | 手写薄包装与哨兵，`finally` 还原并断言已还原；不引用 `unittest.mock`（用户裁定 2026-12-08）；PG 查询计数以 SQLAlchemy 的 `before_cursor_execute` 事件钩子承载（官方机制、非替身，同样 `finally` 移除） |
+| CLI 进程内直调 | 直调前双清 → `SystemExit` 兜底 → 直调后再双清（7-1 `_invoke_cli` 先例）；标记「私有循环」的场景 teardown 不关池不 dispose——控制器经 `asyncio.run` 用的是已结束的循环 |
+| 真实 LLM 场景的账本行 | 不清理（行与测试套件内其他真实 LLM 调用经同一生产路径留下的行不可区分）；任何断言不对账本做全局绝对计数 |
+| 整点与日界竞态 | Token 两个场景以响应 `generated_at` 截断到小时为锚；距下一个整点不足 5 秒时先等待 |
+| 回归命令 | 沿用 ini 的 `addopts`（含 `--dist loadgroup`），不得以 `-o addopts=…` 整串覆盖——否则 `xdist_group` 失效、文件内场景跨 worker 乱序 |
 
 **禁止行为：**
 - ❌ 集成测试手动 `delete`/`truncate`（应用 transaction rollback）
@@ -697,7 +729,7 @@
 - ❌ `# noqa`、`# type: ignore`、`--ignore`、修改阈值消除告警
 
 **验证要求：**
-- [ ] 并行测试 `pytest tests/unit tests/integration tests/acceptance tests/contracts -n 6 --no-cov -o addopts="--strict-markers --tb=short" -p no:cacheprovider` 通过
+- [ ] 并行测试 `pytest tests/unit tests/integration tests/acceptance tests/contracts -n 6 --no-cov -p no:cacheprovider` 通过（沿用 ini 的 `addopts`——含 `--dist loadgroup`，与 CI 一致）
 - [ ] 连续 5 次运行无随机失败（或以「首轮修复 + 连续稳定 + 预存环境项排除法」的等效证据记录，如实注明）
 - [ ] `poetry run ruff check` 通过
 - [ ] `poetry run mypy` 通过
@@ -712,7 +744,7 @@
 |----|-------------|-----------|-------------|----------|
 | AC-1 | 聚合视图六段与哨兵、段级容错、缓存段 | Task 6 | 6.1~6.20（DTO 族、推导、六段编排、用例与注册） | `test_health_dashboard.py`、`test_health_dashboard_service.py`、`test_acceptance_health_dashboard.*` |
 | AC-2 | 六组件并发探测、超时、关键性推导 | Task 4、Task 6 | 4.1~4.8、6.9~6.12 | `test_component_probes.py`、`test_component_health.py`、`test_acceptance_health_dashboard.*` |
-| AC-3 | Agent 枚举、健康映射、评估分数、会话计数 | Task 5、Task 6 | 5.1~5.4、6.9~6.12 | `test_redis_agent_repository.py`、`test_health_dashboard_service.py`、`test_acceptance_health_dashboard.*` |
+| AC-3 | Agent 枚举、健康映射、评估分数、会话计数、两条 Agent 降级规则 | Task 5、Task 6、Task 9 | 5.1~5.4、6.9~6.12、9.2 | `test_redis_agent_repository.py`、`test_health_dashboard_service.py`、`test_acceptance_health_dashboard.*` |
 | AC-4 | 真实用量入账、今日/本月/趋势/按模型 | Task 3、Task 6 | 3.1~3.16、6.9~6.12 | `test_token_usage.py`、`test_token_usage_ledger_repository.py`、`test_llm_usage_recorder.py`、`test_litellm_llm_client.py`、`test_integration_token_usage.py`、`test_acceptance_health_dashboard.*` |
 | AC-5 | 检索打点、滑动窗口分位数、目标对照 | Task 1、Task 2、Task 6 | 1.1~1.8、2.1~2.12、6.9~6.12 | `test_latency.py`、`test_latency_percentiles.py`、`test_latency_metrics.py`、`test_hybrid_search_service.py`、`test_layered_retrieval_service.py`、`test_acceptance_health_dashboard.*` |
 | AC-6 | 根 span、探测与分段子 span、NoOp 降级 | Task 5、Task 6 | 5.5~5.8、6.13~6.16 | `test_health_dashboard_service.py`、`test_acceptance_health_dashboard.*` |
@@ -738,8 +770,8 @@
 
 > **目的：** 在进入代码实现前，明确数据模型、端口契约、API 契约、异常契约、迁移契约、验收标准与六边形架构边界。这是 SDD 规范驱动的基础。
 
-- [ ] Subtask 0.1: 冻结领域模型与端口契约——值对象、三个基础端口、`HealthDashboardPort` 与 DTO 族、方法契约（以上各表即规格）；编写端口契约测试 `tests/contracts/test_port_contract_health_dashboard.py`（七个新注册端口与四个端口方法扩展的注册、interface、版本、生命周期、元数据断言；resolve 维度随实现就位逐端口转绿，不得以静默 `return` 保留恒绿分支——1-12 幽灵端口教训）；运行确认失败（🔴 红阶段验证）
-- [ ] Subtask 0.2: 创建/更新 `docs/api/openapi.yaml`（`/system/dashboard` 与 15 个响应 schema）；编写 `tests/contracts/test_api_contract_health_dashboard.py`；运行确认失败（🔴 红——运行时无该端点）
+- [ ] Subtask 0.1: 冻结领域模型与端口契约——值对象、三个基础端口、`HealthDashboardPort` 与 DTO 族、方法契约（以上各表即规格）；编写端口契约测试 `tests/contracts/test_port_contract_health_dashboard.py`（七个新注册端口与另三个既有端口方法扩展的注册、interface、版本、生命周期、元数据断言；resolve 维度随实现就位逐端口转绿，不得以静默 `return` 保留恒绿分支——1-12 幽灵端口教训）；运行确认失败（🔴 红阶段验证）
+- [ ] Subtask 0.2: 创建/更新 `docs/api/openapi.yaml`（`/system/dashboard` 与 15 个响应 schema——名单见 API 契约节）；编写 `tests/contracts/test_api_contract_health_dashboard.py`；运行确认失败（🔴 红——运行时无该端点）
 - [ ] Subtask 0.3: 领域异常契约复核——确认零新增异常类；跑既有异常门禁取基线（`poetry run pytest tests/unit/domain/exceptions/ -v` 与 `tests/unit/interfaces/api/test_exception_handlers.py`）
 - [ ] Subtask 0.4: 编写 Gherkin 验收测试 `tests/acceptance/test_acceptance_health_dashboard.feature`（35 场景）与 BDD 步骤实现 `tests/acceptance/test_acceptance_health_dashboard.py`（含场景绑定对账用例）；运行确认失败（🔴 红阶段验证——失败原因是行为未实现，不得因 ImportError 连坐）
 - [ ] Subtask 0.5: 修订架构文档（精确落点见 Dev Notes「文档同步清单」）
@@ -747,7 +779,7 @@
 - [ ] Subtask 0.7: 链路接线断言清单落档（上方清单表即规格——逐条核对承载测试文件在测试分类表中存在）
 - [ ] Subtask 0.8: 台账落档——`deferred-work.md` 新增「Story 7-4 Task 0 前置落档」一节（逐条处置见 Dev Notes「台账处置清单」）
 - [ ] Subtask 0.9: 交付规格冻结——35 个验收场景逐个做三轴推演（前置可达 / 期望唯一可写 / 测试环境可观测），结论写入故事文件「场景推演留痕」
-- [ ] Subtask 0.10: 迁移与响应 schema 契约冻结——表结构、约束、迁移文件名、响应模型字段表定稿（即上方「数据模型」节与 API 契约节；实现期不得改字段名，改名须回到本 Subtask 修订规格）
+- [ ] Subtask 0.10: 迁移与响应 schema 契约冻结——两张表（账本新表、死信表首次入链）的结构、约束、迁移文件名（`019`、`020`）与响应模型字段表定稿（即上方「数据模型」节与 API 契约节；实现期不得改字段名，改名须回到本 Subtask 修订规格）
 
 **完成标准/Definition of Done:**
 - [ ] 规范项全部定义完毕
@@ -764,7 +796,7 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/domain/value_objects/test_latency.py`（`LatencyWindow`/`LatencySnapshot` 不变量：非正窗口、负样本数、0 样本带分位数、非 0 样本缺分位数均抛 242）与 `tests/unit/domain/services/test_latency_percentiles.py`（n=1、n=10、全等样本、q=1、空样本、q 越界） |
+| 🔴 红 | 编写 `tests/unit/domain/value_objects/test_latency.py`（`LatencyWindow`/`LatencySnapshot` 不变量：非正窗口、负样本数、0 样本带分位数、非 0 样本缺分位数均抛 242）与 `tests/unit/domain/services/test_latency_percentiles.py`（n=1、n=10、全等样本、闭集内全部 `(q, n)` 的位次全量枚举、空样本、闭集外的 q——如 1 与 0.07） |
 | 🟢 绿 | 实现 `src/domain/value_objects/latency.py` 与 `src/domain/services/latency_percentiles.py` 最小代码 |
 | 🟡 变异 | 把 nearest-rank 的下标改为 `floor(q × n)` → n=10 的 `p50` 断言必红；去掉空样本守卫 → 必红；还原后绿 |
 | 🔄 重构 | 类型注解、中文 docstring，运行 `ruff` + `mypy` |
@@ -778,7 +810,7 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/infrastructure/monitoring/test_latency_metrics.py`（私有 `CollectorRegistry`：记录与快照、样本滑出窗口、样本上限截断、时钟注入、负耗时抛 242、直方图桶边界等于 `Histogram.DEFAULT_BUCKETS` 且与 semconv 边界逐值相等、并发线程记录无丢失）；扩展端口契约测试的 `latency_metrics` 维度（注册、版本、生命周期、resolve 为实现类） |
+| 🔴 红 | 编写 `tests/unit/infrastructure/monitoring/test_latency_metrics.py`（私有 `CollectorRegistry`：记录与快照、样本滑出窗口、样本上限截断、时钟注入、负耗时抛 242、直方图桶边界等于 `Histogram.DEFAULT_BUCKETS`、其有限部分（`[:-1]`）与 semconv 的 14 个边界逐值相等（semconv 边界在测试内以字面量元组镜像并注规范出处）、并发线程记录无丢失）；扩展端口契约测试的 `latency_metrics` 维度（注册、版本、生命周期、resolve 为实现类） |
 | 🟢 绿 | 实现 `src/domain/ports/latency_metrics.py`、`src/infrastructure/monitoring/latency_metrics.py`、工厂 `src/infrastructure/config/latency_metrics.py`；组合根注册 `latency_metrics` |
 | 🟡 变异 | 去掉窗口过滤 → 「滑出样本不计入」必红；去掉样本上限截断 → 上限断言必红；去掉模块级实例缓存 → 契约测试的「重复 resolve 得同一实例」必红；还原后绿 |
 | 🔄 重构 | 线程安全与锁粒度收敛，运行 `ruff` + `mypy` |
@@ -803,21 +835,21 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 扩展 `tests/unit/application/test_hybrid_search_service.py`：注入 `AsyncMock(spec=LatencyMetricsPort)` 后一次成功检索 → `record` 恰被调用一次且 `operation == LatencyOperations.HYBRID_RETRIEVAL`、耗时不小于内层延迟；内层抛 `HybridSearchError` → `record` 仍恰一次且异常原样上抛；不注入端口 → 行为与返回值不变（存量用例零改动） |
-| 🟢 绿 | `HybridSearchService.__init__` 追加 keyword-only 可选依赖 `latency: LatencyMetricsPort \| None = None`；`search` 以 `time.perf_counter` 计时，成功与异常出口都记录（异常原样上抛）；度量自身异常不得外溢（捕获并记警告） |
-| 🟡 变异 | 删掉异常出口的记录 → 「失败路径样本 +1」必红；把操作名换成 `LAYERED_RETRIEVAL` → 断言必红；还原后绿 |
+| 🔴 红 | 扩展 `tests/unit/application/test_hybrid_search_service.py`：注入 `AsyncMock(spec=LatencyMetricsPort)` 后一次成功检索 → `record` 恰被调用一次且 `operation == LatencyOperations.HYBRID_RETRIEVAL`、耗时不小于内层延迟；内层抛 `HybridSearchError` → `record` 仍恰一次且异常原样上抛；入参校验失败（`ValidationError`）→ `record` 零调用；不注入端口 → 行为与返回值不变（存量用例零改动） |
+| 🟢 绿 | `HybridSearchService.__init__` 追加 keyword-only 可选依赖 `latency: LatencyMetricsPort \| None = None`；`search` 在入参校验之后以 `time.perf_counter` 计时，成功与异常出口都记录（异常原样上抛；校验失败不记）；度量自身异常不得外溢（捕获并记警告） |
+| 🟡 变异 | 删掉异常出口的记录 → 「失败路径样本 +1」必红；把操作名换成 `LAYERED_RETRIEVAL` → 断言必红；把计时起点提到入参校验之前 → 「校验失败不记样本」必红；还原后绿 |
 | 🔄 重构 | 计时逻辑收敛为私有辅助，运行 `ruff` + `mypy` |
 
 - [ ] Subtask 2.1: 🔴 红 — 编写混合检索计时失败测试
 - [ ] Subtask 2.2: 🟢 绿 — 实现可选依赖与计时
-- [ ] Subtask 2.3: 🟡 变异 — 异常出口与操作名两处突变实证
+- [ ] Subtask 2.3: 🟡 变异 — 异常出口、操作名与计时起点三处突变实证
 - [ ] Subtask 2.4: 🔄 重构 — 优化代码
 
 #### TDD 循环 B：`LayeredRetrievalService` 计时
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 扩展 `tests/unit/application/services/test_layered_retrieval_service.py`：`search_top_down` 与 `search_bottom_up` 各一次调用 → `record` 各恰一次且操作名为 `LAYERED_RETRIEVAL`；经 `retrieve` 入口一次 → 只记一次（`retrieve` 委托 `search_top_down`，不得双计）；失败路径同样记样本 |
+| 🔴 红 | 扩展 `tests/unit/application/services/test_layered_retrieval_service.py`：`search_top_down` 与 `search_bottom_up` 各一次调用 → `record` 各恰一次且操作名为 `LAYERED_RETRIEVAL`；经 `retrieve` 入口一次 → 只记一次（`retrieve` 委托 `search_top_down`，不得双计）；失败路径同样记样本；入参校验失败不记样本 |
 | 🟢 绿 | `LayeredRetrievalService.__init__` 追加同款可选依赖，两个入口计时（`retrieve` 不另计） |
 | 🟡 变异 | 在 `retrieve` 上也加计时 → 「只记一次」必红；删掉 `search_bottom_up` 的记录 → 必红；还原后绿 |
 | 🔄 重构 | 与循环 A 共用的计时形态保持同构（不抽跨服务公共抽象——两个服务各自私有） |
@@ -831,7 +863,7 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 扩展端口契约测试：两个检索服务工厂的 `inspect.getsource` 含 `latency_metrics`；编写 `tests/integration/test_integration_health_dashboard.py` 的打点真实链用例（真实 Qdrant 与 embedding 可达时一次检索后 `retrieval.layered` 样本数 +1、`retrieval.hybrid` 至少 +1；`/api/v1/system/metrics` 文本含 `sisys_operation_duration_seconds_bucket` 与 `_count`） |
+| 🔴 红 | 扩展端口契约测试：两个检索服务工厂的 `inspect.getsource` 含 `latency_metrics`；编写 `tests/integration/test_integration_health_dashboard.py` 的打点真实链用例（真实 Qdrant 与 embedding 可达时一次检索后 `retrieval.layered` 样本数 +1、`retrieval.hybrid` 至少 +1——不以调用结果形态为前置；`/api/v1/system/metrics` 文本含 `sisys_operation_duration_seconds_bucket` 与 `_count`；文件级显式 `pytestmark`——集成目录按文件名关键词自动打服务标记，`health_dashboard` 不命中） |
 | 🟢 绿 | 组合根两个工厂增注 `latency=resolver.resolve("latency_metrics")`（版本与生命周期不变） |
 | 🟡 变异 | 去掉某一工厂的注入 → 该服务对应的「样本 +1」断言必红（接线内省锚同时红）；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；两个服务的存量单测零改动全绿 |
@@ -856,9 +888,9 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/domain/value_objects/test_token_usage.py`（负 tokens 242——经既有 `TokenConsumption` 守卫传导、非法 `route_type` 与 `call_kind` 242、负 `latency_ms` 242、naive 时间戳 242、`start >= end` 201、`TokenUsageSummary` 合计等于逐桶之和） |
-| 🟢 绿 | 实现 `src/domain/value_objects/token_usage.py`（复用 `TokenConsumption`）与 `src/domain/ports/token_usage_ledger.py` |
-| 🟡 变异 | 把 `start < end` 守卫删掉 → 201 断言必红；把 `TokenUsageSummary` 的合计守卫删掉 → 必红；还原后绿 |
+| 🔴 红 | 编写 `tests/unit/domain/value_objects/test_token_usage.py`（负 tokens 242——经既有 `TokenConsumption` 守卫传导、非法 `route_type` 与 `call_kind` 242、负 `latency_ms` 242、naive 时间戳 242、`start > end` 242、`start == end` 零桶、`TokenUsageSummary` 合计等于逐桶之和） |
+| 🟢 绿 | 实现 `src/domain/value_objects/token_usage.py`（复用 `TokenConsumption`）与 `src/domain/ports/token_usage_ledger.py`（含查询对象 `TokenUsageQuery`） |
+| 🟡 变异 | 把 `start > end` 守卫删掉 → 242 断言必红；把 `TokenUsageSummary` 的合计守卫删掉 → 必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
 - [ ] Subtask 3.1: 🔴 红 — 编写用量值对象失败测试
@@ -870,8 +902,8 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/infrastructure/storage/test_token_usage_ledger_repository.py`（`INSERT` 的列集与参数绑定、聚合查询的稳定子串——`date_trunc('hour', occurred_at AT TIME ZONE 'UTC')`、`GROUP BY` 小时 × 模型 × 路由类型与 `COUNT`/`SUM`、PG 异常包装 103 且带 `cause`、独立会话策略——断言不调用 `get_session()` 而走注入的 `session_factory`）与 `tests/integration/test_integration_token_usage.py` 的账本用例（迁移在位与 `occurred_at` 索引、两次 `record` 落两行、同一小时的两次调用聚合为同一小时桶且合计翻倍、跨小时分桶、`[start, end)` 半开区间、按模型与路由类型过滤、空结果全 0、独立会话提交后对其他会话可见） |
-| 🟢 绿 | 实现迁移 `019_token_usage_log.py`、`models/token_usage.py`（`TokenUsageLogModel`，`models/__init__.py` 导出）、`repository/token_usage_ledger_repository.py`（`INSERT` + 单条聚合查询）、工厂 `build_token_usage_ledger`；组合根注册 `token_usage_ledger` |
+| 🔴 红 | 编写 `tests/unit/infrastructure/storage/test_token_usage_ledger_repository.py`（`INSERT` 的列集与参数绑定、聚合查询的稳定子串——`date_trunc('hour', occurred_at AT TIME ZONE 'UTC')`、`GROUP BY` 小时 × 模型 × 路由类型与 `COUNT`/`SUM`、`hour_start` 读回补 UTC 时区、PG 异常包装 103 且带 `cause`、独立会话策略——断言不调用 `get_session()` 而走注入的 `session_factory`）与 `tests/integration/test_integration_token_usage.py` 的账本用例（迁移在位——表、`occurred_at` 索引、CHECK 约束；两次 `record` 落两行、同一小时的两次调用聚合为同一小时桶且合计翻倍、跨小时分桶、`[start, end)` 半开区间、按模型与路由类型过滤、空结果全 0、千行明细下聚合耗时小于 100ms、独立会话提交后对其他会话可见；文件级显式 `pytestmark`） |
+| 🟢 绿 | 实现迁移 `019_token_usage_log.py`、`models/token_usage.py`（`TokenUsageLogModel`——`__table_args__` 声明索引与具名 CHECK，`models/__init__.py` 导出）、`repository/token_usage_ledger_repository.py`（`INSERT` + 单条聚合查询；`hour_start` 读回 `.replace(tzinfo=UTC)`；成本以 `Decimal` 求和）、工厂 `build_token_usage_ledger`；组合根注册 `token_usage_ledger` |
 | 🟡 变异 | 去掉聚合查询的小时截断 → 跨小时分桶断言必红；把窗口谓词 `>= :start AND < :end` 改成闭区间 → 半开区间断言必红（边界时刻的行被相邻窗口重复计入）；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；迁移往返（`upgrade head` → `downgrade -1` → `upgrade head`）在一次性临时数据库上手工验证并留痕，不对共享测试库执行 downgrade |
 
@@ -884,28 +916,28 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/infrastructure/monitoring/test_llm_usage_recorder.py`（`usage` 缺失或任一 token 为 None → 账本与 `metrics` 零调用；路由分类：模型命中云端集合 → `cloud`、未命中 → `local`、`response.model` 优先于 `config.model`；成本等于 `CostCalculator` 对同参的返回值；调用类型与耗时原样进入 `TokenUsageRecord`；调用序列为账本 → `record_token_usage` → `record_cost`；账本抛错时异常上抛且不再转发 `metrics`——基础端口以 `AsyncMock(spec=...)`、`MagicMock(spec=CostCalculator)` 替身） |
-| 🟢 绿 | 实现 `src/infrastructure/monitoring/llm_usage_recorder.py` 与工厂 `build_llm_usage_recorder`（云端模型名集合取自 `UDMRConfig.from_env().cloud_configs` 中 `enabled` 者——在工厂内提取原始值注入，记录器不 import 配置对象）；组合根注册 `llm_usage_recorder` |
-| 🟡 变异 | 把路由分类取反 → `route_type` 断言必红；调换账本与 `metrics` 的调用顺序 → 序列断言必红；在记录器内吞掉账本异常 → 「异常上抛」必红；还原后绿 |
+| 🔴 红 | 编写 `tests/unit/infrastructure/monitoring/test_llm_usage_recorder.py`（`usage` 缺失或 `prompt_tokens`/`completion_tokens` 任一缺失或非整数 → 账本与 `metrics` 零调用；路由分类：模型命中云端集合 → `cloud`、未命中 → `local`、UDMR 主开关关闭 → `local`；生效模型名取 `config.model`——`response.model` 是带日期的快照名时仍按 `config.model` 判定与定价；成本等于 `CostCalculator` 对同参的返回值；调用类型与耗时原样进入 `TokenUsageRecord`；调用序列为 `record_token_usage` → `record_cost` → 账本；账本抛错时异常上抛且 `metrics` 已转发——基础端口以 `AsyncMock(spec=...)`、`MagicMock(spec=CostCalculator)` 替身） |
+| 🟢 绿 | 实现 `src/infrastructure/monitoring/llm_usage_recorder.py` 与工厂 `build_llm_usage_recorder`（云端模型名集合取自 `UDMRConfig.from_env()`——主开关开启时为 `cloud_configs` 各项的 `model`，关闭时为空集；在工厂内提取原始值注入，记录器不 import 配置对象）；组合根注册 `llm_usage_recorder` |
+| 🟡 变异 | 把路由分类取反 → `route_type` 断言必红；把生效模型名改取 `response.model` → 「快照名回显」用例必红；调换账本与 `metrics` 的调用顺序 → 序列断言必红；在记录器内吞掉账本异常 → 「异常上抛」必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
 - [ ] Subtask 3.9: 🔴 红 — 编写记录器失败测试
 - [ ] Subtask 3.10: 🟢 绿 — 实现记录器与工厂并注册
-- [ ] Subtask 3.11: 🟡 变异 — 路由分类、调用顺序、异常上抛三处突变实证
+- [ ] Subtask 3.11: 🟡 变异 — 路由分类、生效模型名、调用顺序、异常上抛四处突变实证
 - [ ] Subtask 3.12: 🔄 重构 — 优化代码
 
 #### TDD 循环 D：LLM 客户端接入与整链
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 扩展 `tests/unit/infrastructure/external_services/llm/test_litellm_llm_client.py`（`generate` 与 `structured_generate` 各调用一次 `usage_recorder.record`，入参为解析后的 `LLMResponse`、生效配置、各自的调用类型与测得的耗时；`usage` 缺失不调用；记录器抛出任意异常时返回值不变且记一条警告；未传记录器零行为变化）；扩展端口契约测试（`llm_client` 工厂源码含 `llm_usage_recorder`）；扩展集成测试（真实 PG + 真实记录器 + 手工构造的 `LLMResponse` → 账本行与 `sisys_token_prompt_total` 同步增加） |
-| 🟢 绿 | `LitellmLLMClient.__init__` 追加 keyword-only 可选依赖 `usage_recorder=None`；两条路径解析成功后调用记录器（耗时以 `time.perf_counter` 围绕 `litellm.acompletion` 调用测得，调用类型由所在路径给出），捕获记录器异常并记警告；组合根 `llm_client` 工厂增注 |
-| 🟡 变异 | 只在 `generate` 接入 → `structured_generate` 断言必红（反之亦然）；去掉对记录器异常的捕获 → 「返回值不变」必红；去掉工厂注入 → 契约 getsource 锚必红；还原后绿 |
+| 🔴 红 | 扩展 `tests/unit/infrastructure/external_services/llm/test_litellm_llm_client.py`（`generate` 与 `structured_generate` 各调用一次 `usage_recorder.record`，入参为解析后的 `LLMResponse`、生效配置、各自的调用类型与测得的耗时；`structured_generate` 在 Schema 转换失败时记录器仍恰被调用一次；`usage` 缺失不调用；记录器抛出任意异常时返回值不变且记一条警告；记录器挂起超过 1 秒时返回值不变且耗时增量小于 1.5 秒；未传记录器零行为变化）；扩展端口契约测试（`llm_client` 工厂源码含 `llm_usage_recorder`）；扩展集成测试（真实 PG + 真实记录器 + 手工构造的 `LLMResponse` → 账本行与 `sisys_token_prompt_total{model,route_type}` 同步增加） |
+| 🟢 绿 | `LitellmLLMClient.__init__` 追加 keyword-only 可选依赖 `usage_recorder=None`；两条路径在 `_parse_llm_response` 成功后调用记录器——`structured_generate` 的调用点在 tool_json 重建之后、Schema 转换之前（用量已实际发生，入账不依赖 Schema 校验结果）；耗时以 `time.perf_counter` 围绕整个 `AsyncRetrying` 块测得（含重试与退避——端到端耗时），调用类型由所在路径给出；调用以 `asyncio.wait_for(…, timeout=USAGE_LEDGER_TIMEOUT_SECONDS)`（模块常量 1.0 秒）包裹，超时与任何异常同等处理（`except Exception` 捕获并记警告——不捕获 `BaseException`）；组合根 `llm_client` 工厂增注 |
+| 🟡 变异 | 只在 `generate` 接入 → `structured_generate` 断言必红（反之亦然）；去掉对记录器异常的捕获 → 「返回值不变」必红；去掉等待上限 → 「挂起有界」必红；把 `structured_generate` 的调用点移到 Schema 转换之后 → 「转换失败仍入账」必红；去掉工厂注入 → 契约 getsource 锚必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；LLM 客户端存量单测零改动全绿 |
 
 - [ ] Subtask 3.13: 🔴 红 — 编写客户端捕获、接线契约与整链集成失败测试
 - [ ] Subtask 3.14: 🟢 绿 — 实现客户端可选依赖与组合根增注
-- [ ] Subtask 3.15: 🟡 变异 — 两条路径逐一移除接入、移除异常捕获、移除工厂注入四处突变实证
+- [ ] Subtask 3.15: 🟡 变异 — 两条路径逐一移除接入、移除异常捕获、移除等待上限、移动调用点、移除工厂注入六处突变实证
 - [ ] Subtask 3.16: 🔄 重构 — 全量回归（LLM 族单测与集成）
 
 **完成标准/Definition of Done:**
@@ -923,8 +955,8 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/domain/value_objects/test_component_health.py`（`ComponentSpec` 空名 242、`COMPONENTS` 恰六项且名唯一、三项关键、`ComponentProbeResult` 负耗时 242、healthy 带 None 耗时 242） |
-| 🟢 绿 | 实现 `src/domain/value_objects/health_status.py`、`component_health.py` 与 `src/domain/ports/component_probe.py` |
+| 🔴 红 | 编写 `tests/unit/domain/value_objects/test_component_health.py`（`ComponentSpec` 空名 242、`COMPONENTS` 恰六项且名唯一、三项关键、`ComponentProbeResult` 负耗时 242、healthy 带 None 耗时 242、healthy 带非 None `detail` 242） |
+| 🟢 绿 | 实现 `src/domain/value_objects/health_status.py`（三值枚举）、`component_health.py` 与 `src/domain/ports/component_probe.py` |
 | 🟡 变异 | 把 `rabbitmq` 的 `critical` 改为 False → 清单断言必红；去掉 healthy 的耗时守卫 → 必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
@@ -937,18 +969,18 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/infrastructure/monitoring/test_component_probes.py`（连接管理器包装：True → healthy 带耗时、False → unhealthy、抛异常 → 原样上抛；同步调用包装经 `asyncio.to_thread`；RabbitMQ 探测以独立连接连接后关闭、失败时 `detail` 为异常类名；`detail` 不含配置口令）；扩展端口契约（`component_health_probes` 注册、resolve 返回六项且与 `COMPONENTS` 逐一相等）；扩展集成测试（六探测对真实服务全部 healthy；Neo4j 指向断端口后 unhealthy） |
-| 🟢 绿 | 实现 `src/infrastructure/monitoring/component_probes.py` 与工厂 `build_component_probes`（`src/infrastructure/config/health_dashboard.py`）；组合根注册 |
-| 🟡 变异 | 把 RabbitMQ 探测改为复用发布器连接状态 → 「独立连接」断言必红；去掉同步包装的 `to_thread` → 「不阻塞事件循环」断言必红；工厂漏掉一个探测 → 契约「恰六项」必红；还原后绿 |
+| 🔴 红 | 编写 `tests/unit/infrastructure/monitoring/test_component_probes.py`（连接管理器包装：True → healthy 带耗时、False → `unhealthy` 且 `detail == "check_failed"`、抛异常 → 原样上抛；RabbitMQ 探测以独立连接连接后关闭、失败时 `detail` 为异常类名、注入挂起的连接函数时 `detail == "timeout"` 且外层超时未触发；MinIO 探测经 `httpx.MockTransport`：200 → healthy、503 → `detail == "http_503"`、连接异常 → 异常类名、请求超时等于探测预算；`detail` 不含配置口令；替身的 `component` 属性须显式设定）；扩展端口契约（`component_health_probes` 注册、resolve 返回六项且与 `COMPONENTS` 逐一相等）；扩展集成测试（六探测对真实服务全部 healthy——动态跳过；Neo4j 指向断端口后 `unhealthy` 且 `detail == "check_failed"`） |
+| 🟢 绿 | 实现 `src/infrastructure/monitoring/component_probes.py`（三类适配器——DC-19）与工厂 `build_component_probes`（`src/infrastructure/config/health_dashboard.py`——MinIO 探测的 URL 与超时、RabbitMQ 探测的连接参数与内层超时都在工厂内自配置提取原始值注入）；组合根注册 |
+| 🟡 变异 | 把 RabbitMQ 探测改为复用发布器连接状态 → 「独立连接」断言必红；把 RabbitMQ 内层超时放大到外层预算以上 → 「内层先于外层」断言必红；把 MinIO 探测的请求超时改大 → 「超时等于预算」断言必红；工厂漏掉一个探测 → 契约「恰六项」必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
 - [ ] Subtask 4.5: 🔴 红 — 编写探测适配器失败测试并扩展契约与集成
 - [ ] Subtask 4.6: 🟢 绿 — 实现三类适配器与工厂并注册
-- [ ] Subtask 4.7: 🟡 变异 — 独立连接、线程卸载、工厂完整性三处突变实证
+- [ ] Subtask 4.7: 🟡 变异 — 独立连接、内层超时、MinIO 请求超时、工厂完整性四处突变实证
 - [ ] Subtask 4.8: 🔄 重构 — 优化代码
 
 **完成标准/Definition of Done:**
-- [ ] 六个探测适配器完成并注册
+- [ ] 六个探测实例（三类适配器）完成并注册
 - [ ] TDD 循环全部通过
 - [ ] 领域新增文件覆盖率 ≥90%，适配器 ≥85%
 
@@ -962,8 +994,8 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 扩展 `tests/unit/infrastructure/storage/redis/test_redis_agent_repository.py`（键匹配 `sisys:agent:*`、实体重建、`limit` 0 与 1001 抛 242、损坏条目跳过、Redis 故障包装 103）；扩展 `tests/contracts/test_port_contract_agent_repository.py`（`REQUIRED_METHODS` 增 `list_all`、版本 `v1.1.0`、`compatibility` 含 `v1.0.0`）；扩展集成测试（真实 Redis 写入三个 Agent → `list_all` 含三者；键过期后不再出现） |
-| 🟢 绿 | `AgentRepository` 追加 `list_all`；`RedisAgentRepository.list_all` 以 `scan_iter(match=…)` + pipeline `hget` 实现；组合根注册版本升 `v1.1.0` 并写 `compatibility=("v1.0.0",)` |
+| 🔴 红 | 扩展 `tests/unit/infrastructure/storage/redis/test_redis_agent_repository.py`（`scan_iter` 调用参数含 `count=1000`、键匹配 `sisys:agent:*`、pipeline `hget`、实体重建、`limit` 0 与 1001 抛 242、损坏条目跳过且日志不含原始 JSON、`hget` 得 None 的过期键静默跳过、Redis 故障包装 103）；扩展 `tests/contracts/test_port_contract_agent_repository.py`（`REQUIRED_METHODS` 增 `list_all`、版本 `v1.1.0`、`compatibility` 含 `v1.0.0`）；扩展集成测试（真实 Redis 写入三个 Agent → `list_all` 含三者；写后以裸客户端 `EXPIRE key 1` 再等待约 1.1 秒 → 不再出现——`save` 的 TTL 下限是 60 秒，不能直接写短 TTL） |
+| 🟢 绿 | `AgentRepository` 追加 `list_all`；`RedisAgentRepository.list_all` 以 `scan_iter(match=…, count=1000)` + pipeline `hget` 实现；`hget` 得 None 视为键已过期、静默跳过；组合根注册版本升 `v1.1.0` 并写 `compatibility=("v1.0.0",)` |
 | 🟡 变异 | 把损坏条目改为抛出 → 「跳过」断言必红；把 `limit` 守卫去掉 → 越界断言必红；把版本改回 `v1.0.0` → 契约断言必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；Agent 族存量测试零改动（除契约文件的两处同步）全绿 |
 
@@ -976,10 +1008,10 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写键字面断言（`tests/unit/application/test_tracing_decorator.py` 追加或并入服务单测）：`SpanNames.HEALTH_DASHBOARD == "health_dashboard"`、`HEALTH_PROBE == "health.probe"`、`HEALTH_SECTION_PREFIX == "health.section."` 与 20 个 `SpanAttributeKeys` 新键的字面值 |
+| 🔴 红 | 编写键字面断言（`tests/unit/application/test_tracing_decorator.py` 追加——落位钉死；服务单测文件此时尚未创建）：`SpanNames.HEALTH_DASHBOARD == "health_dashboard"`、`HEALTH_PROBE == "health.probe"`、`HEALTH_SECTION_PREFIX == "health.section."` 与 20 个 `SpanAttributeKeys` 新键的字面值 |
 | 🟢 绿 | 在 `src/application/ports/agent_tracing.py` 的两个常量类追加常量（只增不改既有键） |
 | 🟡 变异 | 改任一新键的字面值 → 字面断言必红；还原后绿 |
-| 🔄 重构 | 运行 `ruff` + `mypy`；5.7 的追踪族测试零改动全绿 |
+| 🔄 重构 | 运行 `ruff` + `mypy`；5.7 的追踪族测试零改动全绿——唯一例外是 `test_tracing_decorator.py` 追加的新键字面断言 |
 
 - [ ] Subtask 5.5: 🔴 红 — 编写 span 名与键字面断言
 - [ ] Subtask 5.6: 🟢 绿 — 追加常量
@@ -990,14 +1022,14 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/infrastructure/messaging/test_outbox_backlog.py`（PG 发件箱 `count_by_status`/`oldest_pending_at` 的语句稳定子串、有请求 session 时复用与无请求 session 时走 `session_factory`、无待发布行返回 None、PG 故障包装 103；`InMemoryOutboxRepository` 两读方法）；扩展 `tests/unit/infrastructure/messaging/test_postgres_dead_letter_queue.py`（`count_pending` 的回退与故障包装）与 `tests/unit/infrastructure/monitoring/test_exception_metrics_adapter.py`（`collect_as_dict` 委托）；扩展 `tests/contracts/test_port_contract_repositories.py` 的 `TestOutboxRepository.REQUIRED_METHODS` 与本 Story 端口契约（`outbox_repo`/`exception_metrics` 升 v1.1.0、`dead_letter_queue` 新注册）；扩展集成测试（真实 PG：待发布事件与死信的读数、无请求 session 的回退） |
-| 🟢 绿 | `OutboxRepository` 追加 `count_by_status`/`oldest_pending_at`（PG 实现补 `oldest_pending_at` 与两方法的独立会话回退，`InMemoryOutboxRepository` 补两方法）；`DeadLetterQueue` 追加 `count_pending`（PG 实现补可选 `session_factory` 与该方法的回退，`InMemoryDeadLetterQueue` 以 `len` 实现）；`ExceptionMetricsPort` 追加 `collect_as_dict`（适配器补委托）；组合根升两处版本并注册 `dead_letter_queue` |
-| 🟡 变异 | 去掉 `oldest_pending_at` 的 `status = 'pending'` 谓词（取到已发布行的时间）→ 「无待发布行返回 None」必红；去掉 `InMemoryDeadLetterQueue.count_pending` → `test_protocol_is_runtime_checkable` 必红（联动点的实证）；让适配器的 `collect_as_dict` 返回空字典 → 委托断言必红；还原后绿 |
-| 🔄 重构 | 运行 `ruff` + `mypy`；发件箱、死信与异常指标三族的存量测试零改动（契约文件与适配器单测的增量除外）全绿 |
+| 🔴 红 | 编写 `tests/unit/infrastructure/messaging/test_outbox_backlog.py`（PG 发件箱 `count_by_status`/`oldest_pending_at` 的语句稳定子串、有请求 session 时复用与无请求 session 时走 `session_factory`、无待发布行返回 None、PG 故障包装 103；`InMemoryOutboxRepository` 两读方法的行为断言——返回值形态而非 `hasattr`）；扩展 `tests/unit/infrastructure/messaging/test_postgres_dead_letter_queue.py`（`count_pending` 的回退与故障包装）与 `tests/unit/infrastructure/monitoring/test_exception_metrics_adapter.py`（`collect_as_dict` 委托）；扩展 `tests/contracts/test_port_contract_repositories.py` 的 `TestOutboxRepository.REQUIRED_METHODS` 与本 Story 端口契约（`outbox_repo`/`exception_metrics` 升 v1.1.0、`dead_letter_queue` 新注册）；扩展集成测试（真实 PG：待发布事件与死信的读数、无请求 session 的回退、迁移 `020` 在位——表、`event_id` 索引与状态 CHECK） |
+| 🟢 绿 | `OutboxRepository` 追加 `count_by_status`/`oldest_pending_at`（PG 实现补 `oldest_pending_at` 与两方法的独立会话回退，`InMemoryOutboxRepository` 补两方法）；`DeadLetterQueue` 追加 `count_pending`（PG 实现补可选 `session_factory` 与该方法的回退，`InMemoryDeadLetterQueue` 以 async 签名实现 `return len(self)`）；`ExceptionMetricsPort` 追加 `collect_as_dict`（适配器补委托）；`DeadLetterQueueModel` 迁入共享模型包（原模块 re-export）与迁移 `020_dead_letter_queue.py`；组合根升两处版本并注册 `dead_letter_queue` |
+| 🟡 变异 | 去掉 `oldest_pending_at` 的 `status = 'pending'` 谓词（取到已发布行的时间）→ 「无待发布行返回 None」必红；去掉 `InMemoryDeadLetterQueue.count_pending` → `test_protocol_is_runtime_checkable` 必红（联动点的实证）；把它的签名改为同步 `def` → 「`await` 可用」行为断言必红；让适配器的 `collect_as_dict` 返回空字典 → 委托断言必红；还原后绿 |
+| 🔄 重构 | 运行 `ruff` + `mypy`；发件箱、死信与异常指标三族的存量测试零改动（契约文件与适配器单测的增量除外）全绿；迁移 `020` 的往返升级同样在一次性临时库上手工留痕 |
 
 - [ ] Subtask 5.9: 🔴 红 — 编写事件读面失败测试并同步端口契约
 - [ ] Subtask 5.10: 🟢 绿 — 扩展三个端口的读面并注册 `dead_letter_queue`
-- [ ] Subtask 5.11: 🟡 变异 — 待发布谓词、内存死信方法、适配器委托三处突变实证
+- [ ] Subtask 5.11: 🟡 变异 — 待发布谓词、内存死信方法及其同步签名、适配器委托四处突变实证
 - [ ] Subtask 5.12: 🔄 重构 — 三族存量测试零回归
 
 **完成标准/Definition of Done:**
@@ -1015,42 +1047,42 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/application/ports/test_health_dashboard.py`（各 DTO 构造、负计数 242、`within_target` 与 `p95_ms` 的同 None 关系、`hit_rate` 越界 242） |
+| 🔴 红 | 编写 `tests/unit/application/ports/test_health_dashboard.py`（各 DTO 构造、负计数 242、`within_target` 与 `p95_ms`/样本数的 None 关系、`hit_rate` 越界 242、段哨兵不变量——`available=False` 必须 `degraded=True`、顶层守卫——`healthy` 不得带降级段、`ExceptionCounts` 的 `total`/`server_errors` 与 `by_code` 的关系） |
 | 🟢 绿 | 实现 `src/application/ports/health_dashboard.py`（DTO 族、`HealthDashboardPort`） |
-| 🟡 变异 | 去掉 `within_target` 同 None 守卫 → 必红；还原后绿 |
+| 🟡 变异 | 去掉 `within_target` 同 None 守卫 → 必红；去掉段哨兵守卫 → 「不可用必降级」必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
 - [ ] Subtask 6.1: 🔴 红 — 编写 DTO 族失败测试
 - [ ] Subtask 6.2: 🟢 绿 — 实现 DTO 族与端口
-- [ ] Subtask 6.3: 🟡 变异 — 同 None 守卫突变实证
+- [ ] Subtask 6.3: 🟡 变异 — 同 None 守卫与段哨兵守卫两处突变实证
 - [ ] Subtask 6.4: 🔄 重构 — 优化代码
 
 #### TDD 循环 B：系统状态推导纯函数
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `derive_system_health` 的规则表用例（全健康 → healthy；关键组件不健康 → unhealthy；仅非关键不健康 → degraded；Agent FAILED → degraded；检索 P95 超目标 → degraded；活跃会话达上限 → degraded；死信待处理 → degraded；最老待发布年龄超过 `outbox_stale_seconds` → degraded；任一段 degraded → 不得 healthy；多条件并存的短路优先级） |
+| 🔴 红 | 编写 `derive_system_health` 的规则表用例（全健康 → healthy；关键组件不健康 → unhealthy；仅非关键不健康 → degraded；存在 `failed` 的 Agent → degraded；活跃会话达上限 → degraded；任一检索操作 `within_target is False` → degraded——样本不足时 `within_target` 为 None、不降级；死信待处理 → degraded；最老待发布年龄超过 `outbox_stale_seconds` → degraded；任一段 `degraded` → 不得 healthy；`build_degraded` = 六段 `degraded` 的逻辑或；多条件并存的短路优先级——unhealthy 规则最先） |
 | 🟢 绿 | 实现 `src/application/services/health_dashboard_service.py` 的模块级纯函数与 `DashboardPolicy` |
-| 🟡 变异 | 交换 unhealthy 与 degraded 两条规则的顺序 → 短路优先级断言必红；删掉 `build_degraded` 合取 → 「降级不得报绿」必红；删掉死信规则 → 「死信待处理判降级」必红；还原后绿 |
+| 🟡 变异 | 交换 unhealthy 与 degraded 两条规则的顺序 → 短路优先级断言必红；删掉 `build_degraded` 合取 → 「降级不得报绿」必红；把样本不足判据去掉 → 「19 个超标样本不降级」必红；删掉死信规则 → 「死信待处理判降级」必红；还原后绿 |
 | 🔄 重构 | 规则表保持单一短路链，运行 `ruff` + `mypy` |
 
 - [ ] Subtask 6.5: 🔴 红 — 编写状态推导失败测试
 - [ ] Subtask 6.6: 🟢 绿 — 实现纯函数与策略对象
-- [ ] Subtask 6.7: 🟡 变异 — 规则顺序、降级合取、死信规则三处突变实证
+- [ ] Subtask 6.7: 🟡 变异 — 规则顺序、降级合取、死信规则、样本不足判据四处突变实证
 - [ ] Subtask 6.8: 🔄 重构 — 优化代码
 
 #### TDD 循环 C：六段编排与段级容错
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/application/services/test_health_dashboard_service.py` 的编排用例（基础端口以 `AsyncMock(spec=...)`/`MagicMock(spec=...)` 替身，时钟注入）：六段齐全且字段来自各端口；六探测并发（带延迟的替身总耗时约等于最慢者）；探测超时 → `unhealthy` + `timeout`；探测异常 → `unhealthy` + 异常类名；六段各注入一种失败 → 只有该段 `available=False` 且 `error_code` 为异常码；全段失败 → `status` 非 healthy；评估读取走 `snapshot_repository.load` + `from_snapshot`，损坏快照按无评估处理；Agent 段排序与 200 上限；活跃会话与失败计数；UTC 的今日/本月/趋势窗口推导（含月初与跨日边界）；`trend` 补齐 24 个桶（无数据的小时补 0）；`by_model` 聚合；`events` 段三个子源（发件箱两读、死信、异常计数）的编排与子源容错、最老待发布年龄由 `clock` 单时间锚派生、异常键拆码与 `UNCODED`、`total` 等于 `by_code` 之和；PostgreSQL 往返恰 5 次；`CancelledError` 透传；**只读**——替身的写方法零调用 |
-| 🟢 绿 | 实现 `HealthDashboardService`（keyword-only 构造：`probes`、`latency`、`token_ledger`、`agent_repository`、`snapshot_repository`、`cache_metrics`、`outbox_repository`、`dead_letter_queue`、`exception_metrics`、`tracing`、可选 `policy` 与 `clock`）；六段以 `asyncio.gather(return_exceptions=True)` 并发，段级异常 → `error_code`；`events` 段内三个子源再以 `gather(return_exceptions=True)` 容错 |
-| 🟡 变异 | 把探测改为串行 → 并发耗时断言必红；去掉 `wait_for` → 超时断言必红（或超时）；让某段异常外溢 → 「视图不抛」必红；把窗口时区改成本地时区 → UTC 边界断言必红；在服务里调用 `agent_checkpoint.restore` → 只读通道断言必红；让年龄脱离单时间锚（改用仓储返回后的当前时刻）→ 同锚断言必红；还原后绿 |
+| 🔴 红 | 编写 `tests/unit/application/services/test_health_dashboard_service.py` 的编排用例（基础端口以 `AsyncMock(spec=...)`/`MagicMock(spec=...)` 替身，时钟注入；属性型替身成员须显式设定返回值、探测替身须设 `component`）：六段齐全且字段来自各端口；六探测并发（带延迟的替身总耗时约等于最慢者）；探测超时 → `unhealthy` + `timeout`；探测异常 → `unhealthy` + 异常类名；五段各注入一种失败 → 只有该段 `available=False` 且 `error_code` 为异常码（非领域异常 → `UNCODED:<类型名>`），`events` 段另测单子源失败与三子源全失败；`events` 段三子源串行（替身在方法执行期间置「进行中」标志，并发调用即红）；`CancelledError` 透传（外层任务取消与子任务抛出两种形态）；全段失败 → `status` 非 healthy；评估读取走 `snapshot_repository.load` + `from_snapshot`，损坏快照按无评估处理，读取并发度不超过 8；Agent 段排序、扫描上限与 200 截断，计数在截断前对全部枚举结果求和（300 个键的用例）；活跃会话与失败计数；UTC 的今日/本月/趋势窗口推导（含月初与跨日边界；用例注入 `TZ` 使本地时区非 UTC）；一次聚合查询派生 `today`/`month`/`trend`/`by_model`，`trend` 补齐 24 个桶（无数据的小时补 0），`by_model` 取本月窗口；最老待发布年龄由 `clock` 单时间锚派生、异常键拆码与 `UNCODED`、`server_errors` 按 HTTP 映射求和、`total` 等于 `by_code` 之和；PostgreSQL 业务查询恰 4 次；**只读**——替身的写方法零调用 |
+| 🟢 绿 | 实现 `HealthDashboardService`（keyword-only 构造：`probes`、`latency`、`token_ledger`、`agent_repository`、`snapshot_repository`、`cache_metrics`、`outbox_repository`、`dead_letter_queue`、`exception_metrics`、`tracing`、可选 `policy` 与 `clock`）；六段以 `asyncio.gather(return_exceptions=True)` 并发，段级异常 → `error_code`；返回后扫描结果，遇 `CancelledError` 立即 `raise`；`events` 段内三个子源顺序 `await`（发件箱两读与死信读在 HTTP 路径共用请求 session——`AsyncSession` 不允许并发语句），子源级 `try/except Exception` 容错；评估快照读取以 `asyncio.Semaphore(8)` 有界并发；账本以一次 `query` 取 `[min(本月起点, 趋势起点), now)` 的桶再派生三个窗口 |
+| 🟡 变异 | 把探测改为串行 → 并发耗时断言必红；去掉 `wait_for` → 超时断言必红（或超时）；让某段异常外溢 → 「视图不抛」必红；把窗口时区改成本地时区 → UTC 边界断言必红（用例以 `monkeypatch.setenv("TZ", "Asia/Shanghai")` 加 `time.tzset()` 使本地时区非 UTC——CI 容器缺省就是 UTC，不注入则变异体存活）；在服务里调用 `agent_checkpoint.restore` → 只读通道断言必红；让年龄脱离单时间锚（改用仓储返回后的当前时刻）→ 同锚断言必红；把 `events` 段三子源改回 `gather` 并发 → 「三读串行」断言必红；去掉对 `CancelledError` 结果的扫描 → 「取消透传」断言必红；把一次聚合拆回两次查询 → 「恰 1 次聚合」断言必红；还原后绿 |
 | 🔄 重构 | 段构建拆分为私有方法，运行 `ruff` + `mypy` |
 
 - [ ] Subtask 6.9: 🔴 红 — 编写编排、容错、窗口、事件段与只读失败测试
 - [ ] Subtask 6.10: 🟢 绿 — 实现聚合服务
-- [ ] Subtask 6.11: 🟡 变异 — 串行化、去超时、异常外溢、时区、只读通道、单时间锚六处突变实证
+- [ ] Subtask 6.11: 🟡 变异 — 探测串行化、去超时、异常外溢、时区、只读通道、单时间锚、三读串行、取消透传、单次聚合九处突变实证
 - [ ] Subtask 6.12: 🔄 重构 — 优化代码
 
 #### TDD 循环 D：span 发射
@@ -1071,8 +1103,8 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/application/use_cases/test_get_health_dashboard.py`（透传）与端口契约的 `health_dashboard_service`/`health_dashboard_use_case` 维度（注册、interface、SINGLETON、工厂依赖名 getsource 锚、resolve 可达、私有依赖属性 isinstance 内省锚） |
-| 🟢 绿 | 实现 `src/application/use_cases/get_health_dashboard.py`；组合根注册两个端口 |
+| 🔴 红 | 编写 `tests/unit/application/use_cases/test_get_health_dashboard.py`（透传）与端口契约的 `health_dashboard_service`/`health_dashboard_use_case` 维度（注册、interface、SINGLETON、工厂依赖名 getsource 锚、resolve 可达、私有依赖属性 isinstance 内省锚——`_exception_metrics` 对实现类 `ExceptionMetricsAdapter` 判定，该端口 Protocol 不是 `runtime_checkable`） |
+| 🟢 绿 | 实现 `src/application/use_cases/get_health_dashboard.py`（`async def execute(self) -> HealthDashboard`——6-8 `GetExecutiveViewUseCase.execute` 同形）；组合根注册两个端口 |
 | 🟡 变异 | 工厂漏注任一依赖 → getsource 锚与内省锚必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
@@ -1096,8 +1128,8 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/interfaces/api/test_health_dashboard_routes.py`（裸 `FastAPI()` + 异常上下文中间件 + 异常处理器 + 路由工厂注入用例替身，`test_system_routes.py:16-30` 形态）：admin → 200 且响应模型各字段与 DTO 一致、None → null；非 admin → 403 + `EXCEPTION_204`；响应模型校验拒绝缺字段的 payload |
-| 🟢 绿 | 实现 `src/interfaces/api/health_dashboard.py`（响应模型族、`create_health_dashboard_router(get_dashboard_use_case, auth_service=None, get_current_user_override=None)`、`_require_admin` 判定、DTO → 模型映射） |
+| 🔴 红 | 编写 `tests/unit/interfaces/api/test_health_dashboard_routes.py`（裸 `FastAPI()` + 异常上下文中间件 + 异常处理器 + 路由工厂注入用例替身，`test_system_routes.py:16-30` 形态；路由函数体内直接调用本地定义的 `_require_admin`——`Depends(_require_admin)` 形态不被 7-3 对账识别）：admin → 200 且响应模型各字段与 DTO 一致、None → null；非 admin → 403 + `EXCEPTION_204`；响应模型校验拒绝缺字段的 payload |
+| 🟢 绿 | 实现 `src/interfaces/api/health_dashboard.py`（响应模型族 15 个——含「本进程」字段 description、`create_health_dashboard_router(get_dashboard_use_case, auth_service=None, get_current_user_override=None)`、路由函数体内直接调用的本地 `_require_admin`、DTO → 模型映射——以 `model_validate(dto, from_attributes=True)` 或逐字段映射实现，二者选一，契约测试锁定 JSON 形态；路由函数带 `Depends(get_current_user)` 且不显式声明 `operation_id`） |
 | 🟡 变异 | 去掉函数体内的 admin 判定 → 403 断言必红；把映射里任一字段错位 → 逐字段断言必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
@@ -1110,8 +1142,8 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 更新 `tests/unit/domain/services/test_gateway_route_policy.py`（具名规则计数 11 → 12、新规则解析为 `admin` + 标准档）与 `tests/unit/interfaces/api/test_app.py`（`_PROTECTED_OPERATIONS` 增一行）；运行确认对账用例红（路由表已有端点而矩阵/规则未同步） |
-| 🟢 绿 | `gateway_route_policy.py` 增具名规则 `system-dashboard` 并同步 docstring 的规则计数；`create_app()` 挂载路由 |
+| 🔴 红 | 更新 `tests/unit/domain/services/test_gateway_route_policy.py`（规则总数 11 → 12、具名 10 → 11——两处 `== 11` 断言、用例改名 `test_default_table_has_twelve_rules` 与 docstring；新规则解析为 `admin` + 标准档）与 `tests/unit/interfaces/api/test_app.py`（`_PROTECTED_OPERATIONS` 增一行）；运行确认对账用例红（路由表已有端点而矩阵/规则未同步） |
+| 🟢 绿 | `gateway_route_policy.py` 增具名规则 `system-dashboard`（置于 `metrics` 规则之后）并同步 docstring 的规则计数；`create_app()` 挂载路由 |
 | 🟡 变异 | 去掉规则的 `required_role` → admin 门双向对账必红；去掉路由函数体判定 → 对账必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；`test_arch_api_gateway.py` 与 `test_arch_rest_api.py` 零改动全绿 |
 
@@ -1124,8 +1156,8 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 运行 Task 0 的 `tests/contracts/test_api_contract_health_dashboard.py`，确认仍红的原因只剩运行时结构差异 |
-| 🟢 绿 | 对齐 yaml 与运行时（方法集、`operationId`、响应 schema 字段）使其全绿 |
+| 🔴 红 | 运行 Task 0 的 `tests/contracts/test_api_contract_health_dashboard.py`，确认仍红的原因只剩运行时结构差异（方法集与响应 schema 字段） |
+| 🟢 绿 | 对齐 yaml 与运行时（方法集与响应 schema 字段——解 `$ref` 后比较 `properties` 键）使其全绿；`operationId` 只断言存在性与 camelCase |
 | 🟡 变异 | 从 yaml 删掉任一响应字段 → 结构对账必红；把 `security` 改为 `[]` → 安全声明断言必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
@@ -1149,14 +1181,14 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 编写 `tests/unit/interfaces/cli/test_system_commands.py`（stub resolve 先例 `test_cli_framework.py` 的 `_stub_resolve_factory`）：`system health`/`monitor --help` 退出 0；`health --format table` 输出含六组件名；`monitor` 三格式各退出 0 且 `json` 含 `status`、table/pretty 含摘要行字段；`--dry-run` 输出含 `health_dashboard_use_case`、`--mock` 含 `mock: true` 且二者零端口解析；`--format` 非法值退出 2；DomainError 向上传播由入口统一映射 |
-| 🟢 绿 | 实现 `src/interfaces/cli/commands/system_commands.py`（`build_app(resolve)`，两命令声明共享参数注解）与 `controllers/system_controller.py`（`PORT_NAME`、`run_health`、`run_monitor`——摘要行在控制器内摊平为扁平字典，避免表格格式化器对嵌套值做 `str()` 展平） |
-| 🟡 变异 | 把 `PORT_NAME` 改为服务端口名 → 契约消费对断言必红；去掉摘要摊平 → 表格字段断言必红；还原后绿 |
+| 🔴 红 | 编写 `tests/unit/interfaces/cli/test_system_commands.py`（stub resolve 先例 `test_cli_framework.py` 的 `_stub_resolve_factory`）：`system health`/`monitor --help` 退出 0；`health --format table` 输出含六组件名与状态；`monitor` 三格式各退出 0 且 `json` 含 `status`、`generated_at` 以 `T` 连接并以 `Z` 结尾、可被响应模型反向校验，table/pretty 含摘要行字段；`--dry-run --format json` 输出的 `port` 等于 `health_dashboard_use_case`、`--mock --format json` 含 `"mock": true`，二者 stub 解析器零调用；`--format` 非法值退出码 2；DomainError 向上传播由入口统一映射 |
+| 🟢 绿 | 实现 `src/interfaces/cli/commands/system_commands.py`（`build_app(resolve)`，两命令声明共享参数注解）与 `controllers/system_controller.py`（`PORT_NAME`、`run_health`、`run_monitor`——JSON 载荷取响应模型 `model_validate(dto, from_attributes=True).model_dump(mode="json")`，与 HTTP 面同形，控制器从 `src.interfaces.api.health_dashboard` 导入该模型——同层内复用；摘要行在控制器内摊平为扁平字典，避免表格格式化器对嵌套值做 `str()` 展平） |
+| 🟡 变异 | 把 `PORT_NAME` 改为服务端口名 → 契约消费对断言必红；去掉摘要摊平 → 表格字段断言必红；把 JSON 载荷改回直接序列化 DTO → 「与 HTTP 同形」断言必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
 - [ ] Subtask 8.1: 🔴 红 — 编写命令与控制器失败测试
 - [ ] Subtask 8.2: 🟢 绿 — 实现命令与控制器
-- [ ] Subtask 8.3: 🟡 变异 — 端口名与摘要摊平两处突变实证
+- [ ] Subtask 8.3: 🟡 变异 — 端口名、摘要摊平与 JSON 同形三处突变实证
 - [ ] Subtask 8.4: 🔄 重构 — 优化代码
 
 #### TDD 循环 B：挂载与契约
@@ -1164,7 +1196,7 @@
 | 阶段 | 动作 |
 |------|------|
 | 🔴 红 | 扩展端口契约（两条命令-端口消费对注册可达）与架构测试（`create_cli_app(...)` 的 `--help` 可见 `system`） |
-| 🟢 绿 | `src/interfaces/cli/main.py` 挂载 `system` 组并更新 `_APP_HELP`（「六模块」→ 列出七模块） |
+| 🟢 绿 | `src/interfaces/cli/main.py` 挂载 `system` 组并更新 `_APP_HELP` 与模块 docstring（「六模块」→ 列出七模块——`:7`、`:18`、`:20`、`:38` 四处字样；`system` 组是两级命令，与三级结构自述并存） |
 | 🟡 变异 | 去掉挂载 → `--help` 断言必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；`test_cli_framework.py` 与 7-1 契约文件零改动全绿 |
 
@@ -1190,16 +1222,16 @@
 #### 架构验证测试实现
 
 - [ ] Subtask 9.1: 创建 `tests/unit/architecture/test_arch_health_dashboard.py`——复用 `test_arch_rest_api.py` 的 `_iter_imports` 形态（AST 全量，含延迟 import）
-- [ ] Subtask 9.2: 实现分层守护验证器（新增 interfaces 文件零 `composition_root`/`src.infrastructure` import；domain 新增文件第三方 import 零命中；聚合服务零 `AgentCheckpointPort` import）
+- [ ] Subtask 9.2: 实现分层守护验证器（新增 interfaces 文件零 `composition_root`/`src.infrastructure` import；domain 新增文件第三方 import 零命中且全文零 `sqlalchemy`/`from src.infrastructure`/`import src.infrastructure` 子串；新路由端点挂认证依赖的三写法；聚合服务零 `AgentCheckpointPort` 名字引用与零 `"agent_checkpoint"` 端口解析——按名字不按模块）
 - [ ] Subtask 9.3: 实现查询面守护验证器（四个模块零事件发布依赖；服务与用例零写方法调用——按属性名精确匹配）
-- [ ] Subtask 9.4: 实现循环依赖检测（新增模块级 import 的有向图深度优先判环 + 判环器自检，`test_arch_api_gateway.py:344-383` 形态——使用 ruff/isort 既有的导入秩序，不引入新工具）与接线断言承载文件复核（`_WIRING_ASSERTION_FILES` 同款）
+- [ ] Subtask 9.4: 实现循环依赖检测（新增模块级 import 的有向图深度优先判环 + 判环器自检，`test_arch_api_gateway.py:344-383` 形态——AST 判环写在架构测试内，不引入新工具）与接线断言承载文件复核（`_WIRING_ASSERTION_FILES` 同款）
 - [ ] Subtask 9.5: 运行完整测试套件并生成报告
 
 **完成标准/Definition of Done:**
 - [ ] 所有架构/约束测试通过
 - [ ] 每个验证器配「内存样本自检」（旧写法必被识别、合法写法必放行）
 - [ ] 任何违规都会导致测试失败
-- [ ] 循环依赖检测使用 ruff/isort（不引入额外工具）
+- [ ] 循环依赖检测不引入额外工具（AST 判环写在架构测试内，含判别力自检）
 
 ---
 
@@ -1211,9 +1243,9 @@
 
 | 阶段 | 动作 |
 |------|------|
-| 🔴 红 | 扩展 `tests/integration/test_integration_health_dashboard.py`：20 路并发全部 2xx；预热后采样 P95 < 500ms × 并行因子（`test_integration_api_gateway.py:595-651` 形态）；PostgreSQL 往返恰 5 次（账本聚合 2 + 发件箱 2 + 死信 1——手写计数薄包装，`finally` 还原并断言已还原）；三类断链（PostgreSQL/Neo4j/RabbitMQ）的端到端段降级与状态推导；401/403 |
+| 🔴 红 | 扩展 `tests/integration/test_integration_health_dashboard.py`：20 路并发全部 2xx 且连接无泄漏（PG 池检出回基线、Redis 池可取满——`test_integration_api_gateway.py:605-624` 形态）；预热 5 次、串行采样 50 次的 P95 < 500ms × 并行因子（`:595-651` 形态，样本数不照搬——每次仪表盘请求含六次网络探测与 Redis/PG 查询）；PG 业务查询恰 4 次（账本聚合 1 + 发件箱 2 + 死信 1——`before_cursor_execute` 事件钩子计数，排除探测的 `SELECT 1`，`finally` 移除监听并断言已移除）；三类断链（PostgreSQL/Neo4j/RabbitMQ）的端到端段降级与状态推导；401/403；文件级显式 `pytestmark` |
 | 🟢 绿 | 修正实现中使断言不成立之处（接线遗漏、查询冗余、串行探测） |
-| 🟡 变异 | 给发件箱读面多加一次冗余查询 → 「恰 5 次」必红；还原后绿 |
+| 🟡 变异 | 给发件箱读面多加一次冗余查询 → 「恰 4 次」必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
 - [ ] Subtask 10.1: 🔴 红 — 编写并发、时延、查询计数与断链集成失败测试
@@ -1223,7 +1255,7 @@
 
 #### 收尾回归
 
-- [ ] Subtask 10.5: 四目录并行回归（`pytest tests/unit tests/integration tests/acceptance tests/contracts -n 6 --no-cov -o addopts="--strict-markers --tb=short" -p no:cacheprovider`）；失败项做「相关面隔离复跑 + 预存环境项排除法」甄别并如实记录
+- [ ] Subtask 10.5: 四目录并行回归（`pytest tests/unit tests/integration tests/acceptance tests/contracts -n 6 --no-cov -p no:cacheprovider`——沿用 ini 的 `addopts`（含 `--dist loadgroup`））；失败项做「相关面隔离复跑 + 预存环境项排除法」甄别并如实记录
 - [ ] Subtask 10.6: 门禁自检——`poetry run ruff check src/ tests/`、`poetry run mypy src/` 与改动的测试文件、覆盖率门禁脚本；异常门禁（`tests/unit/domain/exceptions/` 与 `test_exception_handlers.py`）收尾复跑
 
 **完成标准/Definition of Done:**
@@ -1265,16 +1297,16 @@
 
 ### 相关架构模式和约束 Architecture Patterns & Constraints
 
-**来源:** [`architecture.md`](../../../docs/architecture/architecture.md) §1.4 关键架构指标（L166-186）、§14.4 可观测性设计（L2687-2703）、§13 完整目录结构；[`interface-design.md`](../../../docs/architecture/interface-design.md) §8.2.10（L1497-1503）、§4.3（L561-563）、§16 可观测性与监控（L1845-1888）；[`sisys-port-management-design.md`](../../../docs/architecture/sisys-port-management-design.md)（端口注册、解析与契约门禁）；[`sisys-uni-exception-design.md`](../../../docs/architecture/sisys-uni-exception-design.md) §3.12
+**来源:** [`architecture.md`](../../../docs/architecture/architecture.md) §1.4 关键架构指标（L166-187）、§14.4 可观测性设计（L2687-2703）、§13 完整目录结构；[`interface-design.md`](../../../docs/architecture/interface-design.md) §8.2.10（L1497-1503）、§4.3（L561-563）、§16 可观测性与监控（L1845-1888）；[`sisys-port-management-design.md`](../../../docs/architecture/sisys-port-management-design.md)（端口注册、解析与契约门禁）；[`sisys-uni-exception-design.md`](../../../docs/architecture/sisys-uni-exception-design.md) §3.12
 
 - **架构模式:** 六边形架构 + 端口适配；读侧聚合视图（6-8 高管视图同款：DTO 投影 + 段级容错 + 模块级纯函数状态推导）；适配器包装（探测适配器包装既有连接管理器，不改其实现）；基础端口在领域层统一抽象（设计规则 R1）
-- **设计约束:** 领域层零依赖、依赖方向、仓储模式、依赖倒置；可观测组件故障不得影响主链（5-7 DC-7——度量与入账失败只记日志）；查询面零事件零副作用（6-7 至 6-10 口径族）；取不到数据不得报绿（6-8 `derive_health` 判据⑦）
+- **设计约束:** 领域层零依赖、依赖方向、仓储模式、依赖倒置；可观测组件故障不得影响主链（5-7 DC-7——度量与入账失败只记日志、入账等待有上限）；查询面零事件零副作用（6-7 至 6-10 口径族）；取不到数据不得报绿（6-8 `derive_health` 判据⑦）
 - **接口治理:** 统一端口注册、`PortSpec` 元数据、Registry/Resolver/ContractGate、Composition Root 装配、契约优先、版本化兼容、禁止跨模块直接依赖实现类
 - **技术栈:** Python 3.11+、FastAPI 0.111+、Pydantic 2.5+、SQLAlchemy 2.0（既有）、prometheus-client 0.21+、OpenTelemetry SDK 1.44.0（锁定）、Typer 0.24+、PostgreSQL 15+、Redis 7+
 
 ### 关键架构决策
 
-**来源:** Story 立项调研（事实 1~26）与下表方案对比；编号 DC-n 供审查轮次引用。
+**来源:** Story 立项调研（事实 1~38）与下表方案对比；编号 DC-n 供审查轮次引用。
 
 **DC-1 交付形态：JSON API + CLI**
 
@@ -1312,49 +1344,60 @@
 | HTTP 中间件 RED 指标 | 覆盖全部路由 | 只量得到 HTTP 入口，量不到 Agent 运行中的检索；新增中间件会改变 7-3 锁定的中间件层序断言 | 5/10 |
 | OTel 自动插桩 | 业界标准 | 仓内只有手动 span，没有 HTTP 自动插桩设施；且同样量不到服务层 | 4/10 |
 
-- **DC-5 延迟分位数**：进程内滑动窗口（10 分钟、2048 样本）自算 nearest-rank 分位数供仪表盘「实时」展示，同时观测到 Prometheus 直方图供服务器侧长期趋势——Python 客户端的 Summary 不在客户端计算分位数、Histogram 只暴露桶计数，进程内分位数只能自算（来源见「最新技术要点」）
-- **DC-6 探测超时权威**：聚合服务以 `asyncio.wait_for` 统一施加 2 秒超时；RabbitMQ 探测自带等于该预算的连接超时并自行失败（不依赖外层取消，避免半开连接泄漏）；探测实现自身不设其他超时
+- **DC-5 延迟分位数**：进程内滑动窗口（10 分钟、2048 样本）自算 nearest-rank 分位数供仪表盘「实时」展示，同时观测到 Prometheus 直方图供服务器侧长期趋势——Python 客户端的 Summary 不在客户端计算分位数、Histogram 只暴露桶计数，进程内分位数只能自算（来源见「最新技术要点」）。目标判定设样本下限：n ≤ 19 时 nearest-rank 的 P95 恒等于最大值，一次慢检索就足以判超标——样本数不足 20 时 `within_target` 为 null、不参与降级推导
+- **DC-6 探测超时权威**：聚合服务以 `asyncio.wait_for` 统一施加 2 秒超时；RabbitMQ 探测自带严格小于该预算的连接超时（0.8 倍）并自行失败——与外层相等时外层必先触发（两个定时器在同一事件循环上、外层先注册），取略小值使建连阶段不被外部取消；探测实现自身不设其他超时
 - **DC-7 Agent 评估读取走只读通道**：`snapshot_repository.load(agent-evaluation-{agent_id})` + `CheckpointWithEvaluation.from_snapshot`——`AgentCheckpointPort.restore` 是恢复式语义、会把窗口灌回记录器内存（`agent_checkpoint.py:297-300`），查询面不得调用
-- **DC-8 访问门为 admin**：仪表盘暴露组件名、Agent 身份与成本——系统内唯一特权角色是 `admin`，网关规则与路由级判定双层把守（7-3 的 admin 门对账用例强制两层一致）
+- **DC-8 访问门为 admin（HTTP 面）**：仪表盘暴露组件名、Agent 身份与成本——系统内唯一特权角色是 `admin`，网关规则与路由级判定双层把守（7-3 的 admin 门对账用例强制两层一致；判定须取对账检测器识别的写法——事实 37）。两处授权不对称如实登记：①CLI 面不经网关、无角色门——信任边界是主机账号与 `.env` 读权限（7-1 既定口径，OD-20）；②Token 与成本计数器随本 Story 有真实写入方并经默认 REGISTRY 出现在免认证、仅来源网段限制的 `/api/v1/system/metrics`——接受该不对称（Prometheus 的安全模型本就假定能访问端点者可读全部指标，靠网络隔离而非端点认证；来源见「最新技术要点」），部署面须复核 `GATEWAY_METRICS_ALLOWED_NETWORKS` 不得覆盖非受信网段（`.env.example:49` 缺省含全部私网段）
 - **DC-9 状态推导是应用层模块级纯函数**：`derive_system_health` 以显式入参的单条短路链推导（6-8 `derive_health` 同款），不读全局、不散落 if 链、不做配置化规则引擎
 - **DC-10 时间窗口按 UTC 日历边界、不设时区参数**：与全系统 UTC 口径一致、测试可确定。业界口径：AWS Cost Explorer 的日桶固定为 UTC（「Daily = 12:00:00 AM to 11:59:59 PM UTC」），OpenAI Usage Dashboard 明示「Dashboard data is displayed in UTC」；Stripe 则因图表用账户时区、导出用 UTC 而同一数据两个视图对不上（反例）。本地时区展示是前端职责，日界换算登记 OD-4
 - **DC-11 span 通道复用 `AgentTracingPort`**：不新增同义追踪端口、不引入 OTel MeterProvider（FR-CP-04「自适应采样」不属本 Story）；span 名与属性键登记进 5.7 的键注册表
-- **DC-12 既有端口版本**：`agent_repository`、`outbox_repo`、`exception_metrics` 追加方法各升 v1.1.0（前两者声明兼容 v1.0.0）；`llm_client` 与两个检索服务的接口未变——版本不动（改版本会让 `test_port_contract_llm_client.py` 等既有断言无谓变红）
+- **DC-12 既有端口版本**：`agent_repository`、`outbox_repo`、`exception_metrics` 追加方法各升 v1.1.0（前两者声明兼容 v1.0.0；`DeadLetterQueue` 首次注册即 v1.0.0）；`llm_client` 与两个检索服务的接口未变——版本不动（接口面未变的追加可选构造参数不是端口契约变更；既有契约测试对其版本只断言非空）
 - **DC-13 聚合策略是代码常量**：`DashboardPolicy` 缺省值即规格，不新增环境变量（PRD 与 architecture.md 对探测超时、窗口长度、积压阈值零定义——预设可配置项属臆测，7-3 OD-4 同款论证）
 - **DC-14 新基础端口落 domain 层**：按设计规则 R1 与 7-3 的 `RateLimiterPort`/`InjectionDetectorPort` 先例；既有 `MetricsPort` 族留在 application/ports（迁层不在本 Story，OD-13）
 - **DC-15 `events` 段纳入（立项裁定改判，原推荐项为不纳入）**：运维看板的最小完备集是 RED 三信号加黄金信号的饱和度——错误与队列积压是事件驱动系统的核心信号（来源见「最新技术要点」）；SISYS 的发件箱读面早有半成品（事实 27），台账也记着「靠 SQL 巡检 pending」的运维痛点（`deferred-work.md:170`）。实现上不新建同义端口：`OutboxRepository` 与 `DeadLetterQueue` 各加读方法、`ExceptionMetricsPort` 加读方法，`dead_letter_queue` 为既有 Protocol 首次注册
-- **DC-16 积压的降级口径**：`dead_letters_pending > 0` 即降级（死信需人工处置，系统内没有自动出队者）；最老待发布行年龄超过 `outbox_stale_seconds`（300 秒——轮询间隔 1 秒的三百倍）即降级（发布链路停滞——业界把「最老未发布行的年龄」视为比计数更可操作的指标）。阈值是 Story 自定口径（OD-10）；告警与更细的阈值归定时探测专项（OD-7）
-- **DC-17 异常计数只做累计、不做窗口**：`ExceptionMetricsImpl` 的计数是进程生命周期的累计值（重启归零），本 Story 如实呈现并在响应字段名上标注口径；窗口化的错误率归可观测性专项（7-3-OD-11 关联）
+- **DC-16 积压的降级口径**：`dead_letters_pending > 0` 即降级（死信需人工处置，系统内没有自动出队者——处置入口归事件消费基建专项，见 OD-6）；最老待发布行年龄超过 `outbox_stale_seconds`（300 秒——轮询间隔 1 秒的三百倍）即降级（发布链路停滞——业界把「最老未发布行的年龄」视为比计数更可操作的指标）。年龄只看 `pending`：`failed` 是轮询器下一轮即恢复重试或归档的瞬态，`archived` 是重试耗尽的终态（按 91-2 语义保留、经 `requeue` 显式重放——纳入降级会让状态在重放或清理前长期停留在 degraded），两者展示计数、不设规则。阈值是 Story 自定口径（OD-10）；告警与更细的阈值归定时探测专项（OD-7）。测试环境的共享库恒有超期待发布行（事实 34）——该规则端到端恒触发，判别力由规则表单测承载
+- **DC-17 异常计数只做累计、不做窗口**：`ExceptionMetricsImpl` 的计数是进程生命周期的累计值（重启归零），本 Story 如实呈现并在响应字段 description 上标注口径（含计数源只有 REST 入口链——判读以 `server_errors` 为准）；窗口化的错误率归可观测性专项（7-3-OD-11 关联）
+- **DC-18 `error_code` 单值口径**：段级 `error_code` 只有一个字符串字段——领域异常写 `exc.code`（如 `EXCEPTION_103`），非领域异常写 `UNCODED:<异常类名>`（与 `exceptions.by_code` 的 `UNCODED` 口径一致）；`events` 段多子源失败时取第一个失败子源的码，其余只进日志；类型名与原始消息都不进响应
+- **DC-19 MinIO 探测走官方健康检查端点**：`MinIOManager.health_check()` 是经 `list_buckets()` 的同步调用——minio-py 客户端缺省超时 5 分钟（`from_config` 不应用配置里的超时），放进线程又不可取消：MinIO 成黑洞时每次构建都会留下一个挂 5 分钟的线程，占用的是与文档对象存储 I/O、OCR 共享的默认执行器。MinIO 官方暴露免认证的健康检查端点（`/minio/health/live` 存活、`/minio/health/cluster` 写 quorum——200/503，来源见「最新技术要点」）；探测改用 `httpx.AsyncClient` 对其发 HEAD 请求，超时等于探测预算、可被外层取消、不占线程。代价是不再校验凭据（存活端点免认证）——凭据配置错误在对象存储操作面暴露，不在组件存活语义内
+- **DC-20 账本写入的等待上限与转发顺序**：LLM 主链内联等待账本写入——PG 池上限 15 条、`pool_timeout` 30 秒，发起 LLM 调用的请求已持有一条请求会话连接，账本短事务需要第二条；高负载下每次 LLM 返回可能多等最长 30 秒。客户端以 `asyncio.wait_for(…, 1.0)` 给入账设上限；并把进程内的 `metrics` 转发放在账本之前——用量已实际发生，计数器不应因持久化受阻而漏记
+- **DC-21 账本单次聚合查询**：三个窗口（今日、本月、趋势）由一次 `query` 得到——查询窗口取 `[min(本月起点, 趋势起点), now)`，`month`、`today` 与 `by_model`（本月窗口）按 `hour_start` 过滤，`trend` 取末 24 个小时桶。两次查询的结果有 23 小时重叠且需合并，单次查询更简单、三个视图天然同源（`month` 等于 `by_model` 逐列之和是恒等式）；代价是月初那天多扫最多 23 小时的上月经细
+- **DC-22 死信表首次入迁移链（文档审查 Round 1 新增·未追认）**：`events` 段的死信读面依赖的表在迁移链、alembic 元数据与验收建表兜底里都不存在（事实 28）——不做则 AC-12 在全新部署与验收环境都不成立。最小闭环是把模型迁入共享模型包（原模块 re-export）并补一条只增不改的迁移；不动死信的写侧（消费基建归专项）。本项是审查新增的范围，未经用户追认——执行方式待用户裁定（见「文档审查修复」）
+- **DC-23 CLI JSON 与 HTTP 同形**：`json_formatter` 是 `json.dumps(default=str)`——datetime 输出空格分隔形态、嵌套 dataclass 被降维成 repr 字符串。`monitor --format json` 的载荷取响应模型的 `model_dump(mode="json")`（控制器从同层的 `src.interfaces.api.health_dashboard` 导入——CLI 架构测试只禁 composition_root/infrastructure/entrypoints），两个触点的 JSON 逐字节同形，不另写一套序列化
+- **DC-24 生效模型名取请求侧**：路由分类、定价与账本 `model` 列一律取 `config.model`——它是 UDMR 配置名、价目表键，也是既有 `CostMetricsListener` 的口径；供应商回显的 `response.model` 常是带日期的快照名（OpenAI 的别名请求回显带日期的模型名），未命中云端集合会误判 `local` 并回退到本地单价
 
 ### 设计要点（实现须遵守）
 
 - **聚合服务的依赖捕获**：`HealthDashboardService` 是 SINGLETON，捕获两个 SCOPED 依赖（`agent_repository`、`snapshot_repository`）——`clear_scoped()` 生产未接线，SCOPED 与 SINGLETON 行为等价（`resolver.py:253`）；注册块上方写明该声明注记（`composition_root.py:2119-2124` 先例）
 - **工厂住 `src/infrastructure/config/`**：组合根零私有函数纪律——`build_latency_metrics`、`build_token_usage_ledger`、`build_llm_usage_recorder`、`build_component_probes` 四个工厂放配置模块，组合根只装配；`build_*` 签名带 `resolver` 形参（`spec.impl(resolver=self)` 约定）
 - **记录器的单一捕获点**：记录器自身不吞异常；`LitellmLLMClient` 在调用记录器处捕获一切异常并记一条警告——捕获点唯一，单测断言才有判别力
-- **入账失败不影响主链**：账本写失败 → 警告日志；LLM 调用的返回值与异常不变
-- **`error_code` 只含异常码**：段降级时把 `type(exc).__name__` 与 `exc.code` 写入段（响应不含原始消息与堆栈）
-- **探测 `detail` 脱敏**：只写 `timeout` 或异常类名；日志同样不得输出连接串与口令
-- **`list_all` 不用 `KEYS`**：`scan_iter(match=…)` + pipeline `hget`，`limit` 生效于收集阶段
-- **账本写入是纯 `INSERT`**：一次调用一行；`cost_cny` 以 `Decimal(str(round(value, 6)))` 绑定，读出转 float；聚合在查询侧——`date_trunc('hour', occurred_at AT TIME ZONE 'UTC')` × `model` × `route_type`，合计由仓储对桶逐列求和（单条聚合查询，访问路径 `ix_token_usage_log_occurred_at`）
+- **入账失败不影响主链**：账本写失败 → 警告日志；LLM 调用的返回值与异常不变；等待上限 1 秒（DC-20）——池耗尽时最多多等 1 秒
+- **`error_code` 单值**：口径见 DC-18（响应不含原始消息与堆栈）
+- **探测 `detail` 脱敏**：只写 `timeout`、异常类名或 `check_failed`；日志同样不得输出连接串与口令；探测失败时聚合服务以 WARNING 记组件名与 `detail`（既有 `health_check()` 失败时不留任何服务端痕迹）
+- **`list_all` 不用 `KEYS`**：`scan_iter(match=…, count=1000)`（缺省步进是 10——全库约 1.8 万键时实测数百毫秒，`count=1000` 约 8~16 毫秒）+ pipeline `hget`；`limit` 是有效 Agent 数上限，排序、200 截断与计数在聚合服务——计数在截断之前；`hget` 得 None 是键已过期，静默跳过
+- **账本写入是纯 `INSERT`**：一次调用一行；`cost_cny` 以 `Decimal(str(round(value, 6)))` 绑定，读出转 float（求和以 `Decimal` 进行）；聚合在查询侧——`date_trunc('hour', occurred_at AT TIME ZONE 'UTC')` × `model` × `route_type`，合计由仓储对桶逐列求和（单条聚合查询，访问路径 `ix_token_usage_log_occurred_at`；`date_trunc` 结果是 naive 的 UTC 时刻——仓储读回后 `.replace(tzinfo=UTC)`）
 - **窗口补零**：`trend` 的 24 个小时桶中无数据的小时补 0——响应形状恒定，便于前端直接绘图
-- **账本恰 2 次聚合查询**：本月窗口 `[month_start, now)` 与趋势窗口 `[当前小时起点 − 23h, now)`（以当前小时为末桶的 24 个整点桶）；今日合计取本月结果中 `hour_start >= today_start` 的子集
+- **账本恰 1 次聚合查询**（DC-21）：窗口 `[min(month_start, 当前小时起点 − 23h), now)`；`month` 与 `by_model`（按 `model` × `route_type` 合并小时桶）取 `hour_start >= month_start` 的桶，`today` 取 `hour_start >= today_start` 的桶，`trend` 取最近 24 个整点桶（无数据的小时补 0）；窗口起点恰等于 `now` 时（月初零点整）`start == end` 是合法空窗
 - **账本会话独立**：`record` 与 `query` 都走注入的 `session_factory` 的短事务，不并入请求事务（用量不随请求成败回滚）——集成测试因此按唯一模型名定向清理，不能依赖事务回滚
-- **发件箱与死信读面的会话回退**：有请求 session 用请求 session（HTTP 路径的只读查询），没有时经 `session_factory` 走独立会话（CLI 与后台路径）——与 `save` 的回退同款；只给本 Story 新增的读方法加回退，既有方法的会话形态不动
+- **发件箱与死信读面的会话回退**：有请求 session 用请求 session（HTTP 路径的只读查询），没有时经 `session_factory` 走独立会话（CLI 与后台路径）——与 `save` 的回退同款；只给本 Story 新增的读方法加回退，既有方法的会话形态不动；HTTP 路径下发件箱两读与死信读共用请求 session——必须顺序执行（`AsyncSession` 不允许并发语句）
 - **年龄只在服务里派生**：`oldest_pending_at()` 返回时间戳，聚合服务以单时间锚（`clock`）计算年龄——与 `generated_at` 同锚
-- **异常键拆码**：`collect_as_dict()` 的键是「异常类型」或「异常类型:异常码」，服务按首个冒号拆分；无码归 `UNCODED`；`total` 由 `by_code` 求和
-- **`count_by_status` 是全表分组**：发件箱行的保留由 91-2 的清理扩展承担，本 Story 不另加过滤或限制
-- **CLI 摘要在控制器内摊平**为扁平字典（表格格式化器对嵌套值只做 `str()` 展平）
+- **异常键拆码**：`collect_as_dict()` 的键是「异常类型」或「异常类型:异常码」，服务按首个冒号拆分；无码归 `UNCODED`；`total` 由 `by_code` 求和；`server_errors` 是映射到 HTTP 5xx 的码之和
+- **`count_by_status` 是全表分组（O(N)）**：`cleanup_old_published_records` 在 `src/` 内没有调用方，`event_outbox` 无界增长——本 Story 不加过滤或限制，登记 OD-17（触发条件：表行数达十万级或该查询超出性能预算）
+- **CLI 载荷**：`monitor --format json` 取响应模型的 `model_dump(mode="json")`（DC-23）；摘要行在控制器内摊平为扁平字典（表格格式化器对嵌套值只做 `str()` 展平）；进程本地的三项不进摘要
 - **DTO → 响应模型**：以 `model_validate(dto, from_attributes=True)`（嵌套 frozen dataclass）或逐字段映射实现，二者选一；契约测试锁定 JSON 形态
 - **不代写 Gauge**：聚合服务不调用 `metrics.record_sessions` 等 Gauge 写方法（查询面零副作用）；存量 Gauge 无写入方的现状归 7-3-OD-11
+- **评估快照读取有界并发**：至多 200 次 `load`，以 `asyncio.Semaphore(8)` 限并发——Redis 池非阻塞，无界 `gather` 在键多时会立即抛 `Too many connections`
+- **`gather` 结果扫描**：`return_exceptions=True` 会把子任务的 `CancelledError` 当失败结果收进列表——六段并发返回后先扫描，遇 `CancelledError` 立即 `raise`；段级与子源级 `except` 只捕获 `Exception`
 
 ### 范围边界
 
 | 面 | 在本 Story 内 | 不在本 Story 内（归宿） |
 |----|---------------|--------------------------|
-| 触点 | REST `GET /api/v1/system/dashboard`；CLI `sisys system health` 与 `monitor` | 浏览器页面、Grafana 看板（OD-1）；`sisys system auth/route` 与 `sisys config` 命令族（`7-1-DF2` 剩余部分，顺延） |
-| 数据源 | 六个基础设施组件探测；Agent 状态与评估分数；真实 Token 与成本；检索延迟；缓存命中率；发件箱积压、死信待处理数与异常计数 | 云端 LLM 可用性（OD-5）；事件处理成功率与消费者滞后（OD-6）；可用性比率与连续失败计数（OD-7）；缓存命中延迟分位数（OD-8）；请求级 RED 指标（OD-9） |
-| 存储 | 一张逐次调用明细表与一条迁移；无配置项变更 | 成本明细的保留策略（OD-15）、按 Agent/任务的 Token 归因（OD-3）；部署面（compose、k3s、Prometheus 接线——7-3-OD-13） |
+| 触点 | REST `GET /api/v1/system/dashboard`；CLI `sisys system health` 与 `monitor` | 浏览器页面、Grafana 看板（OD-1）；`sisys system auth/route/audit query`、`sisys system config show` 与 `sisys config` 命令族（interface-design §4.3.7 的其余命令——`7-1-DF2` 剩余部分，顺延） |
+| 数据源 | 六个基础设施组件探测；Agent 状态与评估分数；真实 Token 与成本；检索延迟；缓存命中率；发件箱积压、死信待处理数与异常计数 | 云端 LLM 可用性（OD-5）；事件处理成功率与消费者滞后（OD-6）；可用性比率与连续失败计数（OD-7）；缓存命中延迟分位数（OD-8）；请求级 RED 指标（OD-9）；连接池饱和度等 USE 指标（OD-24） |
+| 存储 | 一张逐次调用明细表、死信表首次入迁移链（两条迁移 `019`/`020`）；无配置项变更 | 成本明细与发件箱行的保留清理（OD-15、OD-17）、按 Agent/任务/租户的 Token 归因（OD-3）；部署面（compose、k3s、Prometheus 接线——7-3-OD-13） |
 | 事件 | 零事件 | 事件消费基建（`deferred-work.md:170` 锚位，不触发） |
+| 进程级状态 | 滑动窗口、缓存计数、异常计数如实呈现（本进程） | 跨进程/跨副本聚合（OD-19） |
+| Agent 状态 | 枚举、健康映射、评估分数与计数的承载面 | 状态迁移的生产写方（OD-18） |
 | 既有代码 | 两个检索服务与 LLM 客户端各加一个可选依赖；`AgentRepository` 加一个方法；`OutboxRepository`、`DeadLetterQueue`、`ExceptionMetricsPort` 各加读方法；网关路由表加一条规则 | `MetricsPort` 迁层与扩面（7-3-OD-11）；独立就绪探针（7-3-OD-13）；`equilibrium_security` 路由挂载（`7-2-DF3`）与 Story 1-12 的安全监控仪表盘（等保接线专项） |
 
 ### AC 一致性校验（`docs/developer/story-ac-consistency-check.md` 五维）
@@ -1372,20 +1415,29 @@
 | 9 | 超时值 | LLM 调用超时 600 秒、单轮 30 秒等与本 Story 无交集 | 探测超时 2 秒（Story 自定） | ➕ 架构扩展 | 归 OD-10 |
 | 10 | 依赖版本 | OpenTelemetry 追踪（§2.5） | 零新增运行时依赖 | ✅ | |
 | 11 | 积压降级阈值 | 无对应条目 | 死信待处理数大于 0 即降级；最老待发布行年龄超过 300 秒即降级（AC-12） | ➕ 架构扩展 | Story 自定口径，归 OD-10 |
+| 12 | CLI 命令响应延迟 | CLI 命令响应延迟 P95 <1s（MVP），§1.4 L181；prd NFR-IF-01 限定 document/tool/agent/plan/checkpoint/archive 六模块（`prd.md:2553`） | `sisys system health/monitor` 的框架开销归 7-1 的 NFR-IF-01 口径；真实构建耗时与 REST 同源（AC-9 的 P95 < 500ms）；故障态的探测超时不计入 P95 | ➕ 架构扩展 | 同 7-1 的 OD 注记，不新增指标 |
+| 13 | 云端模型路由占比 | ≥60%（MVP），§1.4 L179 | `by_model` 按 `route_type` 拆分——占比是它的原始读面 | ➕ 架构扩展 | 占比计算不在本 Story（前端由 `by_model` 派生），归 OD-21 |
+| 14 | Token 成本节省 | ≥30%（MVP），§1.4 L180 | `cache.estimated_tokens_saved` 是原始值 | ➕ 架构扩展 | 比率不在本 Story，归 OD-21 |
+| 15 | 运维监控告警阈值 | Token 超预算 20%、LLM 调用延迟 P95 > 10s、检索延迟 P95 > 800ms（`prd.md:1137-1140`、interface-design §16.2） | 检索延迟以 `within_target` 承载；其余不做 | ➕ 架构扩展 | 仪表盘是拉取式、不含告警；归 OD-21 与 OD-7 |
+| 16 | 聚合查询延迟 | 成本聚合查询 P95<100ms（1-19 `:27`） | 账本 `query` 单次耗时 < 100ms（AC-4 集成断言） | ✅ | 同口径承接 |
 
 ### 最新技术要点（规范依据）
 
 | 要点 | 结论 | 来源 |
 |------|------|------|
 | Python 客户端的分位数 | `Summary` 不在客户端计算分位数；`Histogram` 只暴露桶计数、`_sum`、`_count`——分位数在 PromQL 查询里算（`histogram_quantile`）。进程内实时分位数必须自算 | [prometheus/client_python Histogram](https://prometheus.github.io/client_python/instrumenting/histogram/)、[Prometheus Histograms and summaries](https://prometheus.io/docs/practices/histograms/)（2026-12-08 查证） |
-| `Histogram` 构造与缺省桶 | `Histogram(name, documentation, labelnames=(), namespace='', subsystem='', unit='', registry=REGISTRY, buckets=DEFAULT_BUCKETS)`；`DEFAULT_BUCKETS` = `.005, .01, .025, .05, .075, .1, .25, .5, .75, 1.0, 2.5, 5.0, 7.5, 10.0`（+Inf 自动追加） | 同上 |
-| OTel 语义约定 | `http.server.request.duration`（Histogram，单位 `s`，Stable）的 ExplicitBucketBoundaries 为 `[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]`——与 Python 客户端缺省桶逐值相同；本 Story 的操作级延迟直方图沿用该边界与「秒为单位」的命名惯例（`sisys_operation_duration_seconds`） | [Semantic conventions for HTTP metrics](https://opentelemetry.io/docs/specs/semconv/http/http-metrics/)（2026-12-08 查证） |
-| OTel 全局 provider 的 Once 闩锁 | 1.44.0 的 `set_tracer_provider` 经 `_TRACER_PROVIDER_SET_ONCE.do_once`——单复位变量不恢复 re-set 能力，须双复位（`PhoenixTracer.reset_for_testing`） | 仓内实证：`src/infrastructure/monitoring/otel_config.py:315-337`、5-7 R1 批 K2 |
+| `Histogram` 构造与缺省桶 | `Histogram(name, documentation, labelnames=(), namespace='', subsystem='', unit='', registry=REGISTRY, buckets=DEFAULT_BUCKETS)`；锁定版（0.21.1）的 `DEFAULT_BUCKETS` 是 15 元组：`.005, .01, .025, .05, .075, .1, .25, .5, .75, 1.0, 2.5, 5.0, 7.5, 10.0, inf`——`INF` 是元组的末位元素而非构造时追加 | 同上 + 锁定版源码实测（`prometheus_client/metrics.py`） |
+| OTel 语义约定 | `http.server.request.duration`（Histogram，单位 `s`，Stable）的 ExplicitBucketBoundaries 为 `[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]`——与 Python 客户端缺省桶的有限部分逐值相同（客户端多一个末位 `INF`；锁定版 `opentelemetry-semantic-conventions` 包不含桶边界常量，对账值须在测试内以字面量镜像）；本 Story 的操作级延迟直方图沿用该边界与「秒为单位」的命名惯例（`sisys_operation_duration_seconds`） | [Semantic conventions for HTTP metrics](https://opentelemetry.io/docs/specs/semconv/http/http-metrics/)（2026-12-08 查证） |
+| OTel 全局 provider 的 Once 闩锁 | 1.44.0 的 `set_tracer_provider` 经 `_TRACER_PROVIDER_SET_ONCE.do_once`——单复位变量不恢复 re-set 能力，须双复位（`PhoenixTracer.reset_for_testing`） | 仓内实证：`src/infrastructure/monitoring/otel_config.py:315-350`、5-7 R1 批 K2 |
 | 健康端点的信息披露分级 | 探针端点匿名只返回顶层状态；组件级细节须授权角色可见（`show-details=when-authorized` + roles） | [Spring Boot Actuator — Endpoints](https://docs.spring.io/spring-boot/reference/actuator/endpoints.html)、[Should the Actuator health endpoint show details?（Safeguard.sh）](https://safeguard.sh/resources/blog/spring-boot-actuator-health-show-details)（2026-12-08 查证） |
 | LLM 成本的记账粒度 | LiteLLM 把每次请求的成本、模型、tokens、metadata、request id 逐条写入 PostgreSQL 的 `LiteLLM_SpendLogs`，经 `/spend/logs` 读取；明细默认无限增长，官方另提供保留期配置 | [LiteLLM — Spend Tracking](https://docs.litellm.ai/docs/proxy/cost_tracking)、[LiteLLM — What is stored in the DB](https://docs.litellm.ai/docs/proxy/db_info)、[LiteLLM — Maximum Retention Period for Spend Logs](https://docs.litellm.ai/docs/proxy/spend_logs_deletion)（2026-12-08 查证） |
 | 用量看板的日界时区 | AWS Cost Explorer 的日桶固定 UTC；OpenAI Usage Dashboard 固定 UTC；Stripe 的图表用账户时区而导出用 UTC——同一数据两个视图对不上（反例） | [AWS — Explore your data in the Billing and Cost Management console](https://docs.aws.amazon.com/cost-management/latest/userguide/bcm-lite-ce-exploring-data.html)、[OpenAI Help Center — Reviewing API usage and costs](https://help.openai.com/en/articles/10478918-reviewing-api-usage-and-costs)、[Stripe — Analytics](https://docs.stripe.com/billing/subscriptions/analytics)（2026-12-08 查证） |
 | 运维看板的必备信号 | RED 方法 = Rate / Errors / Duration；SRE 四大黄金信号 = 延迟 / 流量 / 错误 / 饱和；事件驱动系统的看板须含队列深度、最老消息年龄与死信深度；事务发件箱的对应指标 = 待发布行数与最老未发布行的年龄，年龄比计数更可操作 | [The RED Method（Tom Wilkie，GrafanaCon EU 2018）](https://grafana.com/files/grafanacon_eu_2018/Tom_Wilkie_GrafanaCon_EU_2018.pdf)、[Google SRE Book — Monitoring Distributed Systems](https://sre.google/sre-book/monitoring-distributed-systems)、[Queue Depth as an Early Warning System](https://medium.com/@mark.w.1987/queue-depth-as-an-early-warning-system-reading-message-queues-before-they-become-incidents-fb31bbee4a42)、[WarpStream — Kafka consumer lag is the wrong metric](https://www.warpstream.com/blog/the-kafka-metric-youre-not-using-stop-counting-messages-start-measuring-time)（2026-12-08 查证） |
-| aio_pika 短连接 | `aio_pika.connect(host, port, login, password, virtualhost, timeout=…)`；探测用 `connect`（非发布器的 `connect_robust`），用毕即关 | 仓内用法 `src/infrastructure/messaging/rabbitmq_publisher.py:45-51`；`timeout` 形参以锁定版本的签名实测为准（落码时核对 `aio_pika.connect` 签名） |
+| aio_pika 短连接 | `aio_pika.connect(host, port, login, password, virtualhost, timeout=…)`；探测用 `connect`（非发布器的 `connect_robust`），用毕即关；`timeout` 以 `asyncio.wait_for` 包裹建连，`connection.ready()` 在其外 | 锁定版 aio-pika 9.6.2 签名与 `aio_pika/abc.py:709-720` 源码实测；仓内用法 `src/infrastructure/messaging/rabbitmq_publisher.py:45-51` |
+| MinIO 健康检查端点 | MinIO 暴露免认证的健康检查端点：`/minio/health/live`（存活——200 即在线）、`/minio/health/cluster`（写 quorum——200/503）、`/minio/health/cluster/read`（读 quorum）、`?maintenance=true`（维护态检查）；端点只返回状态码、不暴露其他数据；文档注明探针只能证明探测方可达，不能证明节点在线 | [MinIO — Healthcheck API](https://minio.community/community/minio-object-store/operations/monitoring/healthcheck-probe.html)（2026-12-08 查证）；部署镜像 `RELEASE.2025-09-07` |
+| `AsyncSession` 不允许并发语句 | SQLAlchemy 的 `AsyncSession` 非并发安全——连接尚未建立时并发 execute 抛 `InvalidRequestError: This session is provisioning a new connection; concurrent operations are not permitted`；共享会话的读必须串行 | 仓内只读探针实测（间歇复现） |
+| nearest-rank 分位数的样本下限 | `ceil(0.95 × n) = n` 对一切 n ≤ 19 成立——P95 恒等于最大值；以 P95 作判据须设样本下限（本 Story 取 20） | 定义直接推得（单测全量枚举） |
+| Prometheus 的端点安全模型 | Prometheus 假定不可信用户能访问 HTTP 端点、指标不被视为机密，靠网络隔离而非端点认证（「should not be exposed to publicly accessible networks」「metrics are not considered secret」） | [Prometheus — Security model](https://prometheus.io/docs/operating/security/)（2026-12-08 查证） |
 
 ### 项目结构说明 Project Structure（本 Story 相关面）
 
@@ -1427,17 +1479,18 @@ src/
 │   ├── monitoring/
 │   │   ├── latency_metrics.py                # SlidingWindowLatencyMetrics ⭐
 │   │   ├── llm_usage_recorder.py             # LLMUsageRecorder ⭐
-│   │   ├── component_probes.py               # 三类探测适配器 ⭐
+│   │   ├── component_probes.py               # 三类探测适配器（连接管理器 / RabbitMQ / MinIO HTTP）⭐
 │   │   └── exception_metrics_adapter.py      # 补 collect_as_dict 委托
 │   ├── messaging/
 │   │   ├── inmemory_dead_letter_queue.py     # 补 count_pending（isinstance 联动点）
 │   │   └── outbox/
 │   │       ├── outbox_repository.py          # 补 oldest_pending_at 与两读方法的独立会话回退
 │   │       ├── inmemory_outbox.py            # 补两读方法
-│   │       └── postgres_dead_letter_queue.py # 构造器补可选 session_factory + count_pending 回退
+│   │       └── postgres_dead_letter_queue.py # 构造器补可选 session_factory + count_pending 回退；模型迁出后 re-export
 │   ├── storage/
 │   │   ├── postgresql/
 │   │   │   ├── models/token_usage.py         # TokenUsageLogModel ⭐
+│   │   │   ├── models/dead_letter_queue.py   # DeadLetterQueueModel 自独立 Base 迁入 ⭐
 │   │   │   └── repository/token_usage_ledger_repository.py   # PostgreSQLTokenUsageLedger ⭐
 │   │   └── redis/redis_agent_repository.py   # list_all
 │   └── external_services/llm/litellm_llm_client.py   # 可选依赖 usage_recorder + 捕获
@@ -1450,6 +1503,7 @@ src/
 └── entrypoints/api_app.py                    # 挂载仪表盘路由
 
 deploy/postgresql/alembic/versions/019_token_usage_log.py   # ⭐ 逐次调用明细表 + occurred_at 索引
+deploy/postgresql/alembic/versions/020_dead_letter_queue.py   # ⭐ 死信表首次入迁移链
 docs/api/openapi.yaml                                         # /system/dashboard + 响应 schema 族
 ```
 
@@ -1460,23 +1514,27 @@ docs/api/openapi.yaml                                         # /system/dashboar
 | 既有资产 | 影响 | 处置 |
 |----------|------|------|
 | `tests/unit/interfaces/api/test_app.py`（`:163-224`） | 新端点必须进认证矩阵，否则对账用例红 | `_PROTECTED_OPERATIONS` 增 `("GET", "/api/v1/system/dashboard")`（保持字典序位置） |
-| `tests/unit/domain/services/test_gateway_route_policy.py`（`:203-207`） | 具名规则计数被锁 | 11 → 12 并同步 docstring |
+| `tests/unit/domain/services/test_gateway_route_policy.py`（`:203-207`） | 具名规则计数被锁 | 规则总数 11 → 12（具名 10 → 11）；用例改名并同步 docstring |
 | `tests/contracts/test_port_contract_agent_repository.py`（`:53`、`:69-70`） | 端口方法集与版本被锁 | `REQUIRED_METHODS` 增 `list_all`、版本 `v1.1.0` |
 | `tests/contracts/test_port_contract_repositories.py`（`:176-181`） | `TestOutboxRepository.REQUIRED_METHODS` 锁四个方法（`hasattr`） | 增 `count_by_status` 与 `oldest_pending_at` |
 | `tests/unit/infrastructure/messaging/test_idempotency_retry.py`（`:245-248`） | `isinstance(InMemoryDeadLetterQueue(), DeadLetterQueue)` 按方法存在性判定 | `InMemoryDeadLetterQueue` 同步实现 `count_pending`——漏了必红（事实 30 的联动点） |
 | `test_postgres_dead_letter_queue.py`、`test_exception_metrics_adapter.py` | PG 死信与异常适配器追加读方法 | 只追加用例 |
-| `tests/unit/domain/ports/test_outbox_repository.py`、`tests/integration/test_integration_layer_collaboration.py` 的发件箱替身；`test_event_bus_architecture.py:80-86` | 显式继承 `OutboxRepository` 但无 `isinstance` 判定；后者只查 `save` 签名 | 零改动（事实 30） |
+| `tests/unit/domain/ports/test_outbox_repository.py`、`tests/integration/test_integration_layer_collaboration.py` 的发件箱替身；`test_event_bus_architecture.py:79-88` | 显式继承 `OutboxRepository` 但无 `isinstance` 判定；后者只查 `save` 签名 | 零改动（事实 30） |
 | `tests/unit/architecture/test_arch_api_gateway.py`（`:240-272`） | admin 门双向对账自动纳入新端点 | 零改动——新增规则与路由级判定同时到位即绿；只加规则不加判定必红 |
-| `tests/unit/architecture/test_arch_rest_api.py` | 认证依赖三写法检测器自动纳入新路由 | 零改动——路由函数带 `Depends(get_current_user)` 即绿 |
+| `tests/unit/architecture/test_arch_rest_api.py` | 7-2 的认证依赖三写法检测器只遍历其冻结的 `_ENDPOINT_MATRIX`（`:26-53`），新路由文件不在矩阵内——不会自动纳入 | 零改动全绿；新路由的认证依赖由本 Story 的架构测试（Subtask 9.2）自带 AST 断言，运行时防线是 `test_app.py` 的认证矩阵 |
 | `tests/contracts/test_api_contract_rest_api.py`（`:186-198`、`:430-433`） | `_REST_FAMILY_PREFIXES` 不含新端点 | 零改动——新端点的契约防线由本 Story 的契约测试自带 |
 | 两个检索服务的存量单测、`test_port_contract_search_services.py`、`test_port_contract_layered_retrieval.py` | 构造器追加可选依赖 | 零改动——位置参数构造与 `spec.interface` 断言不受影响；只追加用例 |
-| `test_litellm_llm_client.py`、`test_port_contract_llm_client.py` | 客户端追加可选依赖 | 零改动——只追加用例；版本不动 |
+| `test_litellm_llm_client.py`、`test_port_contract_llm_client.py` | 客户端追加可选依赖 | 零改动——只追加用例；版本不动（`test_port_contract_llm_client.py` 对其版本只断言非空） |
 | `tests/contracts/test_port_contract_unified_cli.py` | 7-1 的 12 命令 / 13 消费对口径 | 零改动——其对象是 7-1 的 AC-5 表；本 Story 的消费对在新契约文件守护 |
 | `tests/unit/interfaces/cli/test_cli_framework.py` | 六模块可见断言为非排他 | 零改动 |
 | `tests/contracts/test_event_channel_mapping_report.py`（`:25`）等事件守护 | `_FROZEN_EVENT_COUNT = 56` | 零改动全绿（零事件证据） |
-| 追踪族（5-7/5-8/5-9 的单测、集成、验收） | `SpanNames`/`SpanAttributeKeys` 增键、全局 provider 纪律 | 零改动全绿——只增不改既有键；本 Story 验收文件自带双复位 |
+| 追踪族（5-7/5-8/5-9 的单测、集成、验收） | `SpanNames`/`SpanAttributeKeys` 增键、全局 provider 纪律 | 零改动全绿——唯一例外是 `test_tracing_decorator.py` 追加新键字面断言；只增不改既有键；本 Story 验收文件自带双复位 |
 | `docs/architecture/architecture.md`（全文 CRLF） | 文档同步 | Edit 工具保留原换行形态；`git diff --check` 把 CR 报成尾随空白属误报 |
 | `architecture.md:155-160`（infrastructure→application 的表述） | 与强制契约不符的存量漂移 | 不随本 Story 清理（事实 26）；本 Story 以 `.importlinter` 为准 |
+| `tests/contracts/test_port_contract_application.py` 的 `TestExceptionMetricsPort`（`:301-329`） | 端口升 v1.1.0 并追加读方法 | 零改动——该测试类对版本只断言非空（`:327`） |
+| `tests/unit/architecture/test_sqlalchemy_architecture.py`（`:15-25`、`:27-41`） | 对 `src/domain/**/*.py` 做不区分大小写的全文子串扫描（`sqlalchemy`、`from/import src.infrastructure`） | 零改动——新增 domain 文件的 docstring 与注释避开这些字样即绿 |
+| `tests/acceptance/test_acceptance_event_messaging_refactor.py`（`:117-135`） | 在测试专用 schema 手写 SQL 建死信表并 `SET search_path` | 零改动——模型迁入共享模型包不改变其建表与查询路径 |
+| `test_all_models_have_tests`、`test_alembic_migration_syntax`（`test_sqlalchemy_architecture.py:43-69`） | 算差集无断言、扫描不存在的目录——失效守护 | 零改动（知悉注记：迁移语法实际由集成测试的建表兜底与临时库往返承载） |
 
 ### 前一个故事学习经验 Lessons Learned from Previous Story
 
@@ -1502,7 +1560,7 @@ docs/api/openapi.yaml                                         # /system/dashboar
 
 ### Git 情报（近期提交模式）
 
-- 最近 45 个提交（2026-11-25 至 2026-12-08）几乎全部属 Story 7-3：每轮审查一个提交，提交信息形如 `fix(story-7.3): 代码审查 Round N 修正——…（v1.x.y）`；每个提交只含本 Story 文件，提交信息不含 AI 辅助署名
+- 最近 47 个提交（2026-11-25 至 2026-12-08）约一半属 Story 7-3（立项、五轮文档审查、交付与五轮代码审查，每轮一个提交，提交信息形如 `fix(story-7.3): 代码审查 Round N 修正——…（v1.x.y）`），其余为 Story 7-2 的遗留清偿与代码审查、Story 91.3 立项、CI 回归修复与 Bot 自动提交；每个提交只含本 Story 文件，提交信息不含 AI 辅助署名
 - 7-3 的改动面集中在 `src/interfaces/api/middleware/`、`src/infrastructure/security/`、`src/domain/services/gateway_route_policy.py`、`docs/api/openapi.yaml`、`docs/architecture/architecture.md` 与 `tests/unit/architecture/test_arch_api_gateway.py`——本 Story 在 `gateway_route_policy.py` 与 `test_arch_api_gateway.py` 上与之相邻：规则新增须遵守其既有形态（`RouteRule` 关键字构造、规则顺序按路径族、docstring 计数同步）
 - Bot 提交 `build: automatic update of sisys-app-dev [skip actions]` 会周期性插入 main——提交前 `git fetch` 后 `HEAD..origin/main` 非空则先 `git rebase origin/main`
 - 7-3 的 Linux 安装包交付面（`delivery/`、`scripts/entrypoint.sh`）本 Story 不触碰
@@ -1512,27 +1570,30 @@ docs/api/openapi.yaml                                         # /system/dashboar
 | 文档 | 落点 | 改动 |
 |------|------|------|
 | `docs/api/openapi.yaml` | paths 与 `components.schemas` | 新增 `/system/dashboard` 与 15 个响应 schema（Subtask 0.2） |
-| `docs/architecture/interface-design.md` | §8.2.10 系统管理（`:1497-1503`） | 端点表增 `/system/dashboard`（GET，健康度仪表盘，P1） |
-| 同上 | §4.3 完整命令清单（`:561-563`） | `sisys system health` 与 `monitor` 标注已实现（Story 7-4），`auth/route` 与 `config` 族保持未实现标注 |
+| `docs/architecture/interface-design.md` | §8.2.10 系统管理（`:1497-1503`） | 端点表增 `/system/dashboard`（GET，健康度仪表盘——优先级 P1，FR-CP-03 本身为 P0）；§13.3 端点汇总清单「系统管理」段（`:2039-2042`）同步补一行 |
+| 同上 | §4.3.7 系统管理（`:555-565`） | `sisys system health` 与 `monitor` 标注已实现（Story 7-4）并按 OD-16 改写形态——`monitor` 去掉 `[--metric <name>]`、格式集改为 `json\|table\|pretty`、语义改为仪表盘快照；其余命令（`auth`、`route`、`config show`、`audit query`）保持未实现标注 |
 | 同上 | §16 可观测性与监控（`:1845-1888`） | 补「健康度仪表盘」小节：六个数据段（含事件与异常段）、span 名与属性键、延迟度量口径（滑动窗口 + 直方图）、逐次调用明细账本 |
-| `docs/architecture/architecture.md` | §13.4 基础设施层目录（`:2092-2097` monitoring 段） | 增 `latency_metrics.py`、`llm_usage_recorder.py`、`component_probes.py`；config 段（`:2076-2078`）增三个工厂模块 |
-| 同上 | §13.5 接口层目录（`:2158-2200`） | `src/interfaces/api/` 平铺清单语境下补 `health_dashboard.py`；CLI 段补 `commands/system_commands.py` 与 `controllers/system_controller.py` |
+| `docs/architecture/architecture.md` | §13.4 基础设施层目录（`:2092-2097` monitoring 段） | 增 `latency_metrics.py`、`llm_usage_recorder.py`、`component_probes.py`；config 段（`:2076-2078`）增三个工厂模块；存储模型目录段增 `models/token_usage.py` 与 `models/dead_letter_queue.py` |
+| 同上 | §13.5 接口层目录（`:2158-2203`——规划态的 `api/v1/routes/` 目录树，没有平铺清单） | 既有 `system_commands.py`（`:2140`）与 `system_controller.py`（`:2150`）条目已存在——在其注释上标注「Story 7-4 交付：health/monitor」；API 侧按 7-2 的处理方式补注 `health_dashboard.py`（实际落点 `src/interfaces/api/` 平铺） |
 | 同上 | §14.4 可观测性设计（`:2687-2703`） | 追加「Story 7.4 交付注记」（FR-CP-03 承载面：数据源、span 通道、延迟口径）——与 5.7/5.8 的交付注记同款 |
-| 同上 | §13 领域层目录（value_objects、ports、services 三段，`:1823-1854`） | 增四个值对象模块、三个基础端口与 `latency_percentiles.py` |
-| `README.md` | — | 若存在端点或 CLI 命令清单则同步；`:136` 的 `sisys system doctor` 属存量漂移，不在本 Story 清理（事实 26） |
+| 同上 | §13 领域层目录（value_objects、ports、services 三段——`:1823` 起，终点落在应用端口段，按段名定位） | 增四个值对象模块、三个基础端口（查询对象随 `token_usage_ledger.py`）与 `latency_percentiles.py` |
+| `docs/api/openapi.yaml` | `info.description`（`:21`） | 「角色路由」一句补健康度仪表盘（新增的 admin 规则）——7-3 契约测试只锁片段存在，不改不红但说明失实 |
+| `docs/architecture/architecture.md`、`docs/architecture/interface-design.md` | 规则 2（`architecture.md:212`）与 `interface-design.md:303` 的用例映射 | 规划把 `sisys system` 映射到 `SystemOperationsUseCase`（全仓零命中）；`health`/`monitor` 实际消费 `health_dashboard_use_case`——按 OD-16 补注 |
+| `README.md` | — | 条件同步：若存在端点或 CLI 命令清单则同步（触发时计入 File List）；`:136` 的 `sisys system doctor` 属存量漂移，不在本 Story 清理（事实 26） |
 
 ### 台账处置清单（Task 0 Subtask 0.8——`deferred-work.md` 逐条落档）
 
 | 台账条目 | 处置 |
 |----------|------|
-| `7-1-DF2`（`:450`，system/config 辅助命令组缺失，归宿「7-4/后续」） | **部分清偿**：`sisys system health` 与 `monitor` 由本 Story 交付；`sisys system auth`/`route` 与 `sisys config` 族顺延（触发条件改为「后续命令扩展立项」） |
+| `7-1-DF2`（`:450`，system/config 辅助命令组缺失，归宿「7-4/后续」） | **部分清偿**：`sisys system health` 与 `monitor` 由本 Story 交付；`sisys system auth`/`route`/`audit query`、`sisys system config show` 与 `sisys config` 族顺延（触发条件改为「后续命令扩展立项」） |
 | `7-2-OD-9`（`stories/7-2-rest-api-interface.md:756`，可用性口径，归宿「运维监控专项（7-4 协同）」） | **协同结论落档**：仪表盘以组件级当前状态与并发场景成功率承载运维面的可用性判据输入；可用性比率与连续失败计数归定时探测专项（OD-7），锚位自「7-4 协同」改为「可观测性专项」 |
 | `7-3-OD-7`（`:593`，CORS，触发条件点名「Story 7.4、Epic 21/22」） | **不触发**：本 Story 不接入浏览器前端（OD-1）；触发条件保留，点名对象改为「Epic 21/22 前端集成立项」 |
 | `7-3-OD-11`（`:597`，`MetricsPort` 无计数器/直方图、`sisys_exception_total` 未入指标端点） | **部分关联**：本 Story 新增独立的延迟直方图（经默认 REGISTRY 自动出现在指标端点）并让 Token/成本计数器有了真实写入方；`MetricsPort` 扩面与异常指标接线维持原归宿 |
 | `7-3-OD-13`（`:598`，k3s 运行环境与独立就绪探针） | **不触发**：仪表盘不复用探针语义，就绪探针仍归 k3s 专项 |
 | `7-2-DF7`（`:465`，monitoring 端点无 yaml 契约） | **不触发**：`/system/metrics` 仍无 path 条目；本 Story 不扩其口径 |
 | 事件消费基建锚位（`:170`，listen loop 零调用等四件） | **不触发，锚位顺延**：本 Story 是纯查询聚合面（零发布零订阅——「双向皆无」先例族第五连）；仪表盘的 Token 数据不依赖该链路（DC-3）。同条记录的「短期 ops 可用 SQL 巡检 pending 数」权宜做法由 `events` 段经端口读面取代——不再直连表巡检，消费基建本身仍归锚位 |
-| 本 Story 偏离声明中带外部归宿的条目（OD-1 ~ OD-15） | **新增登记**：「Story 7-4 Task 0 前置落档」一节，按 gap 四要素（描述 / 触发条件 / 归宿 / 承接方）逐条落档 |
+| 本 Story 偏离声明中带外部归宿的条目（OD-1 ~ OD-25） | **新增登记**：「Story 7-4 Task 0 前置落档」一节，按 gap 四要素（描述 / 触发条件 / 归宿 / 承接方）逐条落档 |
+| 既有死信表的迁移缺口（事实 28——文档审查 Round 1 发现） | **本 Story 内收口（审查新增·未追认）**：迁移 `020` + 模型迁入共享模型包；登记条目注明「审查新增·未追认」，执行方式待用户裁定 |
 
 ### 立项裁定（2026-12-08——用户授权代理对标业界实践自行裁定）
 
@@ -1553,17 +1614,21 @@ docs/api/openapi.yaml                                         # /system/dashboar
 |------|----------|
 | Agent 状态存储不可达时 Agent 段降级 | **HTTP 面不可达**：Redis 断链后网关限流存储不可用，除存活探测与指标端点外一律 503（7-3 AC-7）——改为服务级直调用例；期望唯一：`agents` 段降级 + `redis` 组件不健康 |
 | Token 账本不可达时令牌段降级而仪表盘仍可用 | 可达：先以健康配置登录取 admin 令牌，再断 PostgreSQL；令牌校验只依赖本地验签与 Redis 黑名单；会话中间件惰性连接、本端点无数据库查询；探测对断端口的连接被拒是即时的——响应仍在性能预算内 |
-| Neo4j / RabbitMQ 不可达 | 可达：`NEO4J_BOLT_PORT`/`RABBITMQ_PORT` 指向未监听端口后重建应用；`ASGITransport` 不触发 lifespan，发布器不会在启动期连接 RabbitMQ；期望唯一：非关键 → degraded、关键 → unhealthy |
-| 执行一次真实检索调用后检索延迟样本递增 | 可达但对 embedding 服务有依赖：对不存在的 collection 检索在三个通道上都失败并抛 `HybridSearchError`——失败出口同样计样本，所以断言成立且无需造数据；embedding 端点为黑洞时调用可能长时间挂起——以 TCP 探活门控，不可达即跳过 |
+| Neo4j / RabbitMQ 不可达 | 可达：`NEO4J_BOLT_PORT`/`RABBITMQ_PORT` 指向未监听端口后重建应用；`ASGITransport` 不触发 lifespan，发布器不会在启动期连接 RabbitMQ；期望唯一：非关键 → degraded、关键 → unhealthy；`status` 断言的判别力见下方「Neo4j 不可达 / 检索超目标」行 |
+| 执行一次真实检索调用后检索延迟样本递增 | 可达但对 embedding 服务有依赖：**原设计「预期失败」被源码证伪**——稀疏通道吞异常返回空、Graph 通道不依赖 collection，调用以空列表成功结束；成功与异常出口都计样本，断言不依赖结果形态。embedding 端点为黑洞时调用可能长时间挂起——以 TCP 探活门控，不可达即跳过 |
 | LLM 响应的真实用量自动入账 | 外部 LLM 端点在 CI 不可达——动态跳过；接线的无条件证据在单测与集成 |
-| 延迟统计反映样本分布 / 超目标降级 / 无样本空态 | 进程内窗口跨场景累积——以真实类手工装配的干净窗口构造，期望值可唯一写出 |
+| 延迟统计反映样本分布 / 超目标降级 / 无样本空态 | 进程内窗口跨场景累积——以真实类手工装配的干净窗口构造，期望值可唯一写出；超目标场景记入 20 个样本（样本不足时 `within_target` 为 null） |
 | 并发查看二十个仪表盘 | 测试进程的限流环境变量取宽松值（7-3 回归锁）——20 路不触限；每路响应体字段校验保证不是错误页 |
 | 仪表盘指标经 OpenTelemetry Trace 输出 | 全局 provider 的 Once 闩锁要求场景前双复位；`PhoenixTracer.initialize()` 履行全局 set；仪表盘经 `agent_tracing` 端口走全局 API 取到同一 provider——span 进入 InMemory 导出器 |
 | 命令行三场景 | 进程内直调 `main_cli.main([...])`；conftest 的 `_bootstrap_once` 已完成引导，控制器经全局解析器取到用例 |
 | 既有系统端点行为保持不变 | 指标端点的非内网来源 403 需要 `ASGITransport(client=…)` 直设对端——沿用 7-3 的两段样本地址 |
-| 仪表盘展示事件发件箱积压 | 可达：`outbox_repo.save` 经其 `session_factory` 回退在独立会话提交；`ASGITransport` 不触发 lifespan、轮询器不运行，行保持 pending。共享表的 `pending` 含其他场景遗留——断言相对增量而非绝对值 |
+| 仪表盘展示事件发件箱积压 | 可达：`outbox_repo.save` 经其 `session_factory` 回退在独立会话提交；`ASGITransport` 不触发 lifespan、轮询器不运行，行保持 pending。共享表的 `pending` 含其他场景遗留——断言相对增量而非绝对值。原设计的 `gather` 并发形态在共享请求 session 上非确定性抛 `InvalidRequestError`（`outbox` 间歇为 None）——三子源改顺序执行后成立 |
 | 仪表盘展示死信待处理数 | 可达：`dead_letter_queue.enqueue` 只取请求 session——须在独立会话上下文内调用。**原设计的「入队后 `status == degraded`」被推演否决**：共享库里其他场景遗留的死信或超期待发布行会让状态在入队前已是 degraded，断言无判别力——验收只断言计数相对增量，规则由规则表单测承载（证伪留痕） |
-| 仪表盘展示进程启动以来的异常计数 | 可达：进程内计数器、同一 worker 内场景串行——相对增量可唯一写出；`record_exception` 的键形态「类型:异常码」对应 `by_code` 拆码 |
+| 仪表盘展示进程启动以来的异常计数 | 可达：进程内计数器、同一 worker 内场景串行——相对增量可唯一写出；`record_exception(异常类名, 异常码)` 两个字符串入参；键形态「类型:异常码」对应 `by_code` 拆码 |
+| Neo4j 不可达 / 检索超目标两场景的 `status` 断言 | **`status == "degraded"` 在共享库基线下无判别力**（事实 34：存量待发布行远超 300 秒，状态恒为 degraded）——Neo4j 场景改断言 `neo4j` 条目与 `detail`，检索超目标场景以 `within_target == false` 为主锚；`status == "unhealthy"`（RabbitMQ 场景）有判别力——unhealthy 规则在短路链最前（证伪留痕） |
+| 系统状态 `healthy` 的端到端场景 | **不可构造，否决**：共享库恒有超期待发布行；`healthy` 由规则表单测承载（证伪留痕） |
+| 真实 LLM 场景的账本行清理 | **按唯一模型名清理不可行，否决**：该场景的模型名是真实配置名——行不清理、如实披露（每次运行一行） |
+| Token 趋势与今日/本月两场景的时间边界 | 以响应 `generated_at` 截断到小时为锚；距下一个整点不足 5 秒时先等待（整点/日界/月界竞态） |
 
 ---
 
@@ -1602,6 +1667,7 @@ docs/api/openapi.yaml                                         # /system/dashboar
 - [x] AC 一致性校验（五维十一项）执行完毕——见 Dev Notes「AC 一致性校验」
 - [x] 终极上下文引擎分析完成——已创建全面的开发者指南（六路并行只读调研 + 关键代码事实逐项独立核验）
 - [x] 六项立项裁定落档（2026-12-08，用户授权代理对标业界实践自行裁定——见 Dev Notes「立项裁定」；四项维持、两项改判，改判项已同步到 AC、Task、追溯矩阵与偏离声明）
+- [x] 文档审查 Round 1（2026-12-08）完成——74 项修复见「文档审查修复」（D1 四路代码调研 + D2 三视角审查 + 主会话逐项独立核实；含一项审查新增范围「死信表入迁移链」，标注未追认）
 - [ ] 用户对代理裁定的复核（改裁任一项时按 Dev Notes「立项裁定」的说明同步修订并改记为「用户裁定（日期）」）
 
 ### 文件清单 File List
@@ -1611,7 +1677,7 @@ docs/api/openapi.yaml                                         # /system/dashboar
 
 **待创建的文件/To Be Created (Dev Story 实施):**
 
-源码（22 个）：
+源码（23 个）：
 - `src/domain/value_objects/health_status.py`、`component_health.py`、`latency.py`、`token_usage.py`（4）
 - `src/domain/ports/component_probe.py`、`latency_metrics.py`、`token_usage_ledger.py`（3）
 - `src/domain/services/latency_percentiles.py`（1）
@@ -1620,11 +1686,11 @@ docs/api/openapi.yaml                                         # /system/dashboar
 - `src/application/use_cases/get_health_dashboard.py`（1）
 - `src/infrastructure/config/latency_metrics.py`、`token_usage.py`、`health_dashboard.py`（3）
 - `src/infrastructure/monitoring/latency_metrics.py`、`llm_usage_recorder.py`、`component_probes.py`（3）
-- `src/infrastructure/storage/postgresql/models/token_usage.py`、`repository/token_usage_ledger_repository.py`（2）
+- `src/infrastructure/storage/postgresql/models/token_usage.py`、`models/dead_letter_queue.py`（自独立 `Base` 迁入）、`repository/token_usage_ledger_repository.py`（3）
 - `src/interfaces/api/health_dashboard.py`（1）
 - `src/interfaces/cli/commands/system_commands.py`、`controllers/system_controller.py`（2）
 
-迁移（1 个）：`deploy/postgresql/alembic/versions/019_token_usage_log.py`
+迁移（2 个）：`deploy/postgresql/alembic/versions/019_token_usage_log.py`、`020_dead_letter_queue.py`
 
 测试（新增 21 个）：
 - `tests/acceptance/test_acceptance_health_dashboard.feature`、`test_acceptance_health_dashboard.py`
@@ -1677,12 +1743,12 @@ docs/api/openapi.yaml                                         # /system/dashboar
 
 | OD | Gap（四要素：描述 / 触发条件 / 归宿 / 承接方） | V1 归宿 |
 |----|-----------------------------------------------|--------|
-| OD-1 | **交付形态不含浏览器页面** — 描述：epics 写「实时可视化」，落地为 JSON API + CLI 表格；仓内无前端工程链，浏览器页面须改 7-3 的 CSP 与静态资源认证契约，Grafana 看板依赖仓内不存在的监控栈。补偿控制：响应模型按 UI 就绪设计（状态枚举、哨兵键、窗口起止、24 桶定长趋势） — 触发条件：浏览器前端接入立项 — 归宿：前端集成专项 — 承接方：Epic 21/22（`epics_v1.0.md:3369` 起） | Epic 21/22 |
+| OD-1 | **交付形态不含浏览器页面** — 描述：epics 写「实时可视化」，落地为 JSON API + CLI 表格；仓内无前端工程链，浏览器页面须改 7-3 的 CSP 与静态资源认证契约，Grafana 看板依赖仓内不存在的监控栈。补偿控制：响应模型按 UI 就绪设计（状态枚举、哨兵键、窗口起止、24 桶定长趋势） — 触发条件：浏览器前端接入立项 — 归宿：前端集成专项 — 承接方：Epic 21/22（`epics_v1.0.md:3354` 起） | Epic 21/22 |
 | OD-2 | **epics 名义测试文件不落位** — 描述：epics 指定 `tests/unit/interfaces/test_health_dashboard.py`、`tests/integration/test_health_dashboard_integration.py`、`tests/e2e/test_health_dashboard_e2e.py`；按项目四目录规范与功能性命名落位（映射见「测试分类与归属」注记），端到端语义由验收承载 — 触发条件：`tests/e2e/` 目录启用时 — 归宿：测试体系专项 — 承接方：Story 7.7（api-e2e-testing） | Epic 7 |
-| OD-3 | **Token 不按 Agent 或任务类型归因** — 描述：1-19 AC 的「按任务类型/Agent/时间范围聚合」中 Agent 维度没有数据来源——`LLMClientPort` 签名无调用者身份、`LLMConfig` 无路由维度（事实 6）。补偿控制：按模型与路由类型拆分，时间范围聚合完整；逐次调用明细是未来归因的承载面——届时新增可空列前向填充即可，历史不丢（DC-2） — 触发条件：调用上下文贯通到 LLM 客户端时 — 归宿：Epic 11 成本熔断专项 — 承接方：Story 11.3（三级成本熔断器） | Epic 11 |
+| OD-3 | **Token 不按 Agent 或任务类型归因** — 描述：1-19 AC 的「按任务类型/Agent/时间范围聚合」中 Agent 维度没有数据来源——`LLMClientPort` 签名无调用者身份、`LLMConfig` 无路由维度（事实 6）。补偿控制：按模型与路由类型拆分，时间范围聚合完整；租户维度同理没有数据来源（`LLMConfig` 无租户上下文——账本是系统级账本，不带 `tenant_id`）；Embedding 与 Reranker 客户端的 token 不入账（账本口径是经 `LitellmLLMClient` 的调用）；逐次调用明细是未来归因的承载面——届时新增可空列前向填充即可，历史不丢（DC-2） — 触发条件：调用上下文贯通到 LLM 客户端时 — 归宿：Epic 11 成本熔断专项 — 承接方：Story 11.3（三级成本熔断器） | Epic 11 |
 | OD-4 | **「今日/本月」固定 UTC 日界、不设时区参数** — 描述：与全系统 UTC 口径一致、测试可确定；业界口径同为固定 UTC（AWS Cost Explorer、OpenAI Usage Dashboard），Stripe 的双时区是反例（DC-10）。补偿控制：响应带三个窗口的起始时刻；本地时区展示由前端换算 — 触发条件：出现后端按本地时区出账的需求（如财务对账口径） — 归宿：仪表盘需求专项 — 承接方：届时立项 | V1 |
-| OD-5 | **云端 LLM 可用性不入同步探测** — 描述：`CloudHealthChecker.check()` 超时 30 秒（1-17 AC-5），入同步路径必破 500ms 预算。补偿控制：LLM 故障经 Agent 的 FAILED 状态与失败原因间接可见 — 触发条件：可观测性专项立项（异步或缓存探测） — 归宿：可观测性专项 — 承接方：届时立项 | 可观测性专项 |
-| OD-6 | **事件处理成功率与消费者滞后不在面板内** — 描述：立项裁定已把发件箱积压、死信待处理数与异常计数纳入 `events` 段（DC-15），但 PRD「事件监听处理成功率 ≥99%」与消费者滞后没有数据源——消费循环尚未拉起（`deferred-work.md:170` 锚位）。补偿控制：待发布行数与最老待发布年龄已覆盖「发布链路停滞」这一主要故障形态 — 触发条件：事件消费基建专项立项 — 归宿：事件消费基建专项（与 `deferred-work.md:170` 锚位同锚） — 承接方：届时立项 | 事件消费基建专项 |
+| OD-5 | **云端 LLM 可用性不入同步探测** — 描述：`CloudHealthChecker.check()` 超时 30 秒且结果缓存 300 秒（`cloud_health_checker.py:31-32`——1-17 AC-5），入同步路径在未命中缓存时必破 500ms 预算。补偿控制：LLM 故障经 Agent 的 FAILED 状态与失败原因间接可见 — 触发条件：可观测性专项立项（异步或缓存探测） — 归宿：可观测性专项 — 承接方：届时立项 | 可观测性专项 |
+| OD-6 | **事件处理成功率与消费者滞后不在面板内** — 描述：立项裁定已把发件箱积压、死信待处理数与异常计数纳入 `events` 段（DC-15），但 PRD「事件监听处理成功率 ≥99%」与消费者滞后没有数据源——消费循环尚未拉起（`deferred-work.md:170` 锚位）。补偿控制：待发布行数与最老待发布年龄已覆盖「发布链路停滞」这一主要故障形态；死信的处置入口（CLI 或 API）随该专项一并交付——在此之前「死信待处理 → degraded」规则只在测试数据下触发 — 触发条件：事件消费基建专项立项 — 归宿：事件消费基建专项（与 `deferred-work.md:170` 锚位同锚） — 承接方：届时立项 | 事件消费基建专项 |
 | OD-7 | **可用性比率与连续失败计数不做** — 描述：PRD 运维监控表的「服务健康检查连续 3 次失败」与「系统可用性 99%」属定时探测与 Uptime 监控，仪表盘只在被查看时探测。补偿控制：组件级当前状态 + 并发场景成功率口径（AC-9）；承接 7-2-OD-9 的协同结论 — 触发条件：定时探测专项立项 — 归宿：定时探测/Uptime 监控专项 — 承接方：届时立项 | 可观测性专项 |
 | OD-8 | **缓存命中延迟分位数不可查询** — 描述：`record_cache_latency` 的样本只进不可查询的 deque。补偿控制：缓存段展示命中率与估算节省 tokens — 触发条件：V1-EV6（真实评估调用延迟遥测）立项 — 归宿：监控域扩展专项 — 承接方：届时立项 | V1 |
 | OD-9 | **请求级 RED 指标不做** — 描述：只对检索入口打点，不做每路由延迟；新增中间件会改变 7-3 锁定的中间件层序。补偿控制：检索延迟是 epics AC 点名的指标 — 触发条件：可观测性专项立项 — 归宿：可观测性专项（7-3-OD-11 关联） — 承接方：届时立项 | 可观测性专项 |
@@ -1692,16 +1758,103 @@ docs/api/openapi.yaml                                         # /system/dashboar
 | OD-13 | **新基础端口落 domain，既有 MetricsPort 族留在 application** — 描述：按设计规则 R1 落 domain（7-3 的限流与注入检测端口同款）；既有 `MetricsPort`/`CacheMetricsPort`/`ExceptionMetricsPort` 与 5.7 的追踪端口留在 application/ports（5.7 的「追踪非领域概念不设 domain 端口」口径）——同类端口两层分居 — 触发条件：端口治理专项 — 归宿：端口治理专项 — 承接方：届时立项 | 端口治理专项 |
 | OD-14 | **不承接 Story 1-12 的安全监控仪表盘 API** — 描述：epics 表写 Story 7.4「依赖 Epic 1 Story 1.12」，而 1-12 的 AC-4 下列有「安全监控仪表盘 API ⚠️ 待实现」（`stories/1-12-equilibrium-level-3-compliance.md:173`）——那是等保入侵防范面的安全仪表盘，其依赖的路由尚未挂载（`7-2-DF3`）。补偿控制：本 Story 的组件健康与 Agent 健康覆盖「系统运行状态」，安全监控面维持 1-12 的登记 — 触发条件：等保接线专项立项 — 归宿：等保接线专项 — 承接方：届时立项 | 等保专项 |
 | OD-15 | **成本明细的保留策略不在本 Story 定** — 描述：逐次调用明细默认全量保留（本 Story 不删除任何成本数据）；LiteLLM 的花费日志同样默认无限增长、由使用方另配保留期。量级评估：LLM 调用秒级、日均千级——年百万行量级，`occurred_at` 索引下窗口聚合仍在毫秒级。补偿控制：迁移与索引在位、聚合查询走索引 — 触发条件：明细行数达百万级或窗口聚合查询超出性能预算 — 归宿：Epic 11 成本专项 — 承接方：Story 11.3（与 OD-3 同承接方） | Epic 11 |
+| OD-16 | **CLI 触点偏离 interface-design 的规划形态** — 描述：§4.3.7 规划 `sisys system monitor [--metric <name>] [--format json\|table]` 为「监控指标查询」、用例映射为 `SystemOperationsUseCase`（`interface-design.md:303`、`architecture.md:212`——该用例类全仓零命中）；落地为 `monitor [--format json\|table\|pretty]` 输出仪表盘快照（无 `--metric`）、`health` 输出组件健康、两级命令形态、消费 `health_dashboard_use_case`、退出码恒 0。补偿控制：指标文本面仍由 `/system/metrics` 承载；脚本判定解析 JSON 的 `status` — 触发条件：指标结构化读面或 `sisys system auth` 族立项 — 归宿：命令扩展专项 — 承接方：`7-1-DF2` 的顺延清单 | 7-1-DF2 |
+| OD-17 | **发件箱行的保留清理没有宿主** — 描述：`cleanup_old_published_records` 在 `src/` 内零调用，`published` 行无界增长，`count_by_status` 是 O(N) 的全表分组——本 Story 不加过滤、不接清理。补偿控制：`oldest_pending_at` 走状态索引、代价只随 pending 行数增长 — 触发条件：`event_outbox` 行数达十万级或该查询超出性能预算 — 归宿：事件消费基建/定时任务专项 — 承接方：与 `deferred-work.md:170` 锚位同锚 | 事件消费基建专项 |
+| OD-18 | **Agent 状态迁移在生产链路没有写方** — 描述：`src/` 内唯一的 Agent 持久化是实例化时的 `save`（状态恒 `idle`），`start()`/`complete()`/`fail()` 零调用（事实 31）——仪表盘 Agent 段的 `status`/`health`/`failure_reason` 与两个计数在生产环境恒为缺省值，「Agent FAILED → degraded」规则暂无生产触发面。补偿控制：承载面（枚举、映射、只读评估通道、规则）已就位并有验收；业务价值如实标注 — 触发条件：Agent 工作链接入状态机持久化 — 归宿：Agent 运行时专项 — 承接方：届时立项 | Agent 运行时专项 |
+| OD-19 | **进程级状态段只有单进程语义** — 描述：滑动窗口、缓存计数、异常计数都是处理该请求的进程的本地状态；生产副本意图为 3（现实际渲染为 1），多副本下各副本数字不同、无流量副本的窗口恒空。补偿控制：响应字段 description 标注「本进程」；跨进程趋势由 Prometheus 直方图与计数器承载 — 触发条件：多副本部署生效或接入 Prometheus 聚合 — 归宿：可观测性专项 — 承接方：与 `agent_checkpoint.py:262-267` 的同款风险登记同锚 | 可观测性专项 |
+| OD-20 | **CLI 面无认证/角色门** — 描述：HTTP 面同一份数据要 admin，CLI 面任何能在主机上执行 `sisys`（持 `.env`）的用户可读——7-1 的既定口径是「CLI = 受信运维进程」。补偿控制：该用户已持数据库凭据与 JWT 密钥，权限本就更大；部署面校验 `.env` 权限 0600、`sisys` 仅运维组可执行 — 触发条件：`sisys system auth` 族立项 — 归宿：命令扩展专项 — 承接方：`7-1-DF2` 的顺延清单 | 命令扩展专项 |
+| OD-21 | **告警类指标不在本 Story** — 描述：PRD 运维监控表的「Token 消耗超预算 20%」、interface-design §16.2 的「LLM 调用延迟 P95 > 10s」「Token 成本节省比率」与 §16.2 其余告警指标（Skill 加载延迟、工具调用准确率、单次任务成本、提示注入、CLI 可用性）——仪表盘是拉取式、不含告警，也不持有预算基线。补偿控制：Token 用量与成本、逐次调用耗时（账本 `latency_ms`）、缓存节省的原始值已可读 — 触发条件：Epic 11 成本熔断与可观测性专项立项 — 归宿：Epic 11 / 可观测性专项 — 承接方：Story 11.3（成本）、届时立项（其余） | Epic 11 |
+| OD-22 | **安全监控与合规监控两行不在本 Story** — 描述：PRD 运维监控表的「异常登录检测」「审计日志完整性」属安全与审计域，被引为 Story 来源须显式划出。补偿控制：组件健康与 Agent 健康覆盖「系统运行状态」 — 触发条件：等保接线/审计专项立项 — 归宿：等保接线与审计专项 — 承接方：届时立项（与 OD-14 同族） | 等保专项 |
+| OD-23 | **追踪缺省关闭——AC-6 只在启用追踪的部署生效** — 描述：`PHOENIX_TRACING_ENABLED` 缺省 false，部署面没有采集端；span 的发射、键注册与验收证据都在，管道接通前不会进入任何后端。补偿控制：InMemory 导出器的验收证据 — 触发条件：部署面接入 Phoenix/OTel Collector — 归宿：部署专项 — 承接方：与 OD-11 同承接方 | 部署专项 |
+| OD-24 | **USE 类饱和度指标不做** — 描述：architecture.md §14.4 的 USE 指标里，本 Story 只承接发件箱积压；连接池饱和度（PG 15/Redis 100 的在用数——`engine.pool.checkedout()` 有先例）是最贴近本设计的饱和信号，但不在 epics 点名范围。补偿控制：AC-9 的并发与连接无泄漏断言 — 触发条件：可观测性专项立项 — 归宿：可观测性专项 — 承接方：届时立项 | 可观测性专项 |
+| OD-25 | **接口层覆盖率 ≥85% 以逐文件自检承载** — 描述：epics 要求接口层覆盖率 ≥85%，仓内分层门禁脚本只有 domain/application/infrastructure 三档。补偿控制：接口层新增与改动文件各 ≥85% 的逐文件自检（Task 10 门禁自检） — 触发条件：门禁脚本增设接口层档 — 归宿：测试体系专项 — 承接方：Story 7.6（api-contract-testing-openapi）的姊妹项或届时立项 | Epic 7 |
 
 ---
 
 ### 🔧 文档审查修复 Docs Review Fixes [文档审查/修订必选]
 
 > 如果本 Story 经过 `bmad-review-adversarial-general` 审查，在此记录所有对故事文件的修复项。
+> **编号规则：** `R<n>-<nn>` = 文档审查第 n 轮第 nn 项（与代码审查留项的 `D#`、偏离声明的 `OD-n` 分属三个命名空间）。修复项的承载章节见「修复方案」列。
+
+**Round 1（2026-12-08；v1.2.0）——74 项：P0×7 + P1×25 + P2×37 + P3×5**
+取证方式：D1 四视角代码调研（网关/认证/CLI/openapi；Token/LLM/检索延迟；Agent/事件/探测/追踪；测试基建与验收可行性——约 190 组行号锚点机械核对）+ D2 三视角审查（内部一致性；科学性与可行性推演——35 场景三轴 + 状态规则枚举；安全/性能/运维与需求覆盖）+ 业界对标（MinIO Healthcheck API、Prometheus Security model 的一手原文）。七路结论中的关键事实全部经主会话对照源码独立核实后采信；调研员之间的两处事实冲突由主会话读源码定谳。**审查新增范围**一项（R1-01 死信表入迁移链）标注「审查新增·未追认」。**证伪留痕**（被实测或推演推翻的调研/审查结论，不落文，防后续轮重推）：①「对不存在的 collection 检索三路均失败抛 `HybridSearchError`」——稀疏通道自身吞异常返回空列表，调用以空列表成功结束；②「RabbitMQ 探测内外层超时相等即可自行失败」——外层定时器先注册必先触发，内层须严格小于外层；③「`percentile` 对 q∈{0.5, 0.95, 0.99} 有浮点误差」与「闭集内无浮点偏差」——两者都对：闭集内无偏差、任意 q 有误差面，解法是把分位点收敛为闭集；④「LLM 调用耗时取末次尝试」与「取重试块整体端到端」——取后者，与字段语义「端到端」一致；⑤「按时间窗加模型名清理真实 LLM 场景的账本行」——该行与其他测试的真实 LLM 行不可区分，改为不清理并披露；⑥「MinIO 探测用专属 `urllib3` 客户端加专属线程池」——`urllib3` 不是直接依赖，改走官方免认证健康端点（`httpx` 异步、可取消、不占线程）；⑦「账本保留两次聚合查询、结果不合并」——采纳单次聚合查询；⑧「Agent FAILED 增加时间窗」——FAILED 是当前状态，保持规则、如实披露语义；⑨「CLI 非 healthy 退出码 3」——不扩展 7-1 的退出码契约，明确退出码恒 0。
 
 | # | 问题 | 严重度 | 修复方案 |
 |---|------|--------|----------|
-| 1 | — | — | — |
+| R1-01 | 死信表不在迁移链也不在共享 ORM 元数据——`events` 段死信读面在全新部署与验收环境不可达，系统恒非 healthy | P0 | **审查新增·未追认**：模型迁入共享模型包（原模块 re-export）+ 迁移 `020`；事实 28 重写；AC-12、端口表、方法契约、数据模型、Task 5 循环 C、接线清单、回归面、File List、项目结构、台账处置清单、DC-22 |
+| R1-02 | `events` 段三子源 `gather` 并发却共用请求 session——`AsyncSession` 并发语句非确定性抛 `InvalidRequestError`，`outbox` 间歇为 null | P0 | 三子源顺序执行、仅进程内异常计数可并发；事实 33；AC-12、端口契约表、设计要点、Task 6 循环 C（串行断言与变异） |
+| R1-03 | 直方图边界锁照做必红：锁定版 `Histogram.DEFAULT_BUCKETS` 含末位 `INF`（15 元组），semconv 是 14 边界 | P0 | 断言改为「有限部分逐值相等」、semconv 边界在测试内字面量镜像；AC-5、技术要点、Task 1 循环 B |
+| R1-04 | Token 验收断言「今日与本月都等于 `by_model` 之和」不可能同时成立（共享库下必红、另一侧恒真）；`by_model` 归属窗口未定义；两次聚合查询结果重叠无合并规则 | P0 | 账本改单次聚合查询、`by_model` 定为本月窗口并补 prompt/completion 列；断言改为「本场景模型逐值相等 + `month == Σby_model` + `today ≤ month`」；AC-4、DTO 表、端口契约、DC-21、设计要点、Task 6、场景表 |
+| R1-05 | `--mock` 输出字面量 `mock: true` 在三种格式下都不成立（JSON 是带引号的 `"mock": true`） | P0 | 场景与单测改 `--mock --format json` 断言 `"mock": true`；`--dry-run` 断言载荷 `port` 字段；AC-8、事实 36、Task 8、场景表 |
+| R1-06 | Subtask 7.10 把 `operationId` 纳入 yaml↔运行时对账——仓内路由不显式声明 `operation_id`，运行时 operationId 是路由函数名，必红 | P0 | `operationId` 只断言存在性与 camelCase；对账域明确为方法集 + 响应 schema 字段名集合；AC-10、API 契约节、Task 7 循环 C |
+| R1-07 | `events` 段 `available` 语义三处矛盾（AC-1「任一数据源失败即 `available=false`」对 AC-12「三子源全失败才 false」） | P0 | AC-1 区分「段整体失败」与「单子源失败」；`components` 段哨兵恒定并退出段级容错用例；AC-1、AC-12、Task 6 循环 C、DTO 表 |
+| R1-08 | CLI 进程内直调未写前后双清纪律——控制器经 `asyncio.run` 另起循环，复用绑定共享循环的连接池单例会跨循环出错、直调后不清会残留 | P1 | `_invoke_cli` 形态（前双清 → `SystemExit` 兜底 → 后双清）；CLI 场景 teardown 不关池；R6 规范、隔离表、事实 36 |
+| R1-09 | admin 门对账只识别「下划线本地辅助函数 + 路由函数按名直接调用」——`Depends(_require_admin)` 等三种常见写法落码即红 | P1 | AC-7、Task 7 循环 A 钉死判定写法；事实 37 |
+| R1-10 | Redis `scan_iter` 未指定 `count`——缺省步进 10，全库约 1.8 万键实测数百毫秒，击穿 AC-9 预算 | P1 | `scan_iter(match=…, count=1000)` + pipeline；单测断言调用参数；事实 34、AC-3、`list_all` 契约、设计要点、Task 5 循环 A |
+| R1-11 | `list_all(limit=200)` 在 SCAN 任意顺序上先截断后排序——「最近 200 个」不成立、计数被低估；过期键与损坏条目的处理未分述 | P1 | 仓储只设安全上限 1000，排序/截断/计数归聚合服务（计数在截断前）；`hget` 得 None 视为过期、静默跳过；AC-3、`list_all` 契约、`DashboardPolicy.agent_scan_limit`、Task 5/6 |
+| R1-12 | 共享库恒有超期待发布行——`status == "degraded"` 的端到端断言无判别力；「三种系统状态各有端到端场景」失实 | P1 | Neo4j 场景改断言组件条目与 `detail`；检索超目标场景以 `within_target == false` 为主锚；`healthy` 改由规则表单测承载；场景表、覆盖率节、场景推演留痕 |
+| R1-13 | 「不得 import `AgentCheckpointPort`」与「必须用 `from_snapshot`」同住一个模块——按模块解读则自相矛盾 | P1 | 守护改为名字级（零名字引用、零端口名解析）；AC-3、AC-11、六边形落点纪律④、Task 9.2 |
+| R1-14 | 评估记录形态与验收写法不符——`EvaluationCheckpoint` 七字段含五个分数；`record` 的签名未写；快照键与 TTL 未写 | P1 | 事实 12 重写；AC-3 与场景表补调用形态、`evaluation_history[-1]`、键名与清理条款 |
+| R1-15 | 路由分类与定价以 `response.model` 优先——供应商回显的带日期快照名未命中云端集合会误判 `local`、单价差一个量级 | P1 | 生效模型名一律取请求侧 `config.model`；DC-24；AC-4、记录器契约、Task 3 循环 C |
+| R1-16 | 场景「对不存在的 collection 检索（预期失败）」机理失实——稀疏通道吞异常，调用以空列表成功结束 | P1 | 场景不以结果形态为前置；AC-5、事实 9、场景表、场景推演留痕 |
+| R1-17 | `TokenUsageQuery` 抛 201 且住在值对象模块——违背异常设计口径（`__post_init__` 不变量 → 242）与「查询对象定义在端口文件」约定；`start == end` 被拒 | P1 | 改 242 并移入端口文件；`start == end` 合法空窗；值对象表、端口契约、异常契约、Task 3 循环 A |
+| R1-18 | 「两个 tokens 任一为 `None`」与真实形态不符——解析器已滤除 None 值，缺失形态是键不存在 | P1 | AC-4、记录器契约、事实 6、Task 3 循环 C/D 改「键缺失或非整数」 |
+| R1-19 | 「具名规则计数 11 → 12」口径不准（现为 10 具名 + 1 缺省，锁的是总数）；联动位点未点全 | P1 | 统一为「规则总数 11 → 12、具名 10 → 11」并列出联动位；AC-7、Task 7 循环 B、回归面、既有测试改动面注记 |
+| R1-20 | 场景表「`health.section.*` 恰 5 个」是五段时期残留（AC-6 正文是 6 个） | P1 | 场景表改 6 |
+| R1-21 | 验收文件缺迁移保障——新表可能晚于「写入账本记录」场景建出，CI 目录随机排序下必红 | P1 | Background 步骤复用 `ensure_alembic_migration` 形态；事实 35、R6 规范 |
+| R1-22 | RabbitMQ 探测「内层超时等于外层预算」时外层必先触发——内层自行失败不可达，`detail` 取值摇摆 | P1 | 内层取 0.8 倍并映射 `TimeoutError` 为 `timeout`；`ComponentProbePort` 契约、DC-6、Task 4 |
+| R1-23 | MinIO 同步探测进线程不可取消，且 minio-py 客户端缺省超时 5 分钟——黑洞时每次构建留下挂 5 分钟的线程、占用共享默认执行器 | P1 | 改走官方免认证健康端点（`httpx` 异步 HEAD、超时等于预算）；DC-19、事实 13/38、AC-2、探测契约、Task 4、技术要点 |
+| R1-24 | LLM 主链内联等待账本写入且无等待上限——池耗尽时每次 LLM 返回最长多等 30 秒；账本失败会连带漏掉 Prometheus 计数 | P1 | `asyncio.wait_for(…, 1.0)` + `metrics` 转发在前；DC-20、AC-4、记录器契约、Task 3 循环 C/D |
+| R1-25 | nearest-rank 的 P95 在 n ≤ 19 时恒等于最大值——一次慢检索即令系统降级 10 分钟 | P1 | `min_samples_for_target=20`，样本不足时 `within_target` 为 null；DC-5、AC-5、DTO 表、规则表、Task 6 |
+| R1-26 | Agent 状态机在生产链路没有写方——Agent 段在真实环境恒为 `idle`，与「每个数字都有真实数据源」的表述冲突 | P1 | 新增事实 31 与 OD-18；业务价值如实标注承载面；AC-3 补披露 |
+| R1-27 | PostgreSQL 断链时 `events` 段（发件箱与死信读面走请求 session）同降级——AC-1「只有对应段降级」在该形态不成立 | P1 | AC-1 改「未依赖该数据源的段照常返回」；AC-1 验证项与场景表补 `events` 段同降级的期望 |
+| R1-28 | DTO 可构造「不可用但未降级」的段并推导为 healthy；`build_degraded` 无定义；`failed_components` 类型未定 | P1 | 段哨兵公共不变量与顶层守卫；`build_degraded` = 六段 `degraded` 的逻辑或；`failed_components` 定为 int；AC-1、AC-6、DTO 表、Task 6 循环 A/B |
+| R1-29 | `gather(return_exceptions=True)` 会把子任务的 `CancelledError` 当结果吞掉——「`CancelledError` 透传」按原描述实现必红 | P1 | 返回后扫描结果、遇 `CancelledError` 立即 raise；段级 except 只捕获 Exception；端口契约表、设计要点、Task 6 循环 C |
+| R1-30 | 「探测全部基础设施组件」等需六服务的场景缺动态跳过守卫与服务 marker——缺服务时是红不是 skip | P1 | TCP 探活门控 + `neo4j`/`minio`/`qdrant` marker；R6 规范、AC-2 验证项、集成测试行 |
+| R1-31 | 共享数据上的三处精确增量（死信「恰为 1」、趋势桶「等于」、LLM「递增 1」）在其他 worker 并发写入下偶红 | P1 | 改「不少于」并要求本场景条目可定位；AC-4、AC-12、场景表 |
+| R1-32 | 响应形状冲突：组件条目在 AC-2 是扁平、在 DTO 是嵌套；Token 窗口嵌套 `consumption` 而 `trend`/`by_model` 扁平；`display_name` 无消费方 | P1 | 值对象扁平化（`ComponentProbeResult`、`TokenUsageBucket`/`Totals`），去掉 `display_name`；值对象表、DTO 表、AC-2、AC-4 |
+| R1-33 | `error_code` 三种口径（异常码 / 类型名 / 两者都写） | P2 | 统一单值口径：领域异常写码、非领域写 `UNCODED:<类型名>`、多子源取第一个；DC-18、设计要点、异常契约 |
+| R1-34 | `HealthStatus.UNKNOWN` 无任何产生点 | P2 | 从枚举移除，并写明三值的字面值；值对象表、Task 4 循环 A |
+| R1-35 | 规则表有而 AC 无的两条规则（Agent FAILED、活跃会话达上限）；「检索 P95 超目标」未定任一操作还是全部 | P2 | 两条规则写入 AC-3；超目标定为任一操作并写入 AC-5；Task 6 循环 B |
+| R1-36 | `test_arch_rest_api.py` 的认证依赖检测器不覆盖新路由文件（原文「自动纳入」失实）；domain 全文子串扫描含 `sqlalchemy`（docstring 写到即红） | P2 | 回归面行重写；AC-11 与 Subtask 9.2 增新路由的认证依赖 AST 断言；六边形落点纪律② |
+| R1-37 | 文档同步清单落点不可执行：§13.5 是规划态目录树且 CLI 条目已存在；漏 §13.3 端点汇总、openapi `info.description`、`SystemOperationsUseCase` 映射、`monitor` 语义改写 | P2 | 文档同步清单重写并增两行；OD-16 |
+| R1-38 | AC 一致性校验表缺五行（CLI 命令响应延迟、云端模型路由占比、Token 成本节省、运维监控告警阈值、聚合查询延迟） | P2 | 补行并给出处置；账本聚合加耗时断言 |
+| R1-39 | 计数与引用口径残留：「事实 1~26」「既有四处注册的增注」「七个新注册端口与四个端口的方法扩展」（同一端口被计入两类） | P2 | 改「事实 1~38」「六处」「七个新注册端口与另三个既有端口方法扩展」；DC 来源、落点注记、AC-11、端口契约、项目结构 |
+| R1-40 | `_structure_diffs`「复用形态」口径不清——7-2 的对账域不含响应 schema 且函数私有；「15 个响应 schema」只点名 4 个 | P2 | 明确照写形态并自行扩展响应字段对账；补全 15 个 schema 名单；API 契约节、Task 0.2、AC-10 |
+| R1-41 | 记录器插入点未钉死——`structured_generate` 在 Schema 转换失败时用量已发生却会漏记；耗时口径两处冲突（围绕 `acompletion` 与端到端） | P2 | 插入点定在解析成功后、Schema 转换前；耗时定为重试块整体端到端；记录器契约、AC-4、Task 3 循环 D |
+| R1-42 | `date_trunc(… AT TIME ZONE 'UTC')` 读回是 naive datetime——值对象带时区守卫会令 `tokens` 段恒降级；float 成本求和的结合序会让「逐值相等」偶红 | P2 | 仓储读回补 UTC；成本以 `Decimal` 求和、守卫用 `math.isclose`；端口契约、设计要点、值对象表、Task 3 循环 B |
+| R1-43 | 真实 LLM 场景的账本行无法按唯一模型名清理；账本口径（Embedding/Reranker 不入账）未披露 | P2 | 行不清理并披露；OD-3 补口径边界；AC-4、R6 规范、隔离表 |
+| R1-44 | 入参校验失败（亚毫秒）会被记入延迟样本，拉低 p50/p95 | P2 | 计时起点在入参校验之后；AC-5、Task 2 循环 A/B |
+| R1-45 | P95 采样口径照搬 7-3（200 次）不适合仪表盘；缺连接无泄漏断言；「PG 往返」未说明不含探测的 `SELECT 1` | P2 | 预热 5 次 + 采样 50 次；补 PG 池检出回基线与 Redis 池可取满；口径改「业务查询」；AC-9、Task 10 |
+| R1-46 | PG 往返计数的安装点未写——HTTP 路径下两类会话来源不同 | P2 | 改用 SQLAlchemy `before_cursor_execute` 事件钩子（官方机制、非替身）；AC-9、Task 10 |
+| R1-47 | `record_exception` 的入参是两个字符串而非异常对象 | P2 | AC-12 与场景表改写调用形态 |
+| R1-48 | `exceptions.total` 的口径风险未披露——计数源只有 REST 入口链、被 401/429 主导 | P2 | 字段 description 披露；增派生字段 `server_errors`；AC-12、DTO 表、事实 33、方法契约 |
+| R1-49 | 死信降级规则无处置路径——消费基建上线后首条死信即令系统永久 degraded | P2 | DC-16 与 OD-6 补处置入口归宿 |
+| R1-50 | 账本表约束不完备（三列未声明非空、无合计 CHECK、无 `length(model) > 0`）；无租户列的含义未说明 | P2 | 约束补全并具名、以模型声明为准；OD-3 补租户维度；数据模型节 |
+| R1-51 | CLI JSON 与 HTTP 面序列化不一致（`default=str` 的时间形态、嵌套 dataclass 被 repr）；`health` 的 json/pretty 输出未定义；CLI 摘要列出在 CLI 进程恒为空的进程级三项 | P2 | `monitor --format json` 取响应模型 `model_dump(mode="json")`；定义 `health` 输出；摘要去掉进程级三项；DC-23、AC-8、Task 8、场景表 |
+| R1-52 | 「把窗口时区改成本地时区」的变异在 UTC 的 CI 环境不会红 | P2 | 用例注入 `TZ` 加 `time.tzset()`；Task 6 循环 C |
+| R1-53 | 「追踪未启用 → 导出器零 span」恒真 | P2 | 改为先断言 `create_span` 句柄为 None；AC-6、场景表 |
+| R1-54 | 「追踪族零改动」与同循环「追加键字面断言」自相矛盾；键字面断言「追加或并入服务单测」时序矛盾（服务单测文件此时尚未创建） | P2 | 钉死落位 `test_tracing_decorator.py`；回归面行与 Task 5 循环 B 改写 |
+| R1-55 | 接线清单与测试分类表的 Task 归属错标（评估快照通道标 Task 5；端到端集成标 Task 7） | P2 | 改 Task 6 与 Task 10；追溯矩阵 AC-3 行增 Task 9 |
+| R1-56 | Git 情报失实（「最近 45 个提交几乎全部属 7-3」）；1-19 引文非逐字；业务价值三处措辞失实（「唯一的系统端点」「没有估算值」「Phoenix 管道」） | P2 | 逐处改写 |
+| R1-57 | 回归命令以 `-o addopts=…` 整串覆盖，丢掉 ini 的 `--dist loadgroup`——`xdist_group` 失效 | P2 | 两处命令改为沿用 ini；隔离表增行 |
+| R1-58 | 断链会被静默解除——`get_test_env()` 每次调用同步端口类环境变量（测试端口模式下强制覆写） | P2 | R6 规范补「断链后不得调用触发 `get_test_env()` 的助手」 |
+| R1-59 | `InMemoryDeadLetterQueue.count_pending` 写成「同步实现」——Protocol 全 async，`await` 会抛 `TypeError`；两个显式继承 Protocol 的实现的新方法会被 `hasattr` 放过 | P2 | async 签名；行为断言；方法契约、AC-12、Task 5 循环 C、事实 30 |
+| R1-60 | 评估快照读取至多 200 次 `load` 的并发度未定——无界 `gather` 会击穿非阻塞的 Redis 池 | P2 | `asyncio.Semaphore(8)` 有界并发；AC-3、设计要点、Task 6 循环 C |
+| R1-61 | `count_by_status` 全表分组的代价随 `event_outbox` 无界增长——清理方法没有生产调用方（原文「由 91-2 的清理扩展承担」失实） | P2 | 设计要点改写；OD-17 |
+| R1-62 | `oldest_pending_at` 只看 `pending` 的论证缺失（`failed` 瞬态、`archived` 终态） | P2 | AC-12 与 DC-16 补状态机论证；事实 27 补状态机 |
+| R1-63 | 进程级状态在多副本部署下的语义未披露 | P2 | OD-19；AC-1/AC-5 字段 description、事实 32、DC-8/DC-17 |
+| R1-64 | CLI 面无认证/角色门、真实成本经免认证指标端点暴露两处授权不对称未披露 | P2 | DC-8 补两处不对称与补偿控制；OD-20 |
+| R1-65 | 接口层覆盖率 ≥85% 落为自检目标但无 OD 编号 | P2 | 覆盖率节改写；OD-25 |
+| R1-66 | `detail` 在 `health_check()` 返回 False 的路径上无定义（真实断链最常见的形态） | P2 | 增 `check_failed`；AC-2、探测契约、Task 4 |
+| R1-67 | 用例方法名未定、`health` 命令两级形态未注、`UDMRConfig.enabled` 主开关未说明、`ContractGate` 对原地扩方法恒判兼容未注 | P2 | 逐处补注（`execute()`、两级命令、主开关关闭即空集、兼容判定以契约测试为准） |
+| R1-68 | 需求覆盖缺口无 OD：Token 超预算告警、LLM 延迟分位数、成本节省比率、安全/合规监控两行、追踪缺省关闭、USE 饱和度、死信处置入口 | P2 | OD-16 ~ OD-24 逐条登记；台账处置清单范围更新 |
+| R1-69 | 判环 DoD 是模板残留（「使用 ruff/isort」） | P2 | 按现实改写；Task 9 |
+| R1-70 | CLI 退出码未定；`--dry-run`/`--mock` 的「零端口解析」无验收观测形态 | P3 | 明确退出码恒 0；零端口解析由单测 stub 计数承载 |
+| R1-71 | 探测契约里「探测实现自身不设超时」与「唯一例外」表述冲突 | P3 | 契约行改写 |
+| R1-72 | 模板 `pass` 步骤的口径（AC-1~AC-5 都有）；门控锚点（Qdrant 门控在 `:126-136`、embedding 门控不是 TCP 探活）；`reset_session` 写法；`test_acceptance_phoenix_tracer.py` 行范围 | P3 | 逐处订正 |
+| R1-73 | 行号锚点微偏族：`redis_adapter.py:71-75`、`test_exception_metrics_adapter.py:70-74`、`cost_metrics_handler.py:103-113`、`entity_extraction_llm :2324-2335`、`otel_config.py:167-275`、`hybrid_search_service.py:71-176`、契约测试 `:71-126`、`test_event_bus_architecture.py:79-88`、`architecture.md:166-187` 与 `:2158-2203`、Epic 21 `:3354` | P3 | 逐处订正 |
+| R1-74 | 其余措辞：事实 3「`Summary(` 零命中」、事实 9「位置参数构造」、DC-12 论据、台账顺延清单漏 `audit query` 与 `config show`、README 条件同步注记、epics 实施指南引用、PG 包装 103 的先例锚 | P3 | 逐处订正 |
 
 ---
 
@@ -1728,6 +1881,7 @@ docs/api/openapi.yaml                                         # /system/dashboar
 
 - [x] Story created with `ready-for-dev` status
 - [x] 六项立项裁定落档（2026-12-08，用户授权代理对标业界实践自行裁定——Dev Notes「立项裁定」）
+- [x] 文档审查 Round 1（2026-12-08）完成——74 项修复见「文档审查修复」（D1 四路代码调研 + D2 三视角审查 + 主会话逐项独立核实；含一项审查新增范围，标注未追认——执行方式待用户裁定）
 - [ ] 用户复核代理裁定（改裁项同步修订 AC、Task、追溯矩阵与偏离声明并改记为用户裁定）
 - [ ] 运行 `dev-story` 开始实施
 - [ ] 运行 `code-review` 进行代码审查
@@ -1735,9 +1889,10 @@ docs/api/openapi.yaml                                         # /system/dashboar
 
 ---
 
-**故事版本/Story Version:** v1.1.0
+**故事版本/Story Version:** v1.2.0
 **创建日期/Created:** 2026-12-08
 **最后更新/Last Updated:** 2026-12-08
 **更新说明/Description:**
+- v1.2.0: 文档审查 Round 1（2026-12-08——D1 四视角代码调研 + D2 三视角审查 + 主会话逐项独立核实，74 项修复：P0×7 + P1×25 + P2×37 + P3×5）。七项 P0：死信表不在迁移链（迁移 `020` + 模型迁入共享模型包——审查新增·未追认）、`events` 段三子源共用请求 session 并发报错（改顺序执行）、直方图边界锁必红（`DEFAULT_BUCKETS` 含 `INF`）、Token 验收等式不可同时成立（账本改单次聚合查询、`by_model` 定为本月窗口）、`--mock` 输出字面量、`operationId` 入对账、`events` 段 `available` 语义矛盾。主要 P1：CLI 进程内直调前后双清、admin 门对账识别形态、Redis `SCAN count=1000`、`list_all` 截断语义、Agent 状态机无生产写方的披露、路由分类取请求侧模型名、RabbitMQ 探测内层超时取 0.8 倍、MinIO 探测改走官方健康检查端点（`httpx` 异步）、账本写入 1 秒等待上限、P95 样本下限 20、DTO 哨兵不变量、`gather` 对 `CancelledError` 的吞没、响应值对象扁平化。联动：立项调研事实补 31–38、架构决策补 DC-18 ~ DC-24、偏离声明补 OD-16 ~ OD-25、PostgreSQL 业务查询 5 → 4 次、`TokenUsageQuery` 改 242 并移入端口文件、`HealthStatus` 去掉无产生点的 `UNKNOWN`、迁移 1 → 2 条、待创建源码文件 22 → 23。未改动 Status（仍为 `ready-for-dev`）
 - v1.1.0: 六项立项裁定落档（2026-12-08，用户授权代理对标业界实践自行裁定——业界依据经官方文档查证）。四项维持推荐项（交付形态 JSON API + CLI、访问门仅 admin、日界 UTC 并收紧为不设时区参数、CLI 仅 health/monitor）；两项改判——①Token 账本由小时预聚合改为 PostgreSQL 逐次调用明细（对标 LiteLLM `LiteLLM_SpendLogs`）：迁移更名 `019_token_usage_log.py`、记录增 `call_kind`/`latency_ms`、仓储改 INSERT + SQL 小时聚合（DC-2 重写）；②事件积压与异常计数面板纳入（对标 RED 方法的 E 与黄金信号的饱和度）：新增 AC-12、`events` 数据段、`OutboxRepository`/`DeadLetterQueue`/`ExceptionMetricsPort` 三个读面扩展与 `dead_letter_queue` 注册（DC-15 ~ DC-17、Task 5 循环 C）。联动：数据段五 → 六、验收场景 32 → 35、Subtask 117 → 121、TDD 循环 25 → 26、AC 11 → 12、span 新键 16 → 20、响应 schema 12 → 15；立项调研事实补 27–30（发件箱读面半成品、死信读面与注册现状、异常计数累计口径、端口扩方法的两类联动点）；回归面清单补 5 行（含 `test_idempotency_retry.py` 的 `isinstance` 联动点）；偏离声明 OD-3/OD-4/OD-6 改写、新增 OD-15；场景推演否决「入队死信后状态翻转」的端到端断言（共享库下无判别力——规则改由规则表单测承载）。未改动 Status（仍为 `ready-for-dev`）
 - v1.0.0: 创建故事文件（来源：epics Story 7.4 与 FR-CP-03、Story 1-19 集成承诺、台账前置项 7-1-DF2 / 7-2-OD-9 / 7-3-OD-7 / OD-11 / OD-13 与事件消费基建锚位；六路并行只读调研——健康端点与网关准入、监控基础设施与数据源、端口注册与契约与异常规范、验收模板与测试风格、交付形态与部署与 CLI、前序故事与留项台账——关键代码事实逐项独立核验，两处外部规范经官方文档查证）。11 条 AC、Task 0~11、117 个 Subtask、25 个 TDD 循环、32 个验收场景、14 条架构决策（DC-1 ~ DC-14）、14 条偏离声明（OD-1 ~ OD-14）；六项立项默认待用户裁定
