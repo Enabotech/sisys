@@ -28,7 +28,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-03-11
-last_updated: 2026-12-08  # Story 7-4 健康度仪表盘六项立项裁定落档（v1.1.0，仍为 ready-for-dev）
+last_updated: 2026-12-08  # Story 7-4 健康度仪表盘文档审查五轮完成（v1.5.0，159 项清偿，仍为 ready-for-dev）
 project: sisys
 project_key: NOKEY
 tracking_system: file-system
@@ -196,7 +196,7 @@ development_status:
   7-1-cli-command-interface: done
   7-2-rest-api-interface: done
   7-3-api-gateway-unified-entry: done  # API Gateway 统一入口（2026-12-08 代码审查五轮收敛：42 条修复落码；AC-12 实机验收已通过）
-  7-4-health-dashboard: ready-for-dev  # 健康度仪表盘（2026-12-08 立项；六项立项已裁定——用户授权代理对标业界实践，四项维持、两项改判：Token 账本改逐次调用明细、事件与异常面板纳入；待用户复核）
+  7-4-health-dashboard: ready-for-dev  # 健康度仪表盘（2026-12-08 立项 + 文档审查五轮收敛 v1.5.0，159 项清偿；DC-22 死信表迁移待裁定、六项代理立项裁定待用户复核）
   7-5-accessibility-design-wcag: backlog
   7-6-api-contract-testing-openapi: backlog
   7-7-api-e2e-testing: backlog
