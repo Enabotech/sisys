@@ -28,7 +28,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-03-11
-last_updated: 2026-12-08  # Story 7-3 API Gateway 统一入口代码审查五轮收敛（done）
+last_updated: 2026-12-08  # Story 7-4 健康度仪表盘立项（ready-for-dev），汇总同步更新
 project: sisys
 project_key: NOKEY
 tracking_system: file-system
@@ -196,7 +196,7 @@ development_status:
   7-1-cli-command-interface: done
   7-2-rest-api-interface: done
   7-3-api-gateway-unified-entry: done  # API Gateway 统一入口（2026-12-08 代码审查五轮收敛：42 条修复落码；AC-12 实机验收已通过）
-  7-4-health-dashboard: backlog
+  7-4-health-dashboard: ready-for-dev  # 健康度仪表盘（2026-12-08 立项；六项立项默认待用户裁定——见故事文件 Dev Notes「立项默认与待裁定」）
   7-5-accessibility-design-wcag: backlog
   7-6-api-contract-testing-openapi: backlog
   7-7-api-e2e-testing: backlog
@@ -401,7 +401,7 @@ development_status:
   91-3-token-session-lifecycle: ready-for-dev  # 令牌与会话生命周期治理（刷新令牌轮换+重用检测+无操作会话超时+角色撤销生效；来源 1-9 审查留项/1-12 会话超时/7-2 审查留项 DF31~33；2026-11-29 立项）
 
 # =============================================================================
-# Summary: 2026-11-30 Story 7-3 API Gateway 统一入口立项（ready-for-dev），汇总同步更新
+# Summary: 2026-12-08 Story 7-4 健康度仪表盘立项（ready-for-dev），汇总同步更新（计数按 development_status 实测订正——含 7-3 done 后未同步的差额）
 # =============================================================================
 # Total Epics: 25 (Epic 0-22 + Epic 90 + Epic 91; Epic 0 含 Iteration 0 / Iteration 1)
 # Total Stories (excluding retrospectives): 202
@@ -413,7 +413,7 @@ development_status:
 #   - Epic 4: 13 stories (✅ done — 4-1 + 4-1a~4-1f 补充 6 + 4-2~4-7；Story 4.8/4.9 已迁移至 Epic 5 为 5.11/5.12)
 #   - Epic 5: 12 stories (✅ done)
 #   - Epic 6: 12 stories (✅ done)
-#   - Epic 7: 8 stories (✅ 2 done，📋 1 ready-for-dev，5 backlog)
+#   - Epic 7: 8 stories (✅ 3 done，📋 1 ready-for-dev，4 backlog)
 #   - Epic 8: 6 stories (📋 backlog)
 #   - Epic 9-14: 38 stories (📋 backlog, V1)
 #   - Epic 15-20: 24 stories (📋 backlog, V2)
@@ -424,21 +424,21 @@ development_status:
 #
 # Status Summary:
 #   Stories:
-#     - Done: 105  (Epic 0:12 + Epic 1:23 + Epic 2:9 + Epic 3:14 + Epic 4:13 + Epic 5:12 + Epic 6:12 + Epic 90:8 + Epic 91:2)
-#     - Ready for Dev: 5 (0-17, 0-18, 0-30, 91-3, 7-3)
+#     - Done: 108  (Epic 0:12 + Epic 1:23 + Epic 2:9 + Epic 3:14 + Epic 4:13 + Epic 5:12 + Epic 6:12 + Epic 7:3 + Epic 90:8 + Epic 91:2)
+#     - Ready for Dev: 5 (0-17, 0-18, 0-30, 91-3, 7-4)
 #     - In Progress: 0
 #     - Review: 0
-#     - Backlog: 92 (Epic 7-22)
+#     - Backlog: 89 (Epic 7-22)
 #   Epics:
 #     - Done: 7 (Epic 1, Epic 2, Epic 3, Epic 4, Epic 5, Epic 6, Epic 90)
-#     - In Progress: 2 (Epic 0 — Iteration 1 剩余 0-17/0-18/0-30；Epic 91 — 2026-11-29 重开，91-3 ready-for-dev)
-#     - Backlog: 16 (Epic 7-20, Epic 21, Epic 22)
+#     - In Progress: 3 (Epic 0 — Iteration 1 剩余 0-17/0-18/0-30；Epic 7 — 7-1~7-3 done，7-4 ready-for-dev；Epic 91 — 2026-11-29 重开，91-3 ready-for-dev)
+#     - Backlog: 15 (Epic 8-20, Epic 21, Epic 22)
 #   Retrospectives:
 #     - Done: 6 (Epic 1, Epic 2, Epic 3, Epic 4, Epic 5, Epic 6)
 #     - Optional: 19
 #
 # Next Steps:
-#   1. Start Epic 7 — Story 7-1 create-story（前置留项清单承载 REST 族回头清单，见 epic-6-retro-2026-11-09.md 行动项 1）
+#   1. Story 7-4 健康度仪表盘——先裁定六项立项默认（见 7-4-health-dashboard.md Dev Notes「立项默认与待裁定」），再运行 dev-story（7-1~7-3 已 done）
 #   2. Option: Complete Epic 0 Iteration 1 remaining stories (0-17 / 0-18 / 0-30)
 #   3. Option: uspto/GCP 数据源 Key——锚位改锚待定夺（Epic 7 零专利数据源消费，见 epic-6-retro-2026-11-09.md 行动项 3）
 # =============================================================================
