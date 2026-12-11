@@ -200,7 +200,10 @@ class TestSystemHealthCommand:
     """sisys system health：六组件行（table / pretty）与 components 段（json）."""
 
     def test_table_outputs_one_row_per_component(self) -> None:
-        """table 输出六组件行：每行以组件名开头并含其状态（验收断言的形态）；退出 0."""
+        """table 输出六组件行：每行以组件名开头、状态单元格恰为 healthy；退出 0.
+
+        不做子串匹配——"healthy" 是 "unhealthy" 的子串，子串判定分不出健康与不健康。
+        """
         app, _ = _build_app(_StubUseCase(_snapshot()))
 
         result = runner.invoke(app, ["health", "--format", "table"])
@@ -210,7 +213,8 @@ class TestSystemHealthCommand:
         for name in _COMPONENT_NAMES:
             rows = [line for line in lines if line.split(" | ")[0].strip() == name]
             assert len(rows) == 1, f"组件 {name} 应恰有一行: {lines}"
-            assert "healthy" in rows[0], f"组件 {name} 的行应含状态: {rows[0]}"
+            cells = [cell.strip() for cell in rows[0].split(" | ")]
+            assert len(cells) >= 2 and cells[1] == "healthy", f"组件 {name} 的状态单元格应为 healthy: {rows[0]}"
 
     def test_pretty_outputs_one_block_per_component(self) -> None:
         """pretty 输出六组件分组：恰六个分组，每个分组内组件名与状态成对出现；退出 0."""

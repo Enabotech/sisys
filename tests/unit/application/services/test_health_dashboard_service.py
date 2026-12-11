@@ -20,14 +20,18 @@ Run with:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
+import re
 import threading
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, dataclass, field, fields
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from functools import partial
+from pathlib import Path
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -56,6 +60,7 @@ from src.application.ports.health_dashboard import (
     OutboxBacklog,
     TokenTrendPoint,
 )
+from src.application.services import health_dashboard_service as service_module
 from src.application.services.health_dashboard_service import DashboardPolicy, HealthDashboardService, derive_system_health
 from src.domain.entities.agent import Agent, AgentRole, AgentStatus
 from src.domain.exceptions import EntityValidationError, StorageError
@@ -70,10 +75,12 @@ from src.domain.value_objects.component_health import ComponentProbeResult, Comp
 from src.domain.value_objects.health_status import HealthStatus
 from src.domain.value_objects.latency import LatencySnapshot
 from src.domain.value_objects.token_usage import TokenUsageBucket, TokenUsageSummary, TokenUsageTotals
+from src.infrastructure.config.redis import RedisConfig
 
 _NOW = datetime(2026, 12, 10, 9, 30, tzinfo=UTC)
 _STALE_SECONDS = 300.0
 _SPEC = ComponentSpec(name="postgresql", critical=True)
+_REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 # ===================================================================
@@ -239,6 +246,26 @@ class TestDashboardPolicy:
     )
     def test_duration_fields_must_be_finite_and_not_negative(self, name: str, value: Any) -> None:
         """预算与阈值为正的有限数、P95 目标为非负有限数——违例在构造期抛 242."""
+        with pytest.raises(EntityValidationError) as exc_info:
+            DashboardPolicy(**{name: value})
+        assert exc_info.value.code == "EXCEPTION_242"
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("probe_timeout_seconds", "2"),
+            ("probe_timeout_seconds", None),
+            ("probe_timeout_seconds", 2 + 0j),
+            ("section_timeout_seconds", Decimal("2")),
+            ("retrieval_p95_target_ms", Decimal("800")),
+        ],
+    )
+    def test_duration_fields_must_be_real_numbers(self, name: str, value: Any) -> None:
+        """时长字段须为实数（int / float，bool 排除）——字符串、None、复数与 Decimal 都在构造期抛 242.
+
+        不先判类型时 ``math.isfinite`` 对前三种泄漏裸 TypeError、Decimal 通过守卫后到 ``asyncio.wait_for`` 的
+        实数算术处才炸——都与「违例抛 242、装配期即败」不符。
+        """
         with pytest.raises(EntityValidationError) as exc_info:
             DashboardPolicy(**{name: value})
         assert exc_info.value.code == "EXCEPTION_242"
@@ -749,22 +776,33 @@ def _hang(stubs: _Stubs, name: str, tracker: _Concurrency) -> None:
     _source_member(stubs, name).side_effect = _never
 
 
-async def _contended_builds(load: Callable[[str], Awaitable[Any]] | None = None) -> list[HealthDashboard]:
-    """足以令评估读取并发闸发生争用的两路并发构建（12 个 Agent——闸只在争用时绑定事件循环）.
+async def _contended_builds(
+    *, held: threading.Event | None = None, stall: threading.Event | None = None
+) -> list[HealthDashboard]:
+    """足以令评估读取并发闸发生争用的两路并发构建（Agent 数取闸值的两倍——闸只在争用时绑定事件循环）.
 
-    缺省的评估读取返回该 Agent 的评估快照（分数 0.9）——闸不可用时读取会在取许可处抛错、分数落为 None，
-    「四个分数逐值在位」因此是「读取真的跑过」的判据。
+    评估读取返回该 Agent 的评估快照（分数 0.9）——闸不可用时读取会在取许可处抛错、分数落为 None，
+    「四个分数逐值在位」因此是「读取真的跑过」的判据。传入 ``stall`` 时读取挂起到它被置位
+    （传入 ``held`` 则在首次读取时报告「已持闸」）——持闸挂起的一方放行后同样返回快照。
     """
-    agents = [_agent(updated_at=_NOW - timedelta(seconds=index)) for index in range(12)]
+    agents = [
+        _agent(updated_at=_NOW - timedelta(seconds=index)) for index in range(service_module._EVALUATION_LOAD_CONCURRENCY * 2)
+    ]
     snapshots = {f"{EVALUATION_SESSION_PREFIX}{agent.agent_id}": _evaluation_snapshot(agent) for agent in agents}
 
-    async def _slow(session_id: str) -> Any:
-        await asyncio.sleep(0.01)
+    async def _load(session_id: str) -> Any:
+        if stall is not None:
+            if held is not None:
+                held.set()
+            while not stall.is_set():
+                await asyncio.sleep(0.01)
+        else:
+            await asyncio.sleep(0.01)
         return snapshots[session_id]
 
     service, stubs = _make_stubs()
     stubs.agent_repository.list_all.return_value = agents
-    stubs.snapshot_repository.load.side_effect = load if load is not None else _slow
+    stubs.snapshot_repository.load.side_effect = _load
     return list(await asyncio.gather(service.build_dashboard(), service.build_dashboard()))
 
 
@@ -1236,6 +1274,49 @@ class TestSectionTimeBudget:
         ]
         assert dashboard.status is HealthStatus.UNHEALTHY
 
+    async def test_read_is_not_started_when_remaining_budget_is_within_clock_resolution(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """余量不超过时钟分辨率时读不发起（协程被显式关闭），以 TimeoutError 返回.
+
+        事件循环的定时器可提前至多一个时钟分辨率触发——粗时钟平台（Windows 约 15.6ms）上预算耗尽后的余量
+        是 0 ~ 15.6ms 的正数，``wait_for`` 会先启动读再取消。Linux 的分辨率是 1 纳秒、自然构造不出这样的
+        正余量（两次读钟间隔数十纳秒）——以放大分辨率常量构造。
+        「协程已被关闭」以 ``inspect.getcoroutinestate`` 判定（确定性）——不以 never-awaited 告警判定：
+        告警在协程对象析构时发出、取决于 GC 时机（变异实证：忘关协程时该告警落不进观测块）。
+        """
+        monkeypatch.setattr(service_module, "_CLOCK_RESOLUTION", 0.05)
+        started: list[int] = []
+
+        async def _read() -> None:
+            started.append(1)
+
+        loop = asyncio.get_running_loop()
+        read = _read()
+        with pytest.raises(TimeoutError):
+            await HealthDashboardService._before(loop.time() + 0.01, read)
+
+        assert started == [], "余量不超过分辨率时读不应发起"
+        assert inspect.getcoroutinestate(read) == inspect.CORO_CLOSED, (
+            "未发起的协程应被显式关闭（否则析构时发 never-awaited 告警）"
+        )
+
+    @pytest.mark.parametrize("offset", [0.0, -1.0], ids=["exactly-exhausted", "past-deadline"])
+    async def test_read_is_not_started_when_budget_is_exhausted(self, offset: float) -> None:
+        """余量恰为 0 或为负：读不发起、协程被关闭、以 TimeoutError 返回（回归锁）."""
+        started: list[int] = []
+
+        async def _read() -> None:
+            started.append(1)
+
+        loop = asyncio.get_running_loop()
+        read = _read()
+        with pytest.raises(TimeoutError):
+            await HealthDashboardService._before(loop.time() + offset, read)
+
+        assert started == []
+        assert inspect.getcoroutinestate(read) == inspect.CORO_CLOSED, "未发起的协程应被显式关闭"
+
 
 # ===================================================================
 # Task 6C：Agent 段
@@ -1386,7 +1467,7 @@ class TestAgentsSection:
         }
 
     async def test_evaluation_loads_are_bounded(self) -> None:
-        """评估读取有界并发：100 个 Agent 的 load 同时在途数不超过 8，且全部完成."""
+        """评估读取有界并发：100 个 Agent 的 load 同时在途数不超过闸上限，且全部完成."""
         concurrency = _Concurrency()
         agents = [_agent(updated_at=_NOW - timedelta(seconds=index)) for index in range(100)]
 
@@ -1401,12 +1482,13 @@ class TestAgentsSection:
         stubs.snapshot_repository.load.side_effect = _load
         dashboard = await asyncio.wait_for(service.build_dashboard(), timeout=5.0)
 
+        gate = service_module._EVALUATION_LOAD_CONCURRENCY
         assert len(dashboard.agents.items) == 100
-        assert 1 <= concurrency.peak <= 8, f"评估读取并发度应不超过 8: peak={concurrency.peak}"
+        assert 1 <= concurrency.peak <= gate, f"评估读取并发度应不超过闸上限 {gate}: peak={concurrency.peak}"
         assert concurrency.in_flight == 0
 
     async def test_evaluation_loads_are_bounded_across_concurrent_builds(self) -> None:
-        """进程级并发闸：同一事件循环内两路并发构建的评估读取合计在途峰值不超过 8."""
+        """进程级并发闸：同一事件循环内两路并发构建的评估读取合计在途峰值不超过闸上限."""
         concurrency = _Concurrency()
         agents = [_agent(updated_at=_NOW - timedelta(seconds=index)) for index in range(100)]
 
@@ -1423,19 +1505,20 @@ class TestAgentsSection:
             asyncio.gather(service.build_dashboard(), service.build_dashboard()), timeout=5.0
         )
 
+        gate = service_module._EVALUATION_LOAD_CONCURRENCY
         assert len(first.agents.items) == len(second.agents.items) == 100
-        assert concurrency.peak <= 8, f"两路构建的评估读取合计并发应不超过 8: peak={concurrency.peak}"
+        assert concurrency.peak <= gate, f"两路构建的评估读取合计并发应不超过闸上限 {gate}: peak={concurrency.peak}"
         assert concurrency.in_flight == 0
 
     async def test_permits_are_returned_when_a_build_times_out(self) -> None:
-        """共享闸的许可不因取消而泄漏：挂起构建超时期间在途的慢构建，超时后仍能占满 8 路.
+        """共享闸的许可不因取消而泄漏：挂起构建超时期间在途的慢构建，超时后仍能占满闸上限.
 
         两路构建分属预算不同的两个服务实例（闸是模块级按事件循环分的，与实例无关）——同一实例的两路构建
-        共享同一预算与截止时刻、会同时超时。峰值只计慢构建的读取。
+        共享同一预算与截止时刻、会同时超时。慢构建的段预算显式放大（不依赖缺省预算的余量）；峰值只计慢构建的读取。
         """
         concurrency = _Concurrency()
         hanging, hanging_stubs = _make_stubs(policy=DashboardPolicy(section_timeout_seconds=0.05))
-        slow, slow_stubs = _make_stubs()
+        slow, slow_stubs = _make_stubs(policy=DashboardPolicy(section_timeout_seconds=10.0))
         hanging_stubs.agent_repository.list_all.return_value = [
             _agent(updated_at=_NOW - timedelta(seconds=index)) for index in range(100)
         ]
@@ -1460,7 +1543,8 @@ class TestAgentsSection:
 
         assert timed_out.agents.available is False and timed_out.agents.error_code == "UNCODED:TimeoutError"
         assert healthy.agents.available is True
-        assert concurrency.peak == 8, f"慢构建在挂起构建超时后应能占满 8 路: peak={concurrency.peak}"
+        gate = service_module._EVALUATION_LOAD_CONCURRENCY
+        assert concurrency.peak == gate, f"慢构建在挂起构建超时后应能占满闸上限 {gate}: peak={concurrency.peak}"
         assert concurrency.in_flight == 0
 
     def test_concurrent_builds_on_two_event_loops_do_not_share_a_gate(self) -> None:
@@ -1469,42 +1553,40 @@ class TestAgentsSection:
         闸只在争用时绑定事件循环——若两个循环共用一个闸（登记表不按循环分键），后到的循环在争用时取许可会抛
         「bound to a different event loop」，被单 Agent 读取的容错吞为「无评估」（分数落为 None、段仍可用）。
         构造：线程 1 的构建持闸挂起（令闸在它的循环上保持存活），线程 2 同时在另一循环上做争用构建；
-        以「线程 2 的四个分数逐值在位」判定它确实用上了自己的闸。
+        以「两侧的四个评估分数都逐值在位」判定各自用上了自己的闸。
         """
         held = threading.Event()
         release = threading.Event()
         errors: list[BaseException] = []
         dashboards: dict[str, list[HealthDashboard]] = {}
 
-        async def _hang_until_released(session_id: str) -> None:
-            held.set()
-            while not release.is_set():
-                await asyncio.sleep(0.01)
-            return None
-
-        def _run(key: str, load: Callable[[str], Awaitable[Any]] | None) -> None:
+        def _run(key: str, *, is_holder: bool) -> None:
             try:
-                dashboards[key] = asyncio.run(_contended_builds(load))
+                if is_holder:
+                    dashboards[key] = asyncio.run(_contended_builds(held=held, stall=release))
+                else:
+                    dashboards[key] = asyncio.run(_contended_builds())
             except BaseException as error:
                 # 线程内的异常带回主线程断言（线程内静默吞错会让本用例恒绿）
                 errors.append(error)
 
-        holder = threading.Thread(target=_run, args=("holder", _hang_until_released))
+        holder = threading.Thread(target=_run, args=("holder",), kwargs={"is_holder": True})
         holder.start()
         assert held.wait(timeout=5.0), "线程 1 的构建应已持闸挂起"
-        contender = threading.Thread(target=_run, args=("contender", None))
+        contender = threading.Thread(target=_run, args=("contender",), kwargs={"is_holder": False})
         contender.start()
         contender.join(timeout=10.0)
+        assert not contender.is_alive(), "线程 2 的争用构建应在 10 秒内结束（可能卡在了别人的闸上）"
         release.set()
         holder.join(timeout=10.0)
+        assert not holder.is_alive(), "线程 1 的持闸构建应在放行后结束"
 
         assert not errors, errors
-        contender_dashboards = dashboards["contender"]
-        assert len(contender_dashboards) == 2
-        for dashboard in contender_dashboards:
-            assert dashboard.agents.available is True
-            assert {item.overall_score for item in dashboard.agents.items} == {0.9}, "另一循环上的构建应用自己的闸完成全部读取"
-        assert len(dashboards["holder"]) == 2
+        for key in ("holder", "contender"):
+            assert len(dashboards[key]) == 2
+            for dashboard in dashboards[key]:
+                assert dashboard.agents.available is True
+                assert {item.overall_score for item in dashboard.agents.items} == {0.9}, f"{key} 一侧的读取应全部跑完"
 
     async def test_truncation_breaks_ties_by_agent_id(self) -> None:
         """更新时刻相同的 Agent 以 agent_id 决胜：截断结果不随枚举顺序漂移."""
@@ -1528,6 +1610,60 @@ class TestAgentsSection:
         assert by_status["failed"] is HealthStatus.UNHEALTHY
         assert all(
             by_status[status.value] is HealthStatus.HEALTHY for status in AgentStatus if status is not AgentStatus.FAILED
+        )
+
+
+class TestEvaluationGateBudget:
+    """评估读取并发闸的取值依据：字面锁 + 两级连接预算不变量 + 时延侧算术不变量（代码审查 Round 2）.
+
+    闸是进程级（按事件循环分）的依赖保护值，须随被保护资源的预算（Redis 连接池——非阻塞，超限即抛）
+    与调用方的时延预算（数据段预算）双向标定；只按一侧取值会把另一侧击穿。
+    """
+
+    #: AC-9 的并发查看路数（验收与集成的 20 路并发场景同值）
+    _CONCURRENT_BUILDS = 20
+    #: 跨可用区 Redis 的往返量级
+    _RTT_SECONDS = 0.005
+    #: 实测放大系数——真实服务替身探针（含 SCAN、探测与段编排）的 make-span 比排队公式高约两成；
+    #: 系数按闸 16 标定：字面锁钉住闸值，上调须重标
+    _MEASURED_AMPLIFICATION = 1.25
+
+    def test_gate_literal(self) -> None:
+        """闸上限的字面锁：16——单构建 16 + 组件探测 PING 1 + Agent 枚举 SCAN 1 = 18，落在部署模板的池上限 20 内."""
+        assert service_module._EVALUATION_LOAD_CONCURRENCY == 16
+
+    def test_single_build_fits_the_deployment_template_pool(self) -> None:
+        """单构建连接预算：评估读 + PING + SCAN 不超过部署模板的 Redis 池上限.
+
+        池非阻塞——超限即抛；评估读超限会被快照存储吞成 None 分数（段仍可用，静默空分）。
+        """
+        template = _REPO_ROOT / "deploy" / "redis" / ".env.example"
+        matched = re.search(r"^REDIS_MAX_CONNECTIONS=(\d+)$", template.read_text(encoding="utf-8"), flags=re.MULTILINE)
+        assert matched is not None, f"部署模板缺少 REDIS_MAX_CONNECTIONS: {template}"
+        template_pool = int(matched.group(1))
+        gate = service_module._EVALUATION_LOAD_CONCURRENCY
+        assert gate + 2 <= template_pool, (
+            f"评估闸 {gate} + 2 超出部署模板池上限 {template_pool}——超出的评估读会被吞成 None 分数"
+        )
+
+    def test_twenty_concurrent_builds_fit_the_default_pool(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """20 路并发满载的连接预算：闸 + 每路 (SCAN + PING) 不超过代码缺省池上限.
+
+        pytest 进程内 ``tests/environments.py`` 把 ``REDIS_MAX_CONNECTIONS`` 强制为 256——不删环境变量时该断言恒真。
+        """
+        monkeypatch.delenv("REDIS_MAX_CONNECTIONS", raising=False)
+        default_pool = RedisConfig.from_env().max_connections
+        assert default_pool == 100
+        gate = service_module._EVALUATION_LOAD_CONCURRENCY
+        assert gate + 2 * self._CONCURRENT_BUILDS <= default_pool, f"评估闸 {gate} + 2 × 20 超出缺省池上限 {default_pool}"
+
+    def test_queueing_delay_stays_within_the_section_budget(self) -> None:
+        """时延侧算术不变量：20 路并发 × 满载 Agent × RTT 5ms 的排队时延（乘实测放大系数）不超过段预算."""
+        policy = DashboardPolicy()
+        gate = service_module._EVALUATION_LOAD_CONCURRENCY
+        queue_seconds = policy.max_agents * self._RTT_SECONDS * self._CONCURRENT_BUILDS / gate * self._MEASURED_AMPLIFICATION
+        assert queue_seconds <= policy.section_timeout_seconds, (
+            f"排队时延估算 {queue_seconds:.2f}s 超出段预算 {policy.section_timeout_seconds}s"
         )
 
 

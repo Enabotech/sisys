@@ -838,7 +838,7 @@
 
 > Story 7-4 代码审查的留项（编号 `7-4-DFn`，接续 `7-4-DF1`；带外部归宿的条目按 gap 四要素登记——描述 / 触发条件 / 归宿 / 承接方）。
 
-- 【7-4-DF2·P3·留待 Round 2】接线清单「13 行各自有承载」只有下界守卫 — 描述：`tests/unit/architecture/test_arch_health_dashboard.py` 的承载复核用 `len(...) >= 13` 与文件去重 `>= 10`——删掉任一行的承载对后仍绿（交付时 13 行覆盖完整，逐行核对无缺） — 触发条件：Story 7-4 代码审查 Round 2 — 归宿：本 Story 审查周期内 — 承接方：Round 2（改为「清单行 → 承载对」的显式映射）
+- 【7-4-DF2·P3·留待 Round 2】接线清单「13 行各自有承载」只有下界守卫 — 描述：`tests/unit/architecture/test_arch_health_dashboard.py` 的承载复核用 `len(...) >= 13` 与文件去重 `>= 10`——删掉任一行的承载对后仍绿（交付时 13 行覆盖完整，逐行核对无缺） — 触发条件：Story 7-4 代码审查 Round 2 — 归宿：本 Story 审查周期内 — 承接方：Round 2（改为「清单行 → 承载对」的显式映射） **【Story 7-4 代码审查 Round 2·已清偿（2026-12-11）】`_WIRING_ASSERTION_FILES` 改为 `_WIRING_CHECKLIST`——13 行各挂承载对集合，三层断言：每个承载对在位、每行非空且行标识唯一、行标识与故事接线清单表首列逐行一致（正则定位表头）；补五处承载对并替换两个弱子串标识，24 → 29。**
 - 【7-4-DF3·P3·设计已披露】共享集群上的临时库无孤儿清扫 — 描述：`tests/integration/test_integration_health_dashboard.py` 建 `sisys_dlq_probe_*` / `sisys_dash_sqlerr_*` 真库，worker 被杀时残留且无清扫路径 — 触发条件：测试基建专项立项，或共享库出现上述前缀的残留库 — 归宿：测试基建专项 — 承接方：届时立项（运维口径：按前缀清扫）
 - 【7-4-DF4·P3·存量漂移·非本 Story 引入】`OutboxModel` 未声明两个索引 — 描述：迁移 `001_initial.py:46-47` 建了 `ix_event_outbox_status` / `ix_event_outbox_created_at`，ORM 模型未声明——`create_all` 兜底建出的库缺状态索引（7-4-OD-17「走状态索引」只对 alembic 路径成立） — 触发条件：发件箱保留清理专项（7-4-OD-17）或迁移治理专项立项 — 归宿：事件消费基建 / 定时任务专项 — 承接方：届时立项
 - 【7-4-DF5·P3·记录不改】`+inf` 耗时未被值对象拒绝 — 描述：`ensure_valid_sample` 与 `ComponentProbeResult` 的守卫写成 `not (x >= 0)`——拒 NaN 与 `-inf`、接受 `+inf`；耗时取自 `perf_counter` 差值、必为有限值，生产不可达 — 触发条件：耗时来源不再是 `perf_counter` 差值时 — 归宿：Story 7-4 相关面演进时 — 承接方：届时处理

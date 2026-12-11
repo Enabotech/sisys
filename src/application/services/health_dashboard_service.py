@@ -27,7 +27,7 @@ import logging
 import math
 import time
 import weakref
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
@@ -77,9 +77,21 @@ _SectionT = TypeVar(
 #: 单个读取的返回类型（预算包裹不改变被包裹读取的类型）
 _T = TypeVar("_T")
 
-#: 评估快照读取的并发上限（低于 Redis 池上限——无界并发在键多时会立即抛 Too many connections）；
-#: 是进程级（按事件循环分）的上限——跨请求合计不超过该值，而不是每次构建各留一份额度
-_EVALUATION_LOAD_CONCURRENCY = 8
+#: 事件循环单调钟的分辨率——定时器可提前至多一个分辨率触发（CPython ``base_events._run_once`` 的
+#: ``end_time = now + _clock_resolution``）。模块级常量：供「预算耗尽即不发起读」的判定与单测放大共用
+_CLOCK_RESOLUTION = time.get_clock_info("monotonic").resolution
+
+#: 评估快照读取的并发上限——进程级（按事件循环分），跨请求合计不超过该值，而不是每次构建各留一份额度。
+#: 取值随两侧预算双向标定（代码审查 Round 2）：
+#:   ① 被保护资源的预算——Redis 连接池非阻塞、超限即抛，评估读超限会被快照存储吞成 None 分数（段仍可用）：
+#:      单次构建 = 闸 + 组件探测 PING 1 + Agent 枚举 SCAN 1，须落在仓内部署模板的池上限内
+#:      （``deploy/redis/.env.example`` 的 20）——16 + 2 = 18；N 路并发满载须 ``2N + 闸 ≤ 池上限``
+#:      （模板池 20 下 N ≤ 2、代码缺省池 100 下 N ≤ 42）；
+#:   ② 调用方的时延预算——排队时延下界 ≈ 构建数 × 读取数 × RTT ÷ 闸（实测 make-span 高约两成）：
+#:      20 路并发 × 200 Agent × RTT 5ms 时约 1.56 秒，在 2 秒段预算内（闸 8 约 3.1 秒——约 35% 请求的
+#:      agents 段超时降级；RTT 超过约 6ms 时开始降级，形态可见、非静默）。
+#: 守护：单测的字面锁、两级连接预算不变量与时延侧算术不变量（闸值上调须重标实测放大系数）
+_EVALUATION_LOAD_CONCURRENCY = 16
 
 #: 评估读取的并发闸登记表：事件循环 → 闸的弱引用。弱键 + 弱值——被争用过的 ``asyncio.Semaphore`` 强引用
 #: 其事件循环，值若存强引用则已关闭的循环永不回收；构建期间由调用方的局部变量持强引用，同时在途的构建
@@ -150,13 +162,15 @@ class DashboardPolicy:
                 )
         for name in ("probe_timeout_seconds", "section_timeout_seconds", "outbox_stale_seconds"):
             value = getattr(self, name)
-            if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
+            # 先判实数类型再判有限：math.isfinite 对字符串 / None / 复数泄漏裸 TypeError，
+            # Decimal 虽通过 isfinite 却在 asyncio.wait_for 的实数算术处才炸——都与「违例抛 242、装配期即败」不符
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
                 raise EntityValidationError(
                     message=f"{name} 必须为正的有限数: {value!r}",
                     context={"entity": "DashboardPolicy", "field": name},
                 )
         target = self.retrieval_p95_target_ms
-        if isinstance(target, bool) or not math.isfinite(target) or target < 0:
+        if isinstance(target, bool) or not isinstance(target, (int, float)) or not math.isfinite(target) or target < 0:
             raise EntityValidationError(
                 message=f"retrieval_p95_target_ms 必须为非负的有限数: {target!r}",
                 context={"entity": "DashboardPolicy", "field": "retrieval_p95_target_ms"},
@@ -320,7 +334,8 @@ def _hour_trend(buckets: Sequence[TokenUsageBucket], *, trend_start: datetime, h
 class HealthDashboardService(HealthDashboardPort):
     """健康度仪表盘聚合服务（六段编排——段级容错、状态推导、span 发射；查询面零副作用）.
 
-    服务无实例态（SINGLETON 并发共享安全）：每次构建的时间锚、评估读取并发闸与 span 都在调用内产生。
+    实例无状态（SINGLETON 并发共享安全）：每次构建的时间锚与 span 在调用内产生；评估读取的并发闸是
+    模块级、按事件循环分的共享状态（``_EVALUATION_GATES``），不随构建新建。
     """
 
     def __init__(
@@ -448,9 +463,16 @@ class HealthDashboardService(HealthDashboardPort):
         return await asyncio.wait_for(read, timeout)
 
     @staticmethod
-    async def _before(deadline: float, read: Awaitable[_T]) -> _T:
-        """在共享截止时刻之前完成一个读取（预算已耗尽则立即超时，且该读不发起）."""
-        remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+    async def _before(deadline: float, read: Coroutine[Any, Any, _T]) -> _T:
+        """在共享截止时刻之前完成一个读取（预算已耗尽则读不发起，直接超时）.
+
+        余量不超过一个时钟分辨率即视为耗尽：事件循环的定时器可提前至多一个分辨率触发，粗时钟平台
+        （Windows 约 15.6ms）上「预算耗尽」后的余量是 0 ~ 15.6ms 的正数，交给 ``wait_for`` 会先启动读再取消。
+        """
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= _CLOCK_RESOLUTION:
+            read.close()  # 未启动的协程显式关闭——免得「never awaited」告警
+            raise TimeoutError
         return await asyncio.wait_for(read, remaining)
 
     def _assemble(

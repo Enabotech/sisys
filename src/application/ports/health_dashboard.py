@@ -29,7 +29,7 @@ from src.domain.value_objects.health_status import HealthStatus
 from src.domain.value_objects.token_usage import TokenUsageTotals
 
 #: 达标判定的样本下限——nearest-rank 的 P95 在样本数不足该值时恒等于最大值，一次慢检索不足以判定超标。
-#: 常量住本模块：DTO 的守卫与聚合服务的策略（``DashboardPolicy.min_samples_for_target``）同源引用。
+#: 常量住本模块：DTO 的守卫与聚合服务同读它（策略不设该旋钮——单一真源）。
 MIN_SAMPLES_FOR_TARGET: int = 20
 
 #: 无异常码的异常在 ``ExceptionCounts.by_code`` 中的归并键（段级 ``error_code`` 用同口径的 ``UNCODED:<类名>``）。

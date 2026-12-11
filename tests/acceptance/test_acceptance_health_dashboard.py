@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import copy
 import dataclasses
 import importlib
 import json
@@ -1437,22 +1438,30 @@ def verify_span_counts(context: dict[str, Any]) -> None:
 
 
 def _expected_root_attributes(body: dict[str, Any]) -> dict[str, Any]:
-    """根片段期望属性（不可用的段与子源、取值为 null 的指标其属性不写入——服务在传入前滤除 None）."""
+    """根片段期望属性——按规格独立构造：不可用的段（``available=false``）整体不写入、null 指标不写入.
+
+    只读响应体的哨兵键与取值（不读服务内部状态）——与「空态数值不是观测量」的规格同向；
+    降级段的结论由 ``health.status`` 与 ``health.build_degraded`` 给出。
+    """
     outbox = body["events"]["outbox"]
     exceptions = body["events"]["exceptions"]
+    agents_usable = body["agents"]["available"]
+    latency_usable = body["latency"]["available"]
+    tokens_usable = body["tokens"]["available"]
+    cache_usable = body["cache"]["available"]
     latencies = {item["operation"]: item["p95_ms"] for item in body["latency"]["items"]}
     candidates: tuple[tuple[str, Any], ...] = (
         ("health.status", body["status"]),
         ("health.build_degraded", body["build_degraded"]),
         ("health.failed_components", sum(1 for item in body["components"]["items"] if item["status"] != "healthy")),
-        ("agents.active", body["agents"]["active_sessions"]),
-        ("agents.failed", body["agents"]["failed_count"]),
-        ("retrieval.hybrid.p95_ms", latencies.get("retrieval.hybrid")),
-        ("retrieval.layered.p95_ms", latencies.get("retrieval.layered")),
-        ("token.today.total_tokens", body["tokens"]["today"]["total_tokens"]),
-        ("token.month.total_tokens", body["tokens"]["month"]["total_tokens"]),
-        ("token.month.cost_cny", body["tokens"]["month"]["cost_cny"]),
-        ("cache.hit_rate", body["cache"]["hit_rate"]),
+        ("agents.active", body["agents"]["active_sessions"] if agents_usable else None),
+        ("agents.failed", body["agents"]["failed_count"] if agents_usable else None),
+        ("retrieval.hybrid.p95_ms", latencies.get("retrieval.hybrid") if latency_usable else None),
+        ("retrieval.layered.p95_ms", latencies.get("retrieval.layered") if latency_usable else None),
+        ("token.today.total_tokens", body["tokens"]["today"]["total_tokens"] if tokens_usable else None),
+        ("token.month.total_tokens", body["tokens"]["month"]["total_tokens"] if tokens_usable else None),
+        ("token.month.cost_cny", body["tokens"]["month"]["cost_cny"] if tokens_usable else None),
+        ("cache.hit_rate", body["cache"]["hit_rate"] if cache_usable else None),
         ("events.outbox_pending", None if outbox is None else outbox["counts_by_status"].get("pending", 0)),
         ("events.outbox_oldest_pending_age_seconds", None if outbox is None else outbox["oldest_pending_age_seconds"]),
         ("events.dead_letters_pending", body["events"]["dead_letters_pending"]),
@@ -1463,15 +1472,30 @@ def _expected_root_attributes(body: dict[str, Any]) -> dict[str, Any]:
 
 @then("根片段属性与响应体的非空指标逐值一致而对空指标不写入")
 def verify_root_span_attributes(context: dict[str, Any]) -> None:
-    """根片段属性集恰等于响应体非空指标集（逐值相等；null 指标的键不在属性中）."""
+    """根片段属性集恰等于规格期望集（逐值相等；null 指标与不可用段的键不在属性中）.
+
+    期望集由测试侧按「不可用段整体不写入、null 指标不写入」独立构造，并带**期望构造自检**：对真实响应体的
+    一次深拷贝人为置 ``tokens.available = false``——该副本的 ``token.*`` 三键必须不在期望集合中
+    （期望构造若退化成「只滤 None」，自检即红）。
+    """
+    body = context["response"]
     roots = [span for span in _finished_spans(context) if span.name == _ROOT_SPAN_NAME]
     attributes = dict(roots[0].attributes)
-    expected = _expected_root_attributes(context["response"])
+    expected = _expected_root_attributes(body)
     assert set(attributes) == set(expected), (
         f"属性键漂移: 多出={sorted(set(attributes) - set(expected))} 缺失={sorted(set(expected) - set(attributes))}"
     )
     for key, value in expected.items():
         assert attributes[key] == value, f"{key}: {attributes[key]} != {value}"
+
+    degraded_copy = copy.deepcopy(body)
+    degraded_copy["tokens"]["available"] = False
+    degraded_expected = _expected_root_attributes(degraded_copy)
+    token_keys = {"token.today.total_tokens", "token.month.total_tokens", "token.month.cost_cny"}
+    assert token_keys.isdisjoint(degraded_expected), (
+        f"期望构造未按段可用性过滤——降级副本里仍期望 {sorted(token_keys & set(degraded_expected))}"
+    )
+    assert set(token_keys) <= set(expected), "自检前提：真实响应体的 tokens 段应可用（三个 token 键在期望集合中）"
 
 
 @then("探测片段与分段片段的属性与响应体逐值一致")

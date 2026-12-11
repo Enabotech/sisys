@@ -10,7 +10,8 @@
     2. 查询面守护：服务、用例、路由、控制器四个模块零事件发布依赖；服务与用例零写方法调用
        （按属性名精确匹配——set_attribute 不在列）。
     3. 新增模块之间模块级 import 无环（AST 判环写在测试内，不引入新工具）。
-    4. 链路接线断言清单逐项由归属测试承载（存在性与关键标识复核）。
+    4. 链路接线断言清单逐项由归属测试承载（「清单行 → 承载对」显式映射：每个承载对在位、每行非空、
+       行标识与故事接线清单表首列逐行一致——代码审查 Round 2 清偿 `7-4-DF2`）。
 
 每个验证器配「内存样本自检」：违规写法必被识别、合法写法必放行。
 
@@ -21,6 +22,7 @@ Run with:
 from __future__ import annotations
 
 import ast
+import re
 import sys
 from pathlib import Path
 
@@ -96,36 +98,136 @@ _RESTORE_PORT_NAMES = frozenset({"AgentCheckpointPort", "agent_checkpoint"})
 #: 只读通道所需的同模块名字（允许且必需——服务按名导入）
 _READ_ONLY_CHANNEL_NAMES = frozenset({"CheckpointWithEvaluation", "EVALUATION_SESSION_PREFIX"})
 
-# 链路接线断言清单（故事文件 Dev Notes）——归属各 Task 的承载文件与可断言标识
-_WIRING_ASSERTION_FILES: tuple[tuple[str, str], ...] = (
-    ("tests/contracts/test_port_contract_health_dashboard.py", "TestRetrievalLatencyWiring"),
-    ("tests/acceptance/test_acceptance_health_dashboard.py", "verify_layered_sample_delta"),
-    ("tests/integration/test_integration_token_usage.py", "TestTokenUsageLedgerMigration"),
-    ("tests/unit/infrastructure/external_services/llm/test_litellm_llm_client.py", "TestUsageRecording"),
-    ("tests/integration/test_integration_token_usage.py", "TestUsageRecorderChainIntegration"),
-    ("tests/contracts/test_port_contract_health_dashboard.py", "TestComponentHealthProbesPort"),
-    ("tests/integration/test_integration_health_dashboard.py", "TestComponentProbesIntegration"),
-    ("tests/contracts/test_port_contract_agent_repository.py", "list_all"),
-    ("tests/integration/test_integration_health_dashboard.py", "TestAgentEnumerationIntegration"),
-    ("tests/contracts/test_port_contract_health_dashboard.py", "TestEventsSectionReadFaces"),
-    ("tests/integration/test_integration_health_dashboard.py", "TestEventsSectionReadFacesIntegration"),
+# 链路接线断言清单 → 承载测试（故事文件 Task 0 的「链路接线断言清单」表是清单行的单一事实源）
+#: 故事文件（下方映射的行标识与之逐行对账——两向防漂移：故事加行须补映射、映射多行须回故事）
+_STORY_FILE = ROOT / "_bmad-output" / "implementation-artifacts" / "stories" / "7-4-health-dashboard.md"
+
+#: 故事接线清单表的表头（正则定位——表头文案变动时给出清晰失败，而不是解析出空表）
+_WIRING_TABLE_HEADER = re.compile(r"^\|\s*组件\s*\|\s*接线断言\s*\|", flags=re.MULTILINE)
+
+_CONTRACT = "tests/contracts/test_port_contract_health_dashboard.py"
+_AGENT_CONTRACT = "tests/contracts/test_port_contract_agent_repository.py"
+_API_CONTRACT = "tests/contracts/test_api_contract_health_dashboard.py"
+_ACCEPTANCE = "tests/acceptance/test_acceptance_health_dashboard.py"
+_DASHBOARD_INTEGRATION = "tests/integration/test_integration_health_dashboard.py"
+_TOKEN_INTEGRATION = "tests/integration/test_integration_token_usage.py"
+_SERVICE_UNIT = "tests/unit/application/services/test_health_dashboard_service.py"
+_LLM_UNIT = "tests/unit/infrastructure/external_services/llm/test_litellm_llm_client.py"
+_CLI_UNIT = "tests/unit/interfaces/cli/test_system_commands.py"
+_ROUTE_POLICY_UNIT = "tests/unit/domain/services/test_gateway_route_policy.py"
+_GATEWAY_ARCH = "tests/unit/architecture/test_arch_api_gateway.py"
+
+#: 接线清单 → 承载对（文件, 关键标识）。行标识取故事接线清单表首列（去反引号）；标识尽量取定义形态
+#: （``class X`` / ``def x``）——只有子串可用的两处（路径字面量与 Prometheus 指标名）保留子串并在此注明。
+#: 每行至少一个承载对、每个承载对都归属某一行：删掉任一行的全部承载对，或故事表增删行，都会转红。
+_WIRING_CHECKLIST: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
-        "tests/unit/application/services/test_health_dashboard_service.py",
-        "test_evaluation_scores_come_from_the_read_only_channel",
+        "latency_metrics",
+        (
+            (_CONTRACT, "class TestRetrievalLatencyWiring"),
+            (_ACCEPTANCE, "def verify_layered_sample_delta"),
+        ),
     ),
-    ("tests/contracts/test_port_contract_health_dashboard.py", "TestHealthDashboardWiring"),
-    ("tests/unit/interfaces/api/test_app.py", "/api/v1/system/dashboard"),
-    ("tests/unit/domain/services/test_gateway_route_policy.py", "system-dashboard"),
-    ("tests/unit/architecture/test_arch_api_gateway.py", "test_admin_gate_operations_equal_admin_rules"),
-    ("tests/contracts/test_api_contract_health_dashboard.py", "TestDashboardRuntimeReconciliation"),
-    ("tests/unit/interfaces/cli/test_system_commands.py", "TestUnifiedAppMounting"),
-    ("tests/contracts/test_port_contract_health_dashboard.py", "TestSystemCliConsumption"),
-    ("tests/unit/application/test_tracing_decorator.py", "HEALTH_DASHBOARD"),
-    ("tests/acceptance/test_acceptance_health_dashboard.py", "verify_child_span_attributes"),
-    ("tests/integration/test_integration_health_dashboard.py", "test_metrics_endpoint_exposes_duration_histogram"),
-    ("tests/integration/test_integration_token_usage.py", "sisys_token_prompt_total"),
-    ("tests/acceptance/test_acceptance_health_dashboard.py", "verify_zero_event_publishing"),
+    (
+        "token_usage_ledger",
+        (
+            (_TOKEN_INTEGRATION, "class TestTokenUsageLedgerMigration"),
+            (_CONTRACT, "class TestTokenUsageLedgerPort"),
+        ),
+    ),
+    (
+        "llm_usage_recorder",
+        (
+            (_LLM_UNIT, "class TestUsageRecording"),
+            (_TOKEN_INTEGRATION, "class TestUsageRecorderChainIntegration"),
+            (_CONTRACT, "class TestLlmUsageRecorderPort"),
+        ),
+    ),
+    (
+        "component_health_probes",
+        (
+            (_CONTRACT, "class TestComponentHealthProbesPort"),
+            (_DASHBOARD_INTEGRATION, "class TestComponentProbesIntegration"),
+        ),
+    ),
+    (
+        "agent_repository.list_all",
+        (
+            (_AGENT_CONTRACT, "class TestAgentRepositoryPortContract"),
+            (_DASHBOARD_INTEGRATION, "class TestAgentEnumerationIntegration"),
+        ),
+    ),
+    (
+        "events 段三个读面",
+        (
+            (_CONTRACT, "class TestEventsSectionReadFaces"),
+            (_DASHBOARD_INTEGRATION, "class TestEventsSectionReadFacesIntegration"),
+            (_ACCEPTANCE, "def verify_outbox_pending_delta"),
+            (_ACCEPTANCE, "def verify_dead_letter_delta"),
+            (_ACCEPTANCE, "def verify_server_errors_unchanged"),
+        ),
+    ),
+    (
+        "评估快照只读通道",
+        ((_SERVICE_UNIT, "def test_evaluation_scores_come_from_the_read_only_channel"),),
+    ),
+    (
+        "health_dashboard_service / health_dashboard_use_case",
+        ((_CONTRACT, "class TestHealthDashboardWiring"),),
+    ),
+    (
+        "REST 端点",
+        (
+            ("tests/unit/interfaces/api/test_app.py", "/api/v1/system/dashboard"),
+            (_ROUTE_POLICY_UNIT, "def test_dashboard_requires_admin_on_standard_tiers"),
+            (_GATEWAY_ARCH, "def test_admin_gate_operations_equal_admin_rules"),
+            (_API_CONTRACT, "class TestDashboardRuntimeReconciliation"),
+        ),
+    ),
+    (
+        "CLI 命令组",
+        (
+            (_CLI_UNIT, "class TestUnifiedAppMounting"),
+            (_CONTRACT, "class TestSystemCliConsumption"),
+        ),
+    ),
+    (
+        "span 键注册",
+        (
+            ("tests/unit/application/test_tracing_decorator.py", "HEALTH_DASHBOARD"),
+            (_ACCEPTANCE, "def verify_child_span_attributes"),
+        ),
+    ),
+    (
+        "Prometheus 输出",
+        (
+            (_DASHBOARD_INTEGRATION, "def test_metrics_endpoint_exposes_duration_histogram"),
+            (_TOKEN_INTEGRATION, "sisys_token_prompt_total"),
+        ),
+    ),
+    (
+        "事件零接线",
+        ((_ACCEPTANCE, "def verify_zero_event_publishing"),),
+    ),
 )
+assert len(_WIRING_CHECKLIST) == 13
+
+_WIRING_CARRIERS: tuple[tuple[str, str, str], ...] = tuple(
+    (row, relative, marker) for row, carriers in _WIRING_CHECKLIST for relative, marker in carriers
+)
+
+
+def _story_wiring_rows() -> list[str]:
+    """故事 Task 0 接线清单表的首列（去反引号）——表头定位失败或解析为空时给出清晰断言."""
+    text = _STORY_FILE.read_text(encoding="utf-8")
+    header = _WIRING_TABLE_HEADER.search(text)
+    assert header is not None, "故事文件里找不到接线清单表的表头「| 组件 | 接线断言 |」"
+    rows: list[str] = []
+    for line in text[header.start() :].splitlines()[2:]:  # 跳过表头与分隔行
+        if not line.startswith("|"):
+            break
+        rows.append(line.split("|")[1].strip().replace("`", ""))
+    return rows
 
 
 # ===================================================================
@@ -496,16 +598,37 @@ class TestVerifierSelfChecks:
 
 
 class TestWiringAssertionsCarried:
-    """链路接线断言清单逐项由归属测试承载（存在性与关键标识——防「已实现未接线」）."""
+    """链路接线断言清单逐项由归属测试承载（存在性与关键标识——防「已实现未接线」）.
 
-    @pytest.mark.parametrize(("relative", "marker"), _WIRING_ASSERTION_FILES)
-    def test_wiring_assertion_is_carried_by_owning_test(self, relative: str, marker: str) -> None:
+    三层：①每个承载对的文件存在且含关键标识；②清单恰 13 行、行标识唯一、每行承载对非空；
+    ③映射的行标识与故事接线清单表首列逐行一致（两向防漂移）。
+    """
+
+    @pytest.mark.parametrize(
+        ("row", "relative", "marker"),
+        _WIRING_CARRIERS,
+        ids=[f"{row}::{Path(relative).name}::{marker}" for row, relative, marker in _WIRING_CARRIERS],
+    )
+    def test_wiring_assertion_is_carried_by_owning_test(self, row: str, relative: str, marker: str) -> None:
         """每条接线断言的承载文件存在且含关键标识."""
         path = ROOT / relative
-        assert path.exists(), f"承载文件缺失: {relative}"
-        assert marker in path.read_text(encoding="utf-8"), f"{relative} 缺关键标识 {marker!r}"
+        assert path.exists(), f"[{row}] 承载文件缺失: {relative}"
+        assert marker in path.read_text(encoding="utf-8"), f"[{row}] {relative} 缺关键标识 {marker!r}"
 
-    def test_wiring_checklist_covers_every_delivery_row(self) -> None:
-        """承载清单覆盖面自检：13 行接线各自至少有一条承载（按归属 Task 的测试文件去重后不少于 13 个不同文件/标识对）."""
-        assert len(_WIRING_ASSERTION_FILES) >= 13
-        assert len({relative for relative, _ in _WIRING_ASSERTION_FILES}) >= 10, "承载文件过于集中——清单行与承载的对应关系存疑"
+    def test_wiring_checklist_shape(self) -> None:
+        """清单恰 13 行、行标识唯一、每行至少一个承载对（删掉某行的全部承载对即红）."""
+        rows = [row for row, _ in _WIRING_CHECKLIST]
+        assert len(rows) == 13
+        assert len(set(rows)) == 13, "清单行标识重复"
+        empty = [row for row, carriers in _WIRING_CHECKLIST if not carriers]
+        assert not empty, f"这些接线行没有任何承载对: {empty}"
+
+    def test_wiring_checklist_matches_the_story_table(self) -> None:
+        """映射的行标识与故事接线清单表首列逐行一致——故事加行须补映射、映射多行须回故事."""
+        story_rows = _story_wiring_rows()
+        assert story_rows, "故事接线清单表解析为空——表头之后的行形态可能变了"
+        mapped_rows = [row for row, _ in _WIRING_CHECKLIST]
+        assert mapped_rows == story_rows, (
+            f"接线清单映射与故事表不一致: 仅映射={sorted(set(mapped_rows) - set(story_rows))} "
+            f"仅故事表={sorted(set(story_rows) - set(mapped_rows))}"
+        )

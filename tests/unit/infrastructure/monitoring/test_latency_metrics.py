@@ -347,7 +347,7 @@ class TestConcurrency:
             with sequence_lock:
                 index = next(sequence)
             if index == 0:
-                second_recorded.wait(timeout=1.0)
+                second_recorded.wait(timeout=0.2)
                 return 0.0
             if index == 1:
                 return 1.0

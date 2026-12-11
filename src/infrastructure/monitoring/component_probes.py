@@ -37,9 +37,10 @@ def _spec(name: str) -> ComponentSpec:
 
 
 async def _close_shielded(connection: Any) -> None:
-    """关闭连接并屏蔽取消：外层预算在关闭阶段触发时，关闭仍作为后台任务跑完.
+    """关闭连接并屏蔽取消：外层预算在关闭阶段触发时，关闭仍作为后台任务跑完（常驻进程）.
 
     关闭任务先登记进模块级集合再等待——登记的强引用让它在 ``shield`` 的外层结束后依然存活。
+    一次性进程（CLI 的 ``asyncio.run``）由 ``asyncio.runners`` 在循环结束时取消剩余任务，连接随进程回收。
     """
     task = asyncio.ensure_future(connection.close())
     _PENDING_CLOSE_TASKS.add(task)
