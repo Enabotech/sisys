@@ -99,8 +99,8 @@ class PostgreSQLTokenUsageLedger(TokenUsageLedgerPort):
             query: 查询窗口与过滤项
 
         Returns:
-            小时桶序列（hour_start 升序，同小时按 model / route_type 字典序）与
-            全查询窗口合计（由仓储对桶逐列求和得出）
+            小时桶序列（按 hour_start 升序——端口契约；同小时内实现按 model / route_type 稳定排序，
+            属实现细节、不构成契约，消费方不得依赖）与全查询窗口合计（由仓储对桶逐列求和得出）
 
         Raises:
             StorageError: PG 查询失败

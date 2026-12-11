@@ -76,6 +76,19 @@ class TestConnectionManagerProbe:
         assert result.detail == "check_failed"
         assert result.latency_ms is not None and result.latency_ms >= 0
 
+    async def test_latency_is_measured_in_milliseconds(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """耗时以毫秒计（两次读钟相差 0.012 秒 → 12.0 毫秒）；打桩在用例返回前还原——pytest 自身也读 perf_counter."""
+        manager = AsyncMock()
+        manager.health_check.return_value = False
+        probe = ConnectionManagerComponentProbe(manager, _spec("neo4j"))
+        ticks = iter([1.0, 1.012])
+
+        with monkeypatch.context() as patched:
+            patched.setattr(time, "perf_counter", lambda: next(ticks, 1.012))
+            result = await probe.probe()
+
+        assert result.latency_ms == pytest.approx(12.0)
+
     async def test_raised_exception_propagates_unchanged(self) -> None:
         """探测抛出的异常原样上抛（由聚合服务统一转为异常类名）."""
         sentinel = RuntimeError("boom")

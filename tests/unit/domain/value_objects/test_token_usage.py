@@ -257,6 +257,16 @@ class TestTokenUsageSummary:
         )
         assert math.isclose(summary.totals.cost_cny, 0.1, abs_tol=1e-9)
 
+    def test_cost_mismatch_beyond_tolerance_raises(self) -> None:
+        """成本列的容差只有 1e-9：合计比逐桶之多 1e-3 即视为不等 → 抛 242."""
+        bucket = _bucket(cost_cny=0.1)
+        with pytest.raises(EntityValidationError, match="totals") as exc_info:
+            TokenUsageSummary(
+                buckets=(bucket,),
+                totals=_totals(calls=2, prompt_tokens=200, completion_tokens=100, total_tokens=300, cost_cny=0.1 + 1e-3),
+            )
+        assert exc_info.value.code == "EXCEPTION_242"
+
 
 class TestTokenUsageQuery:
     """账本聚合的查询对象（多字段组合——Query Object 定义在端口文件）."""

@@ -1024,7 +1024,8 @@ def bootstrap() -> None:
         owner="platform",
     )
 
-    # Story 7-4：健康度仪表盘聚合服务（读侧聚合——R2 应用层具体端口组合注入十个既有端口）
+    # Story 7-4：健康度仪表盘聚合服务（读侧聚合——R2 应用层具体端口组合注入十个端口：
+    # component_health_probes / latency_metrics / token_usage_ledger / dead_letter_queue 四个为本 Story 首次注册，其余六个既有）
     # SINGLETON 捕获 SCOPED 声明注记（6-8 executive_view_service 先例同款）：本服务捕获 agent_repository 与
     # snapshot_repository 两个 SCOPED 依赖——clear_scoped() 生产未接线，SCOPED 与 SINGLETON 行为等价；
     # CLI 一次性进程 + 测试双清下无故障面。

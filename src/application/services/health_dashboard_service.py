@@ -56,7 +56,7 @@ from src.application.ports.health_dashboard import (
 )
 from src.domain.entities.agent import Agent, AgentStatus
 from src.domain.exceptions import DomainError, EntityValidationError
-from src.domain.ports.agent_repository import AgentRepository
+from src.domain.ports.agent_repository import LIST_ALL_MAX_LIMIT, AgentRepository
 from src.domain.ports.component_probe import DEFAULT_PROBE_TIMEOUT_SECONDS, ComponentProbePort
 from src.domain.ports.dead_letter_queue import DeadLetterQueue
 from src.domain.ports.latency_metrics import LatencyMetricsPort, LatencyOperations
@@ -131,7 +131,8 @@ class DashboardPolicy:
         section_timeout_seconds: 数据段读取的预算（秒）；超时该段按不可用降级（``UNCODED:TimeoutError``）.
         token_trend_hours: 趋势的小时槽数（正整数——槽数与起点由它派生）.
         max_agents: Agent 条目的展示上限.
-        agent_scan_limit: 枚举的安全上限（超过时不保证展示的是全局最新的）.
+        agent_scan_limit: 枚举的安全上限（超过时不保证展示的是全局最新的）；允许域上界取端口常量
+            ``LIST_ALL_MAX_LIMIT``（与仓储的 ``list_all`` 守界同源——越界在构造期即败）.
         max_agent_sessions: 并发 Agent 会话上限（正整数——活跃会话达到即降级）.
         retrieval_p95_target_ms: 检索延迟 P95 目标（毫秒）.
         outbox_stale_seconds: 最老待发布行的降级阈值（秒）.
@@ -144,7 +145,7 @@ class DashboardPolicy:
     section_timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS
     token_trend_hours: int = 24
     max_agents: int = 200
-    agent_scan_limit: int = 1000
+    agent_scan_limit: int = LIST_ALL_MAX_LIMIT
     max_agent_sessions: int = 10
     retrieval_p95_target_ms: float = 800.0
     outbox_stale_seconds: float = 300.0
@@ -153,6 +154,8 @@ class DashboardPolicy:
         """构造守卫（242）：计数字段为正整数（bool 排除）；预算与阈值为正的有限数、P95 目标为非负有限数.
 
         在装配期即败——非法取值若被接受，会到首次请求才静默产出「六组件全 timeout」「趋势为空」或恒降级。
+        ``agent_scan_limit`` 另守上界：它是 ``list_all`` 入参允许域的上界，越界若被接受，每次构建都会在
+        ``list_all`` 抛 242、``agents`` 段恒降级。
         """
         for name in ("token_trend_hours", "max_agents", "agent_scan_limit", "max_agent_sessions"):
             value = getattr(self, name)
@@ -161,6 +164,11 @@ class DashboardPolicy:
                     message=f"{name} 必须为正整数（bool 排除）: {value!r}",
                     context={"entity": "DashboardPolicy", "field": name},
                 )
+        if self.agent_scan_limit > LIST_ALL_MAX_LIMIT:
+            raise EntityValidationError(
+                message=f"agent_scan_limit 不得超过枚举上界 {LIST_ALL_MAX_LIMIT}: {self.agent_scan_limit!r}",
+                context={"entity": "DashboardPolicy", "field": "agent_scan_limit", "max": str(LIST_ALL_MAX_LIMIT)},
+            )
         for name in ("probe_timeout_seconds", "section_timeout_seconds", "outbox_stale_seconds"):
             value = getattr(self, name)
             # 先判实数类型再判有限：math.isfinite 对字符串 / None / 复数泄漏裸 TypeError，

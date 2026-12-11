@@ -27,6 +27,9 @@ from typing import Protocol, runtime_checkable
 
 from src.domain.entities.agent import Agent
 
+#: ``list_all`` 的 limit 上界——枚举的安全上限（单一真源：端口缺省、实现的越界守卫与聚合策略的上界守卫同引）
+LIST_ALL_MAX_LIMIT: int = 1000
+
 
 @runtime_checkable
 class AgentRepository(Protocol):
@@ -83,7 +86,7 @@ class AgentRepository(Protocol):
         """
         ...
 
-    async def list_all(self, *, limit: int = 1000) -> list[Agent]:
+    async def list_all(self, *, limit: int = LIST_ALL_MAX_LIMIT) -> list[Agent]:
         """枚举状态有效期内的全部 Agent（读取面——Story 7-4，v1.1.0 追加）
 
         单条损坏跳过并记警告（损坏含反序列化抛错、自由文本字段类型漂移与无时区时间戳）；
@@ -91,7 +94,7 @@ class AgentRepository(Protocol):
         返回顺序不约定：排序、业务截断与计数由调用方（聚合服务）完成。
 
         Args:
-            limit: 返回的有效 Agent 数上限（1..1000 的整数，bool 排除——枚举的安全上限）
+            limit: 返回的有效 Agent 数上限（1..LIST_ALL_MAX_LIMIT 的整数，bool 排除）
 
         Returns:
             Agent 实体列表（键空间内有效 Agent 多于 limit 时不保证是全局最新）
@@ -103,4 +106,4 @@ class AgentRepository(Protocol):
         ...
 
 
-__all__ = ["AgentRepository"]
+__all__ = ["LIST_ALL_MAX_LIMIT", "AgentRepository"]

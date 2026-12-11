@@ -10,6 +10,7 @@ Run with:
 from __future__ import annotations
 
 import dataclasses
+from typing import Any
 
 import pytest
 
@@ -49,6 +50,15 @@ class TestLatencyWindow:
                 LatencyWindow(window_seconds=value, max_samples=_MAX_SAMPLES)
             else:
                 LatencyWindow(window_seconds=_WINDOW_SECONDS, max_samples=value)
+        assert exc_info.value.code == "EXCEPTION_242"
+
+    @pytest.mark.parametrize("field_name", ["window_seconds", "max_samples"])
+    def test_nan_is_rejected(self, field_name: str) -> None:
+        """NaN 与任何比较都为假——守卫写成 not (x > 0) 才拒得掉（写成 x <= 0 会放过它）."""
+        arguments: dict[str, Any] = {"window_seconds": _WINDOW_SECONDS, "max_samples": _MAX_SAMPLES}
+        arguments[field_name] = float("nan")
+        with pytest.raises(EntityValidationError, match=field_name) as exc_info:
+            LatencyWindow(**arguments)
         assert exc_info.value.code == "EXCEPTION_242"
 
     def test_frozen_immutable(self) -> None:

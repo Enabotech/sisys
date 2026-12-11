@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from src.domain.entities.agent import Agent, AgentRole, AgentStatus
 from src.domain.exceptions import AgentConfigError, EntityValidationError, StorageError
-from src.domain.ports.agent_repository import AgentRepository
+from src.domain.ports.agent_repository import LIST_ALL_MAX_LIMIT, AgentRepository
 from src.domain.value_objects.agent_config import STATE_TTL_MAX_SECONDS, STATE_TTL_MIN_SECONDS
 from src.infrastructure.storage.redis.key_builder import build_key
 from src.infrastructure.utils import json_dumps, json_loads
@@ -36,8 +36,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: list_all 的 limit 上界（枚举的安全上限——DashboardPolicy.agent_scan_limit 的允许域上界）
-_LIST_ALL_MAX_LIMIT = 1000
 #: SCAN 显式步进（缺省 10 在大键空间过慢）
 _SCAN_COUNT = 1000
 #: Agent 状态在 Hash 中的字段名（与 save / get_by_id 同源）
@@ -145,7 +143,7 @@ class RedisAgentRepository(AgentRepository):
             logger.error("Failed to check agent state existence: agent_id=%s error=%s", agent_id, exc)
             raise StorageError(f"Failed to check agent state existence: {exc}", cause=exc) from exc
 
-    async def list_all(self, *, limit: int = _LIST_ALL_MAX_LIMIT) -> list[Agent]:
+    async def list_all(self, *, limit: int = LIST_ALL_MAX_LIMIT) -> list[Agent]:
         """枚举状态有效期内的全部 Agent（SCAN + pipeline hget——Story 7-4）
 
         不用 KEYS（全量遍历阻塞）：``scan_iter(match=…, count=1000)``——缺省步进 10 在
@@ -153,7 +151,7 @@ class RedisAgentRepository(AgentRepository):
         ``hget`` latest field。排序、业务截断与计数归聚合服务。
 
         Args:
-            limit: 返回的有效 Agent 数上限（1..1000 的整数，bool 排除）
+            limit: 返回的有效 Agent 数上限（1..LIST_ALL_MAX_LIMIT 的整数，bool 排除）
 
         Returns:
             Agent 实体列表（顺序不约定）；单条损坏跳过并记警告（损坏含反序列化抛错、自由文本字段
@@ -163,9 +161,9 @@ class RedisAgentRepository(AgentRepository):
             EntityValidationError: limit 越界（EXCEPTION_242）
             StorageError: Redis 连接/读取故障（不静默）
         """
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= _LIST_ALL_MAX_LIMIT:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= LIST_ALL_MAX_LIMIT:
             raise EntityValidationError(
-                message=f"limit must be an int in 1..{_LIST_ALL_MAX_LIMIT} (bool excluded): {limit!r}",
+                message=f"limit must be an int in 1..{LIST_ALL_MAX_LIMIT} (bool excluded): {limit!r}",
                 context={"entity": "AgentRepository.list_all", "field": "limit"},
             )
         try:

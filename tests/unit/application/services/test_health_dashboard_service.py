@@ -28,7 +28,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, dataclass, field, fields
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -64,7 +64,7 @@ from src.application.services import health_dashboard_service as service_module
 from src.application.services.health_dashboard_service import DashboardPolicy, HealthDashboardService, derive_system_health
 from src.domain.entities.agent import Agent, AgentRole, AgentStatus
 from src.domain.exceptions import EntityValidationError, StorageError
-from src.domain.ports.agent_repository import AgentRepository
+from src.domain.ports.agent_repository import LIST_ALL_MAX_LIMIT, AgentRepository
 from src.domain.ports.component_probe import DEFAULT_PROBE_TIMEOUT_SECONDS, ComponentProbePort
 from src.domain.ports.dead_letter_queue import DeadLetterQueue
 from src.domain.ports.latency_metrics import LatencyMetricsPort
@@ -206,6 +206,18 @@ class TestDashboardPolicy:
         """样本下限只有一个真源（端口模块常量）——策略不设同名旋钮（它与 DTO 守卫硬编码的常量重复，改它只会冲突）."""
         assert MIN_SAMPLES_FOR_TARGET == 20
         assert "min_samples_for_target" not in {policy_field.name for policy_field in fields(DashboardPolicy)}
+
+    def test_scan_limit_shares_the_repository_bound(self) -> None:
+        """枚举上限与仓储的 limit 上界同源（端口常量）：缺省即上界、等于上界合法、越界在构造期抛 242.
+
+        上界若分住多处而策略不守，`agent_scan_limit` 越界要到首次构建才在 `list_all` 抛 242——agents 段恒降级.
+        """
+        assert DashboardPolicy().agent_scan_limit == LIST_ALL_MAX_LIMIT == 1000
+        assert DashboardPolicy(agent_scan_limit=LIST_ALL_MAX_LIMIT).agent_scan_limit == LIST_ALL_MAX_LIMIT
+
+        with pytest.raises(EntityValidationError) as exc_info:
+            DashboardPolicy(agent_scan_limit=LIST_ALL_MAX_LIMIT + 1)
+        assert exc_info.value.code == "EXCEPTION_242"
 
     def test_policy_is_frozen(self) -> None:
         """策略对象不可变（frozen dataclass 的赋值抛 FrozenInstanceError）."""
@@ -1040,6 +1052,22 @@ class TestComponentProbing:
         assert all(item.latency_ms is None for item in dashboard.components.items)
         assert dashboard.status is HealthStatus.UNHEALTHY
 
+    async def test_probe_latency_on_the_exception_path_is_in_milliseconds(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """探测抛异常路径的耗时以毫秒计（两次读钟相差 0.012 秒 → 12.0 毫秒）.
+
+        打桩全局 ``time.perf_counter``（探测适配器与服务引用的是同一个 ``time`` 模块）；只挂一个失败探测——
+        该路径恰读钟两次；用 ``monkeypatch.context()`` 在用例返回前还原（pytest 自身的耗时统计也读它）.
+        """
+        ticks = iter([1.0, 1.012])
+        with monkeypatch.context() as patched:
+            patched.setattr(time, "perf_counter", lambda: next(ticks, 1.012))
+            service, _ = _make_stubs(probes=(_probe("postgresql", error=ConnectionError("down")),))
+            dashboard = await service.build_dashboard()
+
+        (item,) = dashboard.components.items
+        assert (item.status, item.detail) == (HealthStatus.UNHEALTHY, "ConnectionError")
+        assert item.latency_ms == pytest.approx(12.0)
+
 
 # ===================================================================
 # Task 6C：段级容错
@@ -1746,6 +1774,23 @@ class TestLatencySection:
         assert undecided.latency.available is True
         assert {item.within_target for item in decided.latency.items} == {False}
 
+    async def test_stat_takes_each_quantile_from_its_own_field(self) -> None:
+        """统计条的四个分位各取自快照的对应字段（p50 / p95 / p99 / max 互异）."""
+        service, stubs = _make_stubs()
+        stubs.latency.snapshot.side_effect = lambda operation: LatencySnapshot(
+            operation=operation,
+            sample_count=25,
+            p50_ms=10.0,
+            p95_ms=20.0,
+            p99_ms=30.0,
+            max_ms=40.0,
+            window_seconds=600,
+        )
+        dashboard = await service.build_dashboard()
+
+        for item in dashboard.latency.items:
+            assert (item.p50_ms, item.p95_ms, item.p99_ms, item.max_ms) == (10.0, 20.0, 30.0, 40.0)
+
 
 # ===================================================================
 # Task 6C：Token 窗口推导（UTC 日界 + 单次聚合）
@@ -1955,6 +2000,99 @@ class TestTokenWindows:
         assert stubs.token_ledger.query.await_count == 1
         assert isinstance(_tokens_query(stubs), TokenUsageQuery)
 
+    async def test_query_starts_at_the_earlier_of_month_and_trend_starts(self) -> None:
+        """查询起点取本月起点与趋势起点的较早者：月中日期取本月起点（趋势窗口只有 24 小时）."""
+        now = datetime(2026, 12, 10, 9, 30, tzinfo=UTC)
+        service, stubs = _make_stubs(clock=lambda: now)
+        dashboard = await service.build_dashboard()
+
+        query = _tokens_query(stubs)
+        assert query.start == dashboard.tokens.month_start == datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+        assert dashboard.tokens.month_start < dashboard.tokens.trend_start
+
+    async def test_window_lower_bounds_are_inclusive(self) -> None:
+        """恰落在今日零点与本月起点的桶都计入对应窗口（下界闭）."""
+        now = datetime(2026, 12, 10, 9, 30, tzinfo=UTC)
+        month_start = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+        today_start = datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+        buckets = (
+            _bucket(today_start - _HOUR, 4),
+            _bucket(today_start, 2),
+            _bucket(month_start, 1),
+            _bucket(month_start - _HOUR, 8),
+        )
+        service, stubs = _make_stubs(clock=lambda: now)
+        stubs.token_ledger.query.return_value = _summary(*buckets)
+        dashboard = await service.build_dashboard()
+
+        tokens = dashboard.tokens
+        assert tokens.today.calls == 2, "恰在今日零点的桶计入今日、昨日 23 点的不计"
+        assert tokens.month.calls == 7, "恰在本月起点（1 日零点）的桶计入本月、上月末的不计"
+
+    async def test_trend_counts_buckets_from_before_the_month_start(self) -> None:
+        """趋势取查询结果的全部桶（不按本月过滤）：月初首日，上月末的桶仍落在趋势槽上."""
+        now = datetime(2026, 12, 1, 5, 0, tzinfo=UTC)
+        last_month_hour = datetime(2026, 11, 30, 23, 0, tzinfo=UTC)
+        service, stubs = _make_stubs(clock=lambda: now)
+        stubs.token_ledger.query.return_value = _summary(_bucket(last_month_hour, 5))
+        dashboard = await service.build_dashboard()
+
+        tokens = dashboard.tokens
+        assert tokens.month.calls == 0, "上月的桶不进本月窗口"
+        assert tokens.trend_start == datetime(2026, 11, 30, 6, 0, tzinfo=UTC)
+        assert tokens.trend[17].hour_start == last_month_hour
+        assert tokens.trend[17].calls == 5 and sum(point.calls for point in tokens.trend) == 5
+
+    async def test_by_model_is_sorted_by_model_then_route_type(self) -> None:
+        """by_model 按（模型, 路由类型）字典序——与聚合结果的返回顺序无关."""
+        now = datetime(2026, 12, 10, 9, 30, tzinfo=UTC)
+        hour = datetime(2026, 12, 10, 9, tzinfo=UTC)
+        buckets = (
+            _bucket(hour, 1, model="b", route="cloud"),
+            _bucket(hour, 2, model="a", route="local"),
+            _bucket(hour, 3, model="a", route="cloud"),
+        )
+        service, stubs = _make_stubs(clock=lambda: now)
+        stubs.token_ledger.query.return_value = _summary(*buckets)
+        dashboard = await service.build_dashboard()
+
+        assert [(entry.model, entry.route_type) for entry in dashboard.tokens.by_model] == [
+            ("a", "cloud"),
+            ("a", "local"),
+            ("b", "cloud"),
+        ]
+
+    async def test_totals_keep_prompt_and_completion_columns_apart(self) -> None:
+        """合计与 by_model 的 prompt / completion 两列各取各的（桶的 prompt=30、completion=20）."""
+        now = datetime(2026, 12, 10, 9, 30, tzinfo=UTC)
+        bucket = TokenUsageBucket(
+            hour_start=datetime(2026, 12, 10, 9, tzinfo=UTC),
+            model="m",
+            route_type="cloud",
+            calls=1,
+            prompt_tokens=30,
+            completion_tokens=20,
+            total_tokens=50,
+            cost_cny=0.5,
+        )
+        service, stubs = _make_stubs(clock=lambda: now)
+        stubs.token_ledger.query.return_value = _summary(bucket)
+        dashboard = await service.build_dashboard()
+
+        tokens = dashboard.tokens
+        assert (tokens.month.prompt_tokens, tokens.month.completion_tokens) == (30, 20)
+        assert (tokens.by_model[0].prompt_tokens, tokens.by_model[0].completion_tokens) == (30, 20)
+
+    async def test_window_anchor_is_normalized_to_utc(self) -> None:
+        """时间锚带非 UTC 时区（+08:00）时，日界与月初按 UTC 归一后推导."""
+        anchor = datetime(2026, 12, 10, 6, 30, tzinfo=timezone(timedelta(hours=8)))  # 即 UTC 12-09 22:30
+        service, _ = _make_stubs(clock=lambda: anchor)
+        dashboard = await service.build_dashboard()
+
+        assert dashboard.generated_at == anchor
+        assert dashboard.tokens.today_start == datetime(2026, 12, 9, 0, 0, tzinfo=UTC)
+        assert dashboard.tokens.month_start == datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+
 
 # ===================================================================
 # Task 6C：缓存段与事件段数据面
@@ -1991,6 +2129,20 @@ class TestCacheAndEventsData:
         assert counts is not None
         assert counts.by_code == {"EXCEPTION_103": 2, "EXCEPTION_204": 5, UNCODED_KEY: 3}
         assert counts.total == 10
+
+    async def test_exception_counts_are_sorted_by_code(self) -> None:
+        """by_code 按码升序——与计数源的键序无关."""
+        service, stubs = _make_stubs()
+        stubs.exception_metrics.collect_as_dict.return_value = {
+            "ZetaError:EXCEPTION_503": 3,
+            "Rogue": 4,
+            "AlphaError:EXCEPTION_103": 2,
+        }
+        dashboard = await service.build_dashboard()
+
+        counts = dashboard.events.exceptions
+        assert counts is not None
+        assert list(counts.by_code) == ["EXCEPTION_103", "EXCEPTION_503", UNCODED_KEY]
 
     async def test_server_errors_sum_only_injected_server_codes(self) -> None:
         """server_errors 只累加属于注入码集的码：5xx 码计入、4xx 码与 UNCODED 不计."""
@@ -2127,6 +2279,33 @@ class TestSpanEmission:
 
         attributes = _spans_named(stubs.tracing, "health_dashboard")[0]["attributes"]
         assert attributes["health.failed_components"] == 2 and attributes["health.status"] == "unhealthy"
+
+    async def test_root_span_reports_each_operation_p95_under_its_own_key(self) -> None:
+        """两操作的 P95 各写各的键（互异的 P95——两键互换即红）."""
+        service, stubs = _make_stubs()
+
+        def _snapshot(operation: str) -> LatencySnapshot:
+            return _latency_snapshot(operation, p95=710.0 if operation == "retrieval.hybrid" else 720.0)
+
+        stubs.latency.snapshot.side_effect = _snapshot
+        await service.build_dashboard()
+
+        attributes = _spans_named(stubs.tracing, "health_dashboard")[0]["attributes"]
+        assert attributes["retrieval.hybrid.p95_ms"] == 710.0
+        assert attributes["retrieval.layered.p95_ms"] == 720.0
+
+    async def test_root_span_month_cost_comes_from_the_month_window(self) -> None:
+        """token.month.cost_cny 取本月窗口（夹具令今日 ≠ 本月——误取今日即红）."""
+        now = datetime(2026, 12, 10, 9, 30, tzinfo=UTC)
+        service, stubs = _make_stubs(clock=lambda: now)
+        stubs.token_ledger.query.return_value = _summary(
+            _bucket(datetime(2026, 12, 9, 23, tzinfo=UTC), 2), _bucket(datetime(2026, 12, 10, 9, tzinfo=UTC), 1)
+        )
+        dashboard = await service.build_dashboard()
+
+        assert dashboard.tokens.today.cost_cny != dashboard.tokens.month.cost_cny
+        attributes = _spans_named(stubs.tracing, "health_dashboard")[0]["attributes"]
+        assert attributes["token.month.cost_cny"] == dashboard.tokens.month.cost_cny == 1.5
 
     async def test_one_probe_span_per_component(self) -> None:
         """每个组件探测一个 health.probe 子 span：组件名、状态与耗时；空探测集不产生探测 span."""

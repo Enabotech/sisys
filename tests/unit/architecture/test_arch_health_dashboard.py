@@ -155,6 +155,7 @@ _WIRING_CHECKLIST: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         (
             (_AGENT_CONTRACT, "class TestAgentRepositoryPortContract"),
             (_DASHBOARD_INTEGRATION, "class TestAgentEnumerationIntegration"),
+            (_ACCEPTANCE, "def verify_agent_items"),
         ),
     ),
     (

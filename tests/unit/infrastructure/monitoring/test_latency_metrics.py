@@ -95,6 +95,19 @@ class TestRecordAndSnapshot:
         assert (snapshot.p50_ms, snapshot.p95_ms, snapshot.p99_ms, snapshot.max_ms) == (None, None, None, None)
         assert snapshot.window_seconds == _WINDOW_SECONDS
 
+    def test_snapshot_quantiles_take_their_own_ranks(self) -> None:
+        """100 个互异样本下四个分位各就各位：p50=50、p95=95、p99=99、max=100（毫秒）."""
+        metrics, _ = _metrics()
+        for index in range(1, 101):
+            metrics.record(_HYBRID, index / 1000)
+
+        snapshot = metrics.snapshot(_HYBRID)
+        assert snapshot.sample_count == 100
+        assert snapshot.p50_ms == pytest.approx(50.0)
+        assert snapshot.p95_ms == pytest.approx(95.0)
+        assert snapshot.p99_ms == pytest.approx(99.0)
+        assert snapshot.max_ms == pytest.approx(100.0)
+
     def test_samples_are_tracked_per_operation(self) -> None:
         """两个操作的样本互不混计."""
         metrics, _ = _metrics()

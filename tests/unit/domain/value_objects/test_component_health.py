@@ -105,6 +105,12 @@ class TestComponentProbeResult:
             _result(latency_ms=-0.1, status=HealthStatus.UNHEALTHY, detail="check_failed")
         assert exc_info.value.code == "EXCEPTION_242"
 
+    def test_nan_latency_raises(self) -> None:
+        """NaN 耗时抛 242（not (x >= 0) 的写法拒得掉 NaN——NaN 与任何比较都为假）."""
+        with pytest.raises(EntityValidationError, match="latency_ms") as exc_info:
+            _result(latency_ms=float("nan"), status=HealthStatus.UNHEALTHY, detail="check_failed")
+        assert exc_info.value.code == "EXCEPTION_242"
+
     def test_healthy_without_latency_raises(self) -> None:
         """healthy 必须带耗时（探测完成即有测得值）."""
         with pytest.raises(EntityValidationError, match="latency_ms"):

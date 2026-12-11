@@ -599,25 +599,30 @@ class TestListAll:
         ``Agent`` 实体不校验这些字段——漂移条目若穿出：``name`` 非 str 要到响应模型的字符串校验处才令整个
         仪表盘 422；无时区时间戳与正常条目混排时排序键不可比、单条时 DTO 的带时区守卫抛 242——都令
         ``agents`` 整段降级（违背「不因一条坏数据让整段失败」）。日志只含键与异常类名。
+
+        夹具取三条漂移条目配 ``limit=1``：漂移条目不占名额 → 三条都被检查、各留一条警告、返回空列表
+        （与枚举顺序无关——端口契约不约定返回顺序；若漂移条目占了名额，循环在第一条后即停）。
         """
         from src.infrastructure.utils import json_dumps, json_loads
 
-        drifted_key = build_key("agent", str(uuid.uuid4()))
-        healthy = _make_agent()
-        drifted = json_loads(_stored(healthy))
-        drifted["agent_id"] = str(uuid.uuid4())
-        drifted[field] = value
-        values = {drifted_key: json_dumps(drifted), build_key("agent", str(healthy.agent_id)): _stored(healthy)}
+        template = json_loads(_stored(_make_agent()))
+        values: dict[str, str | None] = {}
+        for _ in range(3):
+            drifted = dict(template)
+            drifted["agent_id"] = str(uuid.uuid4())
+            drifted[field] = value
+            values[build_key("agent", drifted["agent_id"])] = json_dumps(drifted)
+        drifted_keys = tuple(values)
         repo, _, _ = _make_listing_repo(values)
 
         with caplog.at_level(logging.WARNING, logger="src.infrastructure.storage.redis.redis_agent_repository"):
             listed = await repo.list_all(limit=1)
 
-        assert [str(agent.agent_id) for agent in listed] == [str(healthy.agent_id)], "漂移条目跳过且不占 limit 名额"
+        assert listed == [], "漂移条目不占 limit 名额——名额不会被漂移条目消耗"
         warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
-        assert len(warnings) == 1
-        assert drifted_key in warnings[0].getMessage()
-        assert "TypeError" in warnings[0].getMessage()
+        assert len(warnings) == 3
+        assert all("TypeError" in record.getMessage() for record in warnings)
+        assert {key for key in drifted_keys if any(key in record.getMessage() for record in warnings)} == set(drifted_keys)
 
     async def test_expired_key_is_skipped_silently(self, caplog: pytest.LogCaptureFixture) -> None:
         """hget 得 None（键在扫描后过期）静默跳过、不计损坏、不记日志."""

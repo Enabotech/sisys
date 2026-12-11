@@ -60,6 +60,7 @@ def build_app(resolve: Callable[[str], Any]) -> typer.Typer:
 
         退出码恒 0——系统状态经输出表达，脚本判定请解析 --format json 的 status。检索延迟、缓存命中与
         异常计数是进程本地状态：独立进程的本命令里恒为空态值（样本 0、分位数 null、计数 0），available 仍为 true。
+        outbox_oldest_pending_age_seconds 超过 300 秒（outbox_stale_seconds 的缺省值）即令 status 降级。
         """
         ctx = CommandContext(
             command="system monitor",

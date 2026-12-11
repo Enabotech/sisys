@@ -388,6 +388,21 @@ class TestSystemMonitorCommand:
 
         assert summary["agents_failed"] == "3"
 
+    def test_summary_treats_a_missing_pending_key_as_zero(self) -> None:
+        """发件箱无 pending 行时 ``counts_by_status`` 不含该键（DTO 口径：只含实际出现的状态键）——摘要取 0."""
+        snapshot = _snapshot()
+        object.__setattr__(
+            snapshot.events, "outbox", OutboxBacklog(counts_by_status={"published": 4}, oldest_pending_age_seconds=None)
+        )
+        app, _ = _build_app(_StubUseCase(snapshot))
+
+        result = runner.invoke(app, ["monitor", "--format", "table"])
+
+        assert result.exit_code == 0, result.output
+        summary = {row[0]: row[1] for row in _table_rows(result.stdout)[1:]}
+        assert summary["outbox_pending"] == "0"
+        assert summary["outbox_oldest_pending_age_seconds"] == "None"
+
     def test_summary_values_on_a_degraded_snapshot(self) -> None:
         """降级快照：降级段形如「段名=码」、不健康组件以逗号分隔、段或子源不可用时数值取 None（不冒充 0）."""
         app, _ = _build_app(_StubUseCase(_snapshot(degraded=True)))
