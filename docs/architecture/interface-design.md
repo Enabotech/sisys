@@ -1910,6 +1910,10 @@ async def execute_tool(tool_id: str, input_data: Dict):
   存在 failed 的 Agent、活跃会话达上限、检索 P95 超目标、死信待处理、最老待发布行超过 300 秒、任一段降级）→ `degraded`。
 - Trace 输出：根 span `health_dashboard` + 每组件一个 `health.probe` + 每段一个 `health.section.<段名>`
   （属性键登记 `SpanNames`/`SpanAttributeKeys`，复用 Story 5.7 的追踪端口；追踪未启用时仪表盘照常返回）。
+- 时间预算：数据段读取受 2 秒预算约束（`DashboardPolicy.section_timeout_seconds`——与探测预算同源）；依赖挂起
+  （冻结、网络黑洞）时同样按段降级（`error_code` 为 `UNCODED:TimeoutError`），快照在预算内返回；`events` 段的
+  PostgreSQL 子源读共享同一截止时刻，进程内的异常计数子源不占预算。
+- 并发闸：评估分数读取的并发闸是进程级、按事件循环分的——同一循环内跨请求合计不超过 8 路，不是每次构建各留一份额度。
 - 进程本地口径：`latency`、`cache` 与 `events.exceptions` 是处理该请求的进程的本地状态——多副本部署下各副本数字不同。
 - 告警类指标（Token 超预算、LLM 调用延迟 P95、成本节省比率）不在仪表盘内（拉取式、不含告警）。
 

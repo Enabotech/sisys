@@ -432,9 +432,15 @@ _LISTING_VALUES: dict[str, str | None] = {}
 
 
 def _make_listing_repo(
-    values: Mapping[str, str | None], *, scan_error: Exception | None = None
+    values: Mapping[str, str | None],
+    *,
+    scan_error: Exception | None = None,
+    scan_keys: list[str] | None = None,
 ) -> tuple[RedisAgentRepository, AsyncMock, list[_HgetPipelineStub]]:
-    """构造枚举用仓储：raw_client 替身的 scan_iter 产出 values 的键、pipeline 返回对应原始值."""
+    """构造枚举用仓储：raw_client 替身的 scan_iter 产出 values 的键、pipeline 返回对应原始值.
+
+    scan_keys 给定时改用其指定的键序列（可含重复键——模拟 SCAN 在 rehash 期间返回重复元素）。
+    """
     import redis.asyncio as aioredis
 
     _LISTING_VALUES.clear()
@@ -445,7 +451,7 @@ def _make_listing_repo(
         _SCAN_CALLS.append({"match": match, "count": count})
         if scan_error is not None:
             raise scan_error
-        for key in values:
+        for key in scan_keys if scan_keys is not None else list(values):
             yield key
 
     pipes: list[_HgetPipelineStub] = []
@@ -508,6 +514,21 @@ class TestListAll:
         assert len(pipes) == 1
         assert [op for op, _ in pipes[0].operations] == ["hget", "hget", "hget"]
         assert all(args[1] == "latest" for _, args in pipes[0].operations)
+
+    async def test_duplicate_keys_returned_by_scan_are_read_once(self) -> None:
+        """SCAN 在键空间 rehash 期间可返回重复键（redis-py 的 scan_iter 不去重）：重复键只读一次，条目与计数不重复."""
+        first = _make_agent()
+        second = _make_agent(status=AgentStatus.FAILED, failure_reason="x")
+        key_first, key_second = build_key("agent", str(first.agent_id)), build_key("agent", str(second.agent_id))
+        repo, _, pipes = _make_listing_repo(
+            {key_first: _stored(first), key_second: _stored(second)},
+            scan_keys=[key_first, key_second, key_first],
+        )
+
+        listed = await repo.list_all()
+
+        assert sorted(str(agent.agent_id) for agent in listed) == sorted([str(first.agent_id), str(second.agent_id)])
+        assert [op for op, _ in pipes[0].operations] == ["hget", "hget"], "重复键不应再入 pipeline"
 
     @pytest.mark.parametrize("limit", [0, -1, 1001, 1.5, True, "5"])
     async def test_limit_out_of_range_raises_242(self, limit: Any) -> None:

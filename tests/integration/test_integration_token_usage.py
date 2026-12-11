@@ -25,7 +25,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import URL, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from src.domain.ports.token_usage_ledger import TokenUsageQuery
@@ -144,13 +144,15 @@ class _LedgerHarness:
         return build_llm_usage_recorder(_Ports())
 
     async def cleanup(self) -> None:
-        """按本用例登记的模型名定向删除（rowcount 断言防静默 0 行假绿）。"""
-        if self.models:
-            async with self.engine.begin() as connection:
-                await connection.execute(
-                    text("DELETE FROM token_usage_log WHERE model = ANY(:models)"), {"models": self.models}
-                )
-        await self.engine.dispose()
+        """按本用例登记的模型名定向删除（登记了模型名但未写入行的用例删除 0 行属正常）；无论删除成败都释放引擎."""
+        try:
+            if self.models:
+                async with self.engine.begin() as connection:
+                    await connection.execute(
+                        text("DELETE FROM token_usage_log WHERE model = ANY(:models)"), {"models": self.models}
+                    )
+        finally:
+            await self.engine.dispose()
 
 
 @pytest.fixture
@@ -159,7 +161,14 @@ async def ledger(ensure_alembic_migration: None, pg_config: Any) -> AsyncIterato
     from src.infrastructure.storage.postgresql.repository.token_usage_ledger_repository import PostgreSQLTokenUsageLedger
 
     engine = create_async_engine(
-        f"postgresql+asyncpg://{pg_config.username}:{pg_config.password}@{pg_config.host}:{pg_config.port}/{pg_config.database}"
+        URL.create(
+            "postgresql+asyncpg",
+            username=pg_config.username,
+            password=pg_config.password,
+            host=pg_config.host,
+            port=int(pg_config.port),
+            database=pg_config.database,
+        )
     )
     repository = PostgreSQLTokenUsageLedger(session_factory=async_sessionmaker(engine))
     harness = _LedgerHarness(engine, repository)

@@ -2,7 +2,7 @@
 
 验证 SlidingWindowLatencyMetrics 的记录与分位数读取、窗口滑出、样本上限截断、时钟注入、入参校验（242）、
 Prometheus 直方图（桶边界等于 Histogram.DEFAULT_BUCKETS、其有限部分与 OTel semconv 的 14 个边界逐值相等）、
-并发线程记录无丢失、度量自身故障隔离。
+并发线程记录无丢失、直方图延迟构造只发生一次、样本时刻与读钟顺序一致、度量自身故障隔离。
 
 Run with:
     poetry run pytest tests/unit/infrastructure/monitoring/test_latency_metrics.py -v
@@ -10,8 +10,11 @@ Run with:
 
 from __future__ import annotations
 
+import itertools
 import logging
 import threading
+import time
+from typing import Any
 
 import pytest
 from prometheus_client import CollectorRegistry, Histogram
@@ -19,6 +22,7 @@ from prometheus_client import CollectorRegistry, Histogram
 from src.domain.exceptions import EntityValidationError
 from src.domain.ports.latency_metrics import LatencyMetricsPort, LatencyOperations
 from src.domain.value_objects.latency import LatencyWindow
+from src.infrastructure.monitoring import latency_metrics as latency_metrics_module
 from src.infrastructure.monitoring.latency_metrics import (
     HISTOGRAM_BUCKETS,
     HISTOGRAM_NAME,
@@ -294,6 +298,82 @@ class TestConcurrency:
             stop.set()
             thread.join()
         assert not errors, errors
+
+    def test_histogram_is_constructed_once_under_concurrent_first_records(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """直方图的延迟构造在锁内双检：多线程首次并发 record 只构造一次.
+
+        锁外构造时各线程各自向注册表登记、败者抛 Duplicated timeseries 被吞——丢一次观测并记一条误报告警。
+        """
+        registry = CollectorRegistry()
+        constructions: list[int] = []
+        real_histogram = latency_metrics_module.Histogram
+
+        def _slow_histogram(*args: Any, **kwargs: Any) -> Histogram:
+            constructions.append(1)
+            time.sleep(0.005)  # 拉长构造窗口，令并发线程重叠
+            return real_histogram(*args, **kwargs)
+
+        monkeypatch.setattr(latency_metrics_module, "Histogram", _slow_histogram)
+        metrics, _ = _metrics(registry=registry)
+        barrier = threading.Barrier(8)
+
+        def _worker() -> None:
+            barrier.wait()
+            metrics.record(_HYBRID, 0.01)
+
+        threads = [threading.Thread(target=_worker) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert sum(constructions) == 1, f"直方图应只构造一次: {sum(constructions)}"
+        assert metrics.snapshot(_HYBRID).sample_count == 8
+        assert registry.get_sample_value(f"{HISTOGRAM_NAME}_count", {"operation": _HYBRID}) == 8.0
+
+    def test_sample_timestamps_follow_the_clock_call_order(self) -> None:
+        """时钟在锁内读取：样本时刻与入窗顺序一致（锁外读钟可令 deque 时刻非单调——窗口逐出依赖单调）.
+
+        构造：首个读到钟的线程在读钟之后让出，直到另一线程完成一次 record（带超时——修复后该线程持锁等待，
+        另一线程阻塞在锁上，超时后才轮到它读钟）。两条样本的时刻因此为 0.0 与 1.0：锁内读钟时入窗顺序即
+        时刻顺序；锁外读钟时先读钟者后入窗，deque 为 [1.0, 0.0]。以「cutoff 落在两时刻之间」的快照分辨。
+        """
+        second_recorded = threading.Event()
+        state: dict[str, float] = {"now": 50.0}
+        sequence = itertools.count()
+        sequence_lock = threading.Lock()
+
+        def _clock() -> float:
+            with sequence_lock:
+                index = next(sequence)
+            if index == 0:
+                second_recorded.wait(timeout=1.0)
+                return 0.0
+            if index == 1:
+                return 1.0
+            return state["now"]
+
+        metrics = SlidingWindowLatencyMetrics(
+            LatencyWindow(window_seconds=_WINDOW_SECONDS, max_samples=16),
+            registry=CollectorRegistry(),
+            clock=_clock,
+        )
+        barrier = threading.Barrier(2)
+
+        def _worker() -> None:
+            barrier.wait()
+            metrics.record(_HYBRID, 0.01)
+            second_recorded.set()
+
+        threads = [threading.Thread(target=_worker) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        # cutoff = 600.5 − 600 = 0.5：只逐出时刻 0.0 的样本；时刻非单调时 0.0 排在 1.0 之后而逐不出
+        state["now"] = _WINDOW_SECONDS + 0.5
+        assert metrics.snapshot(_HYBRID).sample_count == 1
 
 
 class TestFaultIsolation:

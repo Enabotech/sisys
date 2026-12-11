@@ -12,14 +12,16 @@
 依次关闭四个连接管理器并 dispose PG 引擎（被驱逐的池不随驱逐显式关闭）。
 
 events 段读面（Task 5C，真实 PG）：组合根装配的 ``outbox_repo`` 与 ``dead_letter_queue`` 恒注入 session_factory——
-三个运维读不并入请求事务（未提交行不可见；唯一的替身是一个只用于证明「零调用」的哨兵请求 session，不替换任何
-行为）；已提交的待发布行与死信行读数可见；空库（表缺失）与未监听端口两种失败形态包装 StorageError；迁移 020
-在位。读面读的是共享库的已提交数据——断言一律取相对增量或本用例独有的锚（清理按事件 ID 精确定向删除）。
+三个运维读不并入请求事务（未提交行不可见；以手写哨兵请求 session 证明「零调用」——不引用替身库、不替换任何行为）；
+已提交的待发布行与死信行读数可见；空库（表缺失）与未监听端口两种失败形态包装 StorageError；迁移 020
+在位。读面读的是共享库的已提交数据——不对共享表断言精确增量：增量一律取「不少于」并以本用例独有的事件 ID
+定位条目（清理按事件 ID 精确定向删除）。
 
 全量装配下的性能与并发（Task 10）：20 路并发全部 2xx 且连接无泄漏（PG 池检出回基线、Redis 池可取满）；预热 5 次、
 串行采样 50 次的 P95 小于 500ms × 并行因子（需六个组件可达——动态跳过）；单次构建对 PostgreSQL 的业务查询恰 4 次
 （SQLAlchemy 的 ``before_cursor_execute`` 事件钩子计数——挂在 ``engine.sync_engine`` 上，天然覆盖全部独立短会话）；
-三类断链的段降级与状态推导；经网关的 401 / 403 / 200。
+三类断链的段降级与状态推导；黑洞型 PostgreSQL（进程内只接受不响应的监听器——代码审查 Round 1）下数据段读取
+被段预算判降级、构建在预算内返回且连接无泄漏；经网关的 401 / 403 / 200。
 
 Run with:
     poetry run pytest tests/integration/test_integration_health_dashboard.py -v
@@ -37,8 +39,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
-from unittest import mock
+from typing import Any, cast
 from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
@@ -409,8 +410,9 @@ class TestAgentEnumerationIntegration:
 
             assert {str(agent.agent_id) for agent in agents} <= listed_ids
             assert str(expiring.agent_id) not in listed_ids
-            failed = next(agent for agent in listed if agent.status == AgentStatus.FAILED)
-            assert failed.failure_reason == "集成构造的失败原因"
+            # 按本用例的 agent_id 定位——共享键空间里可有其他场景写入的 failed Agent（验收文件与本组可并行）
+            failed = next(agent for agent in listed if agent.agent_id == agents[2].agent_id)
+            assert failed.status is AgentStatus.FAILED and failed.failure_reason == "集成构造的失败原因"
 
         _shared_loop().run_until_complete(_scenario())
 
@@ -457,6 +459,12 @@ def _targeted_delete(statement: str, event_ids: list[UUID]) -> Callable[[], Awai
             await session.execute(text(statement), {"ids": event_ids})
 
     return _run
+
+
+async def _scalar_int(statement: str, params: dict[str, Any]) -> int:
+    """标量查询助手——以本用例独有的事件 ID 定向计数（不对共享表做全局精确计数）."""
+    async with get_resolver().resolve("session_factory")() as session:
+        return int(await session.scalar(text(statement), params))
 
 
 async def _create_empty_database(name: str) -> None:
@@ -509,10 +517,24 @@ async def _reads_bypass_request_transaction() -> None:
     assert counts_during == await repository.count_by_status(), "回滚后的计数应与请求事务期间的读数一致"
 
 
+class _UntouchedSession:
+    """手写哨兵请求 session（集成测试不引用替身库）：任何成员取值都返回「记账即抛错」的可调用."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        def _forbidden(*args: Any, **kwargs: Any) -> Any:
+            self.calls.append(name)
+            raise AssertionError(f"读面触碰了请求 session: {name}")
+
+        return _forbidden
+
+
 async def _sentinel_request_session() -> dict[str, Any]:
-    """预置哨兵请求 session 后依次调用三个读面（哨兵只证明「零调用」，不替换任何行为）."""
-    sentinel = mock.AsyncMock(spec=AsyncSession)
-    token = set_session(sentinel)
+    """预置手写哨兵请求 session 后依次调用三个读面（哨兵只证明「零调用」，不替换任何行为）."""
+    sentinel = _UntouchedSession()
+    token = set_session(cast(AsyncSession, sentinel))
     try:
         repository = get_resolver().resolve("outbox_repo")
         queue = get_resolver().resolve("dead_letter_queue")
@@ -521,12 +543,15 @@ async def _sentinel_request_session() -> dict[str, Any]:
         pending = await queue.count_pending()
     finally:
         reset_session(token)
-    assert sentinel.method_calls == [], f"读面触碰了请求 session: {sentinel.method_calls!r}"
+    assert sentinel.calls == [], f"读面触碰了请求 session: {sentinel.calls!r}"
     return {"counts": counts, "oldest": oldest, "pending": pending}
 
 
 async def _committed_backlog_rows(state: dict[str, Any]) -> None:
-    """后台路径提交的两条待发布行：pending 计数 +2，最老待发布时间是本用例的锚."""
+    """后台路径提交的两条待发布行：pending 计数不少于 +2（本用例两行可定位且均为 pending），最老待发布时间是本用例的锚.
+
+    共享表的增量断言取「不少于」——并行回归下其他 worker 会并发写入或清理发件箱行，精确增量会偶红。
+    """
     repository = get_resolver().resolve("outbox_repo")
     older = _backlog_event(_BACKLOG_ANCHOR)
     newer = _backlog_event(_BACKLOG_ANCHOR + timedelta(minutes=5))
@@ -538,13 +563,20 @@ async def _committed_backlog_rows(state: dict[str, Any]) -> None:
         # 无请求 session → 经注入的工厂走独立会话提交（后台/CLI 写路径）
         await repository.save(event)
     after = await repository.count_by_status()
+    own_pending = await _scalar_int(
+        "SELECT count(*) FROM event_outbox WHERE event_id = ANY(:ids) AND status = 'pending'", {"ids": event_ids}
+    )
 
-    assert after.get("pending", 0) - before.get("pending", 0) == 2, f"pending 计数应 +2: {before} -> {after}"
+    assert own_pending == 2, "本用例提交的两行应已落库且均为 pending"
+    assert after.get("pending", 0) - before.get("pending", 0) >= 2, f"pending 增量应不少于 2: {before} -> {after}"
     assert await repository.oldest_pending_at() == _BACKLOG_ANCHOR, "最老待发布时间应为本用例钉在 2001 年的行"
 
 
 async def _dead_letter_rows(state: dict[str, Any]) -> None:
-    """入队两条死信后 count_pending +2；其中一条被处理后只计 +1（只数 pending）；条目可经既有读方法定位."""
+    """入队两条死信后 count_pending 不少于 +2；其中一条被处理后本用例只剩 1 条 pending（只数 pending）；条目可经既有读方法定位.
+
+    共享表的增量断言取「不少于」——并行回归下其他 worker 会并发入队或处置死信，精确增量会偶红。
+    """
     factory = get_resolver().resolve("session_factory")
     queue = get_resolver().resolve("dead_letter_queue")
     events = [_backlog_event(_BACKLOG_ANCHOR + timedelta(minutes=index)) for index in range(2)]
@@ -557,14 +589,18 @@ async def _dead_letter_rows(state: dict[str, Any]) -> None:
             # 写侧仍取请求 session（消费基建归专项）——在独立会话上下文内入队
             await queue.enqueue(event, "dashboard-integration")
     after_enqueue = await queue.count_pending()
-    assert after_enqueue - before == 2, f"入队后待处理死信应 +2: {before} -> {after_enqueue}"
+    assert after_enqueue - before >= 2, f"入队后待处理死信应不少于 +2: {before} -> {after_enqueue}"
 
     async with session_context(factory):
         entries = await queue.get_by_status("pending", limit=1000)
         own_entries = [entry for entry in entries if entry.event_id in set(event_ids)]
         assert len(own_entries) == 2, "入队的死信应可经 get_by_status 定位"
         await queue.mark_action_taken(own_entries[0].id, "dashboard-integration-processed")
-    assert await queue.count_pending() - before == 1, "一条被处理后待处理死信应只计 +1（只数 pending）"
+        own_pending_after = [
+            entry for entry in await queue.get_by_status("pending", limit=1000) if entry.event_id in set(event_ids)
+        ]
+    assert len(own_pending_after) == 1, "本用例一条被处置后应只剩 1 条 pending（只数 pending）"
+    assert await queue.count_pending() - before >= 1, f"处置一条后待处理死信应不少于 +1: 基线 {before}"
 
 
 async def _failure_shapes(state: dict[str, Any]) -> None:
@@ -1082,6 +1118,8 @@ class TestDashboardBrokenChain:
         tokens 段与 events 的发件箱 / 死信两个子源降级且异常码为 EXCEPTION_103；异常计数子源（进程内）不受影响；
         PostgreSQL 组件照常 healthy（探活语句成功——SQL 级错误不是组件宕机）.
         """
+        # 状态断言隐含「其余组件健康」——环境里任一组件不可达时跳过而非红
+        _require_six_components()
         database = f"sisys_dash_sqlerr_{uuid4().hex[:8]}"
         _shared_loop().run_until_complete(_create_empty_database(database))
         _register_cleanup(dashboard_env, lambda: _drop_database(database))
@@ -1130,6 +1168,77 @@ class TestDashboardBrokenChain:
         rabbitmq = next(item for item in dashboard.components.items if item.name == "rabbitmq")
         assert rabbitmq.critical is True and rabbitmq.status is HealthStatus.UNHEALTHY
         assert dashboard.status is HealthStatus.UNHEALTHY
+
+
+async def _start_tarpit() -> tuple[asyncio.AbstractServer, int, set[asyncio.StreamWriter]]:
+    """起黑洞型监听器：只接受连接、读走对端字节、永不回应（返回服务器、端口与已接入连接的登记表）.
+
+    端口由 ``start_server`` 分配并全程持有——不存在「绑定后释放再复用」的竞态；主机显式取回环。
+    """
+    writers: set[asyncio.StreamWriter] = set()
+
+    async def _hold(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writers.add(writer)
+        try:
+            while await reader.read(4096):
+                pass
+        except Exception:
+            pass
+        finally:
+            writers.discard(writer)
+
+    server = await asyncio.start_server(_hold, "127.0.0.1", 0)
+    bound = server.sockets
+    assert bound, "监听器应已绑定"
+    return server, int(bound[0].getsockname()[1]), writers
+
+
+async def _close_tarpit(server: asyncio.AbstractServer, writers: set[asyncio.StreamWriter]) -> None:
+    """收尾：显式关闭各连接后关监听器（Python 3.11 的 ``Server.wait_closed`` 不等处理器结束）."""
+    for writer in list(writers):
+        writer.close()
+    server.close()
+    await server.wait_closed()
+
+
+class TestDashboardFrozenDependency:
+    """挂起型故障（依赖冻结、网络黑洞）下仪表盘仍可用——数据段读取受段预算约束（代码审查 Round 1，DC-26）."""
+
+    def test_frozen_postgres_is_bounded_by_the_section_budget(
+        self, dashboard_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """黑洞型 PostgreSQL（TCP 接受但不响应）：构建在预算内返回.
+
+        ``tokens`` 段与 ``events`` 的两个 PG 子源降级且异常码 ``UNCODED:TimeoutError``、异常计数子源仍在；
+        postgresql 组件 ``detail == "timeout"``（探测预算）；构建后 PG 池检出数回到基线（取消后无连接泄漏）。
+        """
+        from src.domain.ports.component_probe import DEFAULT_PROBE_TIMEOUT_SECONDS
+        from src.domain.value_objects.health_status import HealthStatus
+
+        server, port, writers = _shared_loop().run_until_complete(_start_tarpit())
+        # 清理登记先于断言——用例失败也关闭监听器
+        _register_cleanup(dashboard_env, lambda: _close_tarpit(server, writers))
+        monkeypatch.setenv("POSTGRES_HOST", "127.0.0.1")
+        monkeypatch.setenv("POSTGRES_PORT", str(port))
+        _clear_resolver_caches()
+
+        started = time.monotonic()
+        dashboard = _shared_loop().run_until_complete(
+            asyncio.wait_for(get_resolver().resolve("health_dashboard_use_case").execute(), timeout=10.0)
+        )
+        elapsed = time.monotonic() - started
+
+        # 六段与六探测并发：上界取探测预算与段预算的较大者加余量（写和值会放过串行结构）
+        assert elapsed < DEFAULT_PROBE_TIMEOUT_SECONDS + 3.0, f"构建应在预算量级内返回: {elapsed:.2f}s"
+        assert dashboard.tokens.available is False and dashboard.tokens.error_code == "UNCODED:TimeoutError"
+        assert dashboard.events.available is True and dashboard.events.degraded is True
+        assert dashboard.events.outbox is None and dashboard.events.dead_letters_pending is None
+        assert dashboard.events.exceptions is not None, "进程内的异常计数子源不应被 PG 挂起拖累"
+        assert dashboard.events.error_code == "UNCODED:TimeoutError"
+        postgresql = next(item for item in dashboard.components.items if item.name == "postgresql")
+        assert postgresql.status is HealthStatus.UNHEALTHY and postgresql.detail == "timeout"
+        assert dashboard.status is HealthStatus.UNHEALTHY
+        assert _pg_checked_out() == 0, "段预算取消后独立会话的连接应全部归还"
 
 
 class TestDashboardAccessGate:

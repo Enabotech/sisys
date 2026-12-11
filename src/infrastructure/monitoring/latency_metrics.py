@@ -75,10 +75,10 @@ class SlidingWindowLatencyMetrics(LatencyMetricsPort):
             EntityValidationError: operation 为空或 duration_seconds 为负
         """
         ensure_valid_sample(operation, duration_seconds)
-        recorded_at = self._clock()
         with self._lock:
+            # 时钟在锁内读取：样本时刻与入窗顺序一致（窗口逐出依赖 deque 时刻单调）
             samples = self._samples.setdefault(operation, deque())
-            samples.append((recorded_at, duration_seconds))
+            samples.append((self._clock(), duration_seconds))
             while len(samples) > self._window.max_samples:
                 samples.popleft()
         self._observe(operation, duration_seconds)
@@ -128,17 +128,24 @@ class SlidingWindowLatencyMetrics(LatencyMetricsPort):
     def _observe(self, operation: str, duration_seconds: float) -> None:
         """观测到 Prometheus 直方图（度量自身故障只记 WARNING，不外溢到调用方）。"""
         try:
-            if self._histogram is None:
-                # registry 未指定即 Prometheus 默认 REGISTRY——不能把 None 原样传给 Histogram：
-                # 锁定版客户端对显式 None 的语义是「不注册」，直方图将不出现在指标端点
-                self._histogram = Histogram(
-                    HISTOGRAM_NAME,
-                    HISTOGRAM_DESCRIPTION,
-                    labelnames=(HISTOGRAM_LABEL,),
-                    registry=self._registry if self._registry is not None else REGISTRY,
-                    buckets=HISTOGRAM_BUCKETS,
-                )
-            self._histogram.labels(**{HISTOGRAM_LABEL: operation}).observe(duration_seconds)
+            histogram = self._histogram
+            if histogram is None:
+                with self._lock:
+                    histogram = self._histogram
+                    if histogram is None:
+                        # 延迟构造在锁内双检：锁外构造时多线程首次并发记录会各自向注册表登记，
+                        # 败者抛 Duplicated timeseries 被吞——丢一次观测并记一条误报告警
+                        # registry 未指定即 Prometheus 默认 REGISTRY——不能把 None 原样传给 Histogram：
+                        # 锁定版客户端对显式 None 的语义是「不注册」，直方图将不出现在指标端点
+                        histogram = Histogram(
+                            HISTOGRAM_NAME,
+                            HISTOGRAM_DESCRIPTION,
+                            labelnames=(HISTOGRAM_LABEL,),
+                            registry=self._registry if self._registry is not None else REGISTRY,
+                            buckets=HISTOGRAM_BUCKETS,
+                        )
+                        self._histogram = histogram
+            histogram.labels(**{HISTOGRAM_LABEL: operation}).observe(duration_seconds)
         except Exception as error:
             logger.warning(
                 "延迟直方图观测失败（度量自身故障不影响主链）: operation=%s error=%s: %s",

@@ -412,10 +412,6 @@ class TestComponentHealthProbesPort:
         assert expected < DEFAULT_PROBE_TIMEOUT_SECONDS
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
-
-
 class TestHealthDashboardWiring:
     """聚合服务与用例的接线（Task 6E 增量：工厂依赖名 getsource 锚 + resolve 可达 + 私有依赖内省锚）。"""
 
@@ -550,3 +546,7 @@ class TestSystemCliConsumption:
         assert result.exit_code == 0, result.output
         assert json_module.loads(result.stdout)["port"] == port
         assert calls == []
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

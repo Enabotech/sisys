@@ -56,13 +56,20 @@ class ComponentProbeResult:
     detail: str | None
 
     def __post_init__(self) -> None:
-        """校验耗时非负与「健康即有耗时且无失败类别」，违例抛 EntityValidationError."""
+        """校验状态类型、耗时非负与「健康即有耗时且无失败类别；不健康必带失败类别」，违例抛 EntityValidationError."""
+        # status 必须是枚举成员：str, Enum 混入语义下裸字符串与成员相等且同哈希，却被 is 比较放过
+        # （状态推导按 is 判不健康——裸字符串 "unhealthy" 会被判成健康）
+        if not isinstance(self.status, HealthStatus):
+            raise EntityValidationError(
+                message=f"status must be a HealthStatus member: {self.status!r}",
+                context={"entity": "ComponentProbeResult", "field": "status"},
+            )
         if self.latency_ms is not None and not (self.latency_ms >= 0):
             raise EntityValidationError(
                 message=f"latency_ms must be non-negative: {self.latency_ms!r}",
                 context={"entity": "ComponentProbeResult", "field": "latency_ms"},
             )
-        if self.status == HealthStatus.HEALTHY:
+        if self.status is HealthStatus.HEALTHY:
             if self.latency_ms is None:
                 raise EntityValidationError(
                     message="latency_ms must not be None when status is healthy",
@@ -73,6 +80,11 @@ class ComponentProbeResult:
                     message="detail must be None when status is healthy",
                     context={"entity": "ComponentProbeResult", "field": "detail"},
                 )
+        elif self.detail is None:
+            raise EntityValidationError(
+                message="detail must be the failure category when status is unhealthy",
+                context={"entity": "ComponentProbeResult", "field": "detail"},
+            )
 
 
 #: 六个基础设施组件（固定顺序；postgresql / redis / rabbitmq 为关键组件）

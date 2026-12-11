@@ -650,11 +650,11 @@ class LitellmLLMClient(LLMClientPort):
                 response_summary=str(response)[:200],
             ) from e
 
+        # 成功 → 先通知熔断器（API 调用已成功；入账等待期间被取消时不得漏记成功）
+        self._circuit_breaker.on_success()
+
         # 用量捕获：解析成功后入账（入账失败不影响返回值）
         await self._record_usage(llm_response, cfg, call_kind="generate", started=started)
-
-        # 成功 → 通知熔断器
-        self._circuit_breaker.on_success()
         return llm_response
 
     async def structured_generate(
@@ -788,12 +788,13 @@ class LitellmLLMClient(LLMClientPort):
                 model=llm_response.model,
             )
 
+        # API 响应解析成功 → 先通知熔断器（与 generate() 路径一致）
+        # Schema 转换失败是独立的业务逻辑错误，不应回滚 API 调用的成功记录；
+        # 入账等待期间被取消时也不得漏记成功
+        self._circuit_breaker.on_success()
+
         # 用量捕获：tool_json 重建之后、Schema 转换之前——用量已实际发生，入账不依赖 Schema 校验结果
         await self._record_usage(llm_response, cfg, call_kind="structured_generate", started=started)
-
-        # API 响应解析成功 → 通知熔断器（与 generate() 第 466 行一致）
-        # Schema 转换失败是独立的业务逻辑错误，不应回滚 API 调用的成功记录
-        self._circuit_breaker.on_success()
 
         # 第 5 步：尝试将解析结果转换为 Schema 对象（校验失败 fail-fast——多策略级联
         # 解析后仍失败即抛 LLMResponseError，本路径无重试；tenacity 重试仅包裹第 2 步 acompletion）

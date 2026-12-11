@@ -372,7 +372,8 @@ def _get_http_status(exc: DomainError) -> int:
     return _http_status_of(type(exc))
 
 
-#: 领域异常码的纯数字形态（占位码 EXCEPTION_000 / 1XX / 2XX / 3XX 不匹配）
+#: 领域异常码的纯数字形态——占位码 1XX / 2XX / 3XX 不匹配；根类占位码 EXCEPTION_000 能匹配，
+#: 它靠下方「只取类自身定义的码、不遍历根类」的规则排除（跨层未覆写 code 的子类同样不取继承来的码）
 _SERVER_ERROR_CODE_PATTERN = re.compile(r"EXCEPTION_\d+")
 
 

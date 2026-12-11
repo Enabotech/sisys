@@ -7,6 +7,9 @@
   ``CancelledError`` 透传、Agent 排序/截断/计数、评估读取、UTC 窗口推导、年龄的单时间锚派生、异常键拆码、
   服务端错误码求和、单次聚合查询与只读纪律
 - span 发射（根 span、探测子 span、分段子 span、无 tracer 来源的降级分支、写入失败不影响返回值）
+- 数据段读取的时间预算（挂起型故障按不可用降级、``events`` 段的子源级预算、组件段豁免）与进程级评估读取并发闸
+  （代码审查 Round 1——DC-26）；``DashboardPolicy`` 的构造期守卫、不可用段的 span 属性不写入、Agent 排序的
+  平局决胜与探测管线失败的兜底（代码审查 Round 1）
 
 基础端口以 ``AsyncMock(spec=Protocol)`` / ``MagicMock(spec=...)`` 替身，时钟注入（单元测试 Mock 端口）。
 
@@ -18,10 +21,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import FrozenInstanceError, dataclass, field
+from dataclasses import FrozenInstanceError, dataclass, field, fields
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, cast
@@ -45,6 +49,7 @@ from src.application.ports.health_dashboard import (
     ComponentsSection,
     EventsSection,
     ExceptionCounts,
+    HealthDashboard,
     LatencySection,
     LatencyStat,
     ModelTokenUsage,
@@ -53,7 +58,7 @@ from src.application.ports.health_dashboard import (
 )
 from src.application.services.health_dashboard_service import DashboardPolicy, HealthDashboardService, derive_system_health
 from src.domain.entities.agent import Agent, AgentRole, AgentStatus
-from src.domain.exceptions import StorageError
+from src.domain.exceptions import EntityValidationError, StorageError
 from src.domain.ports.agent_repository import AgentRepository
 from src.domain.ports.component_probe import DEFAULT_PROBE_TIMEOUT_SECONDS, ComponentProbePort
 from src.domain.ports.dead_letter_queue import DeadLetterQueue
@@ -176,25 +181,67 @@ def _derive(
 
 
 class TestDashboardPolicy:
-    """聚合策略的缺省值字面锁（缺省值即规格）."""
+    """聚合策略的缺省值字面锁与构造期守卫（缺省值即规格）."""
 
     def test_default_values(self) -> None:
-        """八个字段的缺省值逐项锁定；样本下限与探测预算与各自常量同源."""
+        """八个字段的缺省值逐项锁定；数据段预算与探测预算同源."""
         policy = DashboardPolicy()
         assert policy.probe_timeout_seconds == DEFAULT_PROBE_TIMEOUT_SECONDS == 2.0
+        assert policy.section_timeout_seconds == DEFAULT_PROBE_TIMEOUT_SECONDS
         assert policy.token_trend_hours == 24
         assert policy.max_agents == 200
         assert policy.agent_scan_limit == 1000
         assert policy.max_agent_sessions == 10
         assert policy.retrieval_p95_target_ms == 800.0
-        assert policy.min_samples_for_target == MIN_SAMPLES_FOR_TARGET == 20
         assert policy.outbox_stale_seconds == 300.0
+
+    def test_sample_threshold_has_a_single_source(self) -> None:
+        """样本下限只有一个真源（端口模块常量）——策略不设同名旋钮（它与 DTO 守卫硬编码的常量重复，改它只会冲突）."""
+        assert MIN_SAMPLES_FOR_TARGET == 20
+        assert "min_samples_for_target" not in {policy_field.name for policy_field in fields(DashboardPolicy)}
 
     def test_policy_is_frozen(self) -> None:
         """策略对象不可变（frozen dataclass 的赋值抛 FrozenInstanceError）."""
         policy: Any = DashboardPolicy()
         with pytest.raises(FrozenInstanceError):
             policy.max_agents = 1
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("token_trend_hours", 0),
+            ("token_trend_hours", 1.5),
+            ("token_trend_hours", True),
+            ("max_agents", 0),
+            ("agent_scan_limit", -5),
+            ("max_agent_sessions", 0),
+        ],
+    )
+    def test_count_fields_must_be_positive_integers(self, name: str, value: Any) -> None:
+        """计数字段为正整数（bool 排除）——违例在构造期抛 242，而不是首次请求时静默产出空趋势或恒降级."""
+        with pytest.raises(EntityValidationError) as exc_info:
+            DashboardPolicy(**{name: value})
+        assert exc_info.value.code == "EXCEPTION_242"
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("probe_timeout_seconds", 0),
+            ("probe_timeout_seconds", -1.0),
+            ("probe_timeout_seconds", float("nan")),
+            ("probe_timeout_seconds", float("inf")),
+            ("section_timeout_seconds", 0),
+            ("section_timeout_seconds", float("nan")),
+            ("outbox_stale_seconds", -1.0),
+            ("retrieval_p95_target_ms", -1.0),
+            ("retrieval_p95_target_ms", float("inf")),
+        ],
+    )
+    def test_duration_fields_must_be_finite_and_not_negative(self, name: str, value: Any) -> None:
+        """预算与阈值为正的有限数、P95 目标为非负有限数——违例在构造期抛 242."""
+        with pytest.raises(EntityValidationError) as exc_info:
+            DashboardPolicy(**{name: value})
+        assert exc_info.value.code == "EXCEPTION_242"
 
 
 # ===================================================================
@@ -520,6 +567,15 @@ def _probe(
     return probe
 
 
+def _malformed_probe(name: str) -> AsyncMock:
+    """违约的探测替身（component 属性合规、probe 返回 None——适配器契约之外的畸形结果）."""
+    spec = ComponentSpec(name=name, critical=name in _CRITICAL)
+    probe = AsyncMock(spec=ComponentProbePort)
+    probe.component = spec
+    probe.probe.return_value = None
+    return probe
+
+
 def _bucket(hour_start: datetime, calls: int, *, model: str = "m", route: str = "cloud", tokens: int = 100) -> TokenUsageBucket:
     """账本小时桶（每次调用 prompt 与 completion 各 tokens 个）."""
     return TokenUsageBucket(
@@ -659,8 +715,8 @@ def _section(dashboard: Any, name: str) -> Any:
 _DOWN = ConnectionError("down")
 
 
-def _break(stubs: _Stubs, name: str, error: BaseException = _DOWN) -> None:
-    """令指定数据源的下一次调用抛出（段级容错用例的统一注入点——方法型端口）.
+def _source_member(stubs: _Stubs, name: str) -> Any:
+    """取指定数据源在替身上的方法型成员（段级容错与挂起用例的统一注入点）.
 
     缓存指标是属性型端口，其失败不能经 side_effect 注入——须在装配前经 ``_make_stubs(cache_error=...)`` 给出。
     """
@@ -672,7 +728,44 @@ def _break(stubs: _Stubs, name: str, error: BaseException = _DOWN) -> None:
         "dead_letter": stubs.dead_letter_queue.count_pending,
         "exceptions": stubs.exception_metrics.collect_as_dict,
     }
-    members[name].side_effect = error
+    return members[name]
+
+
+def _break(stubs: _Stubs, name: str, error: BaseException = _DOWN) -> None:
+    """令指定数据源的下一次调用抛出（段级容错用例）."""
+    _source_member(stubs, name).side_effect = error
+
+
+def _hang(stubs: _Stubs, name: str, tracker: _Concurrency) -> None:
+    """令指定数据源挂起（永不返回——直到被段预算取消；在途标志在 finally 复位，用于证明内层协程确被取消）."""
+
+    async def _never(*args: Any, **kwargs: Any) -> None:
+        tracker.enter(name)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            tracker.leave()
+
+    _source_member(stubs, name).side_effect = _never
+
+
+async def _contended_builds(load: Callable[[str], Awaitable[Any]] | None = None) -> list[HealthDashboard]:
+    """足以令评估读取并发闸发生争用的两路并发构建（12 个 Agent——闸只在争用时绑定事件循环）.
+
+    缺省的评估读取返回该 Agent 的评估快照（分数 0.9）——闸不可用时读取会在取许可处抛错、分数落为 None，
+    「四个分数逐值在位」因此是「读取真的跑过」的判据。
+    """
+    agents = [_agent(updated_at=_NOW - timedelta(seconds=index)) for index in range(12)]
+    snapshots = {f"{EVALUATION_SESSION_PREFIX}{agent.agent_id}": _evaluation_snapshot(agent) for agent in agents}
+
+    async def _slow(session_id: str) -> Any:
+        await asyncio.sleep(0.01)
+        return snapshots[session_id]
+
+    service, stubs = _make_stubs()
+    stubs.agent_repository.list_all.return_value = agents
+    stubs.snapshot_repository.load.side_effect = load if load is not None else _slow
+    return list(await asyncio.gather(service.build_dashboard(), service.build_dashboard()))
 
 
 # ===================================================================
@@ -893,6 +986,18 @@ class TestComponentProbing:
 
         assert dashboard.components.items == () and dashboard.components.available is True
 
+    async def test_component_pipeline_failure_marks_every_component_unhealthy(self) -> None:
+        """探测管线自身失败（适配器违约——返回畸形结果）：六条 unhealthy 条目（失败类别取异常类名），不报绿."""
+        probes = tuple(_malformed_probe(name) for name in _COMPONENT_NAMES)
+        service, _ = _make_stubs(probes=probes)
+        dashboard = await service.build_dashboard()
+
+        assert [(item.name, item.critical, item.status, item.detail) for item in dashboard.components.items] == [
+            (name, name in _CRITICAL, HealthStatus.UNHEALTHY, "AttributeError") for name in _COMPONENT_NAMES
+        ]
+        assert all(item.latency_ms is None for item in dashboard.components.items)
+        assert dashboard.status is HealthStatus.UNHEALTHY
+
 
 # ===================================================================
 # Task 6C：段级容错
@@ -1074,6 +1179,65 @@ class TestSectionFaultTolerance:
 
 
 # ===================================================================
+# 代码审查 Round 1：数据段读取的时间预算（DC-26）
+# ===================================================================
+
+
+class TestSectionTimeBudget:
+    """挂起型故障按不可用降级：数据段读取受段预算约束，快照在预算内返回；组件段豁免、events 段按子源计."""
+
+    @pytest.mark.parametrize(("source", "section"), [("tokens", "tokens"), ("agents", "agents")])
+    async def test_hanging_source_times_out_as_a_degraded_section(
+        self, source: str, section: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """挂起的数据源被段预算判超时：该段不可用且异常码 UNCODED:TimeoutError，内层协程被取消，快照在预算内返回."""
+        service, stubs = _make_stubs(policy=DashboardPolicy(section_timeout_seconds=0.05))
+        tracker = _Concurrency()
+        _hang(stubs, source, tracker)
+        started = time.perf_counter()
+        with caplog.at_level(logging.WARNING, logger=_SERVICE_LOGGER):
+            dashboard = await asyncio.wait_for(service.build_dashboard(), timeout=2.0)
+        elapsed = time.perf_counter() - started
+
+        degraded = _section(dashboard, section)
+        assert degraded.available is False and degraded.degraded is True
+        assert degraded.error_code == "UNCODED:TimeoutError"
+        assert dashboard.build_degraded is True and dashboard.status is HealthStatus.DEGRADED
+        assert elapsed < 1.0, f"快照应在段预算量级内返回: {elapsed:.3f}s"
+        assert tracker.in_flight == 0, "挂起的内层协程应已被取消"
+        assert any("UNCODED:TimeoutError" in record.getMessage() for record in caplog.records)
+
+    async def test_hanging_outbox_read_spares_the_exception_counter(self, caplog: pytest.LogCaptureFixture) -> None:
+        """挂起的发件箱读耗尽 events 段预算：两个 PG 子源为 null，进程内的异常计数子源仍在（三子源各自容错）."""
+        service, stubs = _make_stubs(policy=DashboardPolicy(section_timeout_seconds=0.05))
+        tracker = _Concurrency()
+        _hang(stubs, "outbox", tracker)
+        with caplog.at_level(logging.WARNING, logger=_SERVICE_LOGGER):
+            dashboard = await asyncio.wait_for(service.build_dashboard(), timeout=2.0)
+
+        events = dashboard.events
+        assert events.outbox is None and events.dead_letters_pending is None
+        assert events.exceptions is not None
+        assert events.available is True and events.degraded is True
+        assert events.error_code == "UNCODED:TimeoutError"
+        assert tracker.in_flight == 0
+        stubs.dead_letter_queue.count_pending.assert_not_awaited()  # 预算耗尽后内层协程不启动
+        assert any("dead_letters" in record.getMessage() for record in caplog.records)
+
+    async def test_components_section_is_exempt_from_the_section_budget(self) -> None:
+        """组件段不受段预算包裹：探测预算与段预算等值且六探测挂起 → 仍得六个 timeout 条目（外层包裹会抢先取消 gather）."""
+        probes = tuple(_probe(name, delay=30.0) for name in _COMPONENT_NAMES)
+        policy = DashboardPolicy(probe_timeout_seconds=0.05, section_timeout_seconds=0.05)
+        service, _ = _make_stubs(probes=probes, policy=policy)
+        dashboard = await asyncio.wait_for(service.build_dashboard(), timeout=2.0)
+
+        assert [(item.name, item.detail) for item in dashboard.components.items] == [
+            (name, "timeout") for name in _COMPONENT_NAMES
+        ]
+        assert dashboard.status is HealthStatus.UNHEALTHY
+
+
+# ===================================================================
 # Task 6C：Agent 段
 # ===================================================================
 
@@ -1241,6 +1405,118 @@ class TestAgentsSection:
         assert 1 <= concurrency.peak <= 8, f"评估读取并发度应不超过 8: peak={concurrency.peak}"
         assert concurrency.in_flight == 0
 
+    async def test_evaluation_loads_are_bounded_across_concurrent_builds(self) -> None:
+        """进程级并发闸：同一事件循环内两路并发构建的评估读取合计在途峰值不超过 8."""
+        concurrency = _Concurrency()
+        agents = [_agent(updated_at=_NOW - timedelta(seconds=index)) for index in range(100)]
+
+        async def _load(session_id: str) -> None:
+            concurrency.enter("load")
+            await asyncio.sleep(0.01)
+            concurrency.leave()
+            return None
+
+        service, stubs = _make_stubs()
+        stubs.agent_repository.list_all.return_value = agents
+        stubs.snapshot_repository.load.side_effect = _load
+        first, second = await asyncio.wait_for(
+            asyncio.gather(service.build_dashboard(), service.build_dashboard()), timeout=5.0
+        )
+
+        assert len(first.agents.items) == len(second.agents.items) == 100
+        assert concurrency.peak <= 8, f"两路构建的评估读取合计并发应不超过 8: peak={concurrency.peak}"
+        assert concurrency.in_flight == 0
+
+    async def test_permits_are_returned_when_a_build_times_out(self) -> None:
+        """共享闸的许可不因取消而泄漏：挂起构建超时期间在途的慢构建，超时后仍能占满 8 路.
+
+        两路构建分属预算不同的两个服务实例（闸是模块级按事件循环分的，与实例无关）——同一实例的两路构建
+        共享同一预算与截止时刻、会同时超时。峰值只计慢构建的读取。
+        """
+        concurrency = _Concurrency()
+        hanging, hanging_stubs = _make_stubs(policy=DashboardPolicy(section_timeout_seconds=0.05))
+        slow, slow_stubs = _make_stubs()
+        hanging_stubs.agent_repository.list_all.return_value = [
+            _agent(updated_at=_NOW - timedelta(seconds=index)) for index in range(100)
+        ]
+        slow_stubs.agent_repository.list_all.return_value = [
+            _agent(updated_at=_NOW - timedelta(minutes=10, seconds=index)) for index in range(100)
+        ]
+
+        async def _hang_forever(session_id: str) -> None:
+            await asyncio.Event().wait()
+
+        async def _slow_load(session_id: str) -> None:
+            concurrency.enter("slow")
+            await asyncio.sleep(0.01)
+            concurrency.leave()
+            return None
+
+        hanging_stubs.snapshot_repository.load.side_effect = _hang_forever
+        slow_stubs.snapshot_repository.load.side_effect = _slow_load
+        timed_out, healthy = await asyncio.wait_for(
+            asyncio.gather(hanging.build_dashboard(), slow.build_dashboard()), timeout=5.0
+        )
+
+        assert timed_out.agents.available is False and timed_out.agents.error_code == "UNCODED:TimeoutError"
+        assert healthy.agents.available is True
+        assert concurrency.peak == 8, f"慢构建在挂起构建超时后应能占满 8 路: peak={concurrency.peak}"
+        assert concurrency.in_flight == 0
+
+    def test_concurrent_builds_on_two_event_loops_do_not_share_a_gate(self) -> None:
+        """跨循环回归锁：两个事件循环上的构建并发在途时各用各的闸.
+
+        闸只在争用时绑定事件循环——若两个循环共用一个闸（登记表不按循环分键），后到的循环在争用时取许可会抛
+        「bound to a different event loop」，被单 Agent 读取的容错吞为「无评估」（分数落为 None、段仍可用）。
+        构造：线程 1 的构建持闸挂起（令闸在它的循环上保持存活），线程 2 同时在另一循环上做争用构建；
+        以「线程 2 的四个分数逐值在位」判定它确实用上了自己的闸。
+        """
+        held = threading.Event()
+        release = threading.Event()
+        errors: list[BaseException] = []
+        dashboards: dict[str, list[HealthDashboard]] = {}
+
+        async def _hang_until_released(session_id: str) -> None:
+            held.set()
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+            return None
+
+        def _run(key: str, load: Callable[[str], Awaitable[Any]] | None) -> None:
+            try:
+                dashboards[key] = asyncio.run(_contended_builds(load))
+            except BaseException as error:
+                # 线程内的异常带回主线程断言（线程内静默吞错会让本用例恒绿）
+                errors.append(error)
+
+        holder = threading.Thread(target=_run, args=("holder", _hang_until_released))
+        holder.start()
+        assert held.wait(timeout=5.0), "线程 1 的构建应已持闸挂起"
+        contender = threading.Thread(target=_run, args=("contender", None))
+        contender.start()
+        contender.join(timeout=10.0)
+        release.set()
+        holder.join(timeout=10.0)
+
+        assert not errors, errors
+        contender_dashboards = dashboards["contender"]
+        assert len(contender_dashboards) == 2
+        for dashboard in contender_dashboards:
+            assert dashboard.agents.available is True
+            assert {item.overall_score for item in dashboard.agents.items} == {0.9}, "另一循环上的构建应用自己的闸完成全部读取"
+        assert len(dashboards["holder"]) == 2
+
+    async def test_truncation_breaks_ties_by_agent_id(self) -> None:
+        """更新时刻相同的 Agent 以 agent_id 决胜：截断结果不随枚举顺序漂移."""
+        agents = sorted((_agent(updated_at=_NOW) for _ in range(201)), key=lambda agent: str(agent.agent_id))
+        service, stubs = _make_stubs()
+        stubs.agent_repository.list_all.return_value = agents
+        dashboard = await service.build_dashboard()
+
+        kept = {item.agent_id for item in dashboard.agents.items}
+        assert len(kept) == 200
+        assert kept == {str(agent.agent_id) for agent in agents[1:]}, "被截掉的应是 agent_id 最小的那条"
+
     async def test_agent_health_follows_status(self) -> None:
         """health 只看状态：failed 为 unhealthy，其余（idle/running/waiting/completed）为 healthy."""
         agents = [_agent(status=status, updated_at=_NOW - timedelta(minutes=index)) for index, status in enumerate(AgentStatus)]
@@ -1301,15 +1577,17 @@ class TestLatencySection:
         assert {item.within_target for item in dashboard.latency.items} == {None}
         assert dashboard.status is HealthStatus.HEALTHY
 
-    async def test_sample_threshold_is_shared_by_policy_and_dto_guard(self) -> None:
-        """样本下限是策略与 DTO 守卫的共同常量：缺省同源；偏离常量时延迟段降级而非静默给出结论."""
-        assert DashboardPolicy().min_samples_for_target == MIN_SAMPLES_FOR_TARGET
-        service, stubs = _make_stubs(policy=DashboardPolicy(min_samples_for_target=5))
+    async def test_sample_threshold_is_applied_by_the_service(self) -> None:
+        """样本下限由服务按端口模块常量施加：19 个超标样本不给结论，第 20 个才判超标."""
+        service, stubs = _make_stubs()
         stubs.latency.snapshot.side_effect = lambda operation: _latency_snapshot(operation, samples=19, p95=900.0)
-        dashboard = await service.build_dashboard()
+        undecided = await service.build_dashboard()
+        stubs.latency.snapshot.side_effect = lambda operation: _latency_snapshot(operation, samples=20, p95=900.0)
+        decided = await service.build_dashboard()
 
-        assert dashboard.latency.available is False, "策略下限偏离 DTO 守卫常量 → 延迟段降级（守卫如实报出）"
-        assert dashboard.latency.error_code == "EXCEPTION_242"
+        assert {item.within_target for item in undecided.latency.items} == {None}
+        assert undecided.latency.available is True
+        assert {item.within_target for item in decided.latency.items} == {False}
 
 
 # ===================================================================
@@ -1653,19 +1931,33 @@ class TestSpanEmission:
         }
 
     async def test_root_span_attributes_follow_degraded_sections(self) -> None:
-        """降级段的 null 指标不写入（延迟段条目为空、发件箱子源为空），空态计数照常写入（0）."""
-        service, stubs = _make_stubs()
+        """不可用段的属性整体不写入（空态零值不是观测量）；降级结论经 health.status 与 health.build_degraded 给出."""
+        service, stubs = _make_stubs(cache_error=_DOWN)
         _break(stubs, "latency")
+        _break(stubs, "agents")
+        _break(stubs, "tokens")
         _break(stubs, "outbox")
         dashboard = await service.build_dashboard()
 
         attributes = _spans_named(stubs.tracing, "health_dashboard")[0]["attributes"]
-        assert "retrieval.hybrid.p95_ms" not in attributes and "retrieval.layered.p95_ms" not in attributes
+        unavailable_section_keys = {
+            "retrieval.hybrid.p95_ms",
+            "retrieval.layered.p95_ms",
+            "agents.active",
+            "agents.failed",
+            "token.today.total_tokens",
+            "token.month.total_tokens",
+            "token.month.cost_cny",
+            "cache.hit_rate",
+        }
+        assert unavailable_section_keys.isdisjoint(attributes), sorted(unavailable_section_keys & set(attributes))
         assert "events.outbox_pending" not in attributes
         assert "events.outbox_oldest_pending_age_seconds" not in attributes
         assert attributes["health.build_degraded"] is True
         assert attributes["health.status"] == dashboard.status.value == "degraded"
-        assert attributes["token.today.total_tokens"] == 0
+        # 未降级的子源照常写入（死信与进程内异常计数两个子源都可用）
+        assert attributes["events.dead_letters_pending"] == 0
+        assert attributes["events.exception_total"] == 0
 
     async def test_unhealthy_components_are_counted_in_the_root_span(self) -> None:
         """health.failed_components 是不健康组件数；health.status 取 unhealthy."""

@@ -115,6 +115,17 @@ class TestComponentProbeResult:
         with pytest.raises(EntityValidationError, match="detail"):
             _result(detail="check_failed")
 
+    def test_bare_string_status_raises(self) -> None:
+        """status 必须是 HealthStatus 成员——裸字符串与枚举成员相等且同哈希，却被状态推导里的 is 比较放过."""
+        assert "unhealthy" == HealthStatus.UNHEALTHY  # str, Enum 混入语义——放行即「不健康被判健康」
+        with pytest.raises(EntityValidationError, match="status"):
+            _result(status="unhealthy", latency_ms=1.0, detail="check_failed")
+
+    def test_unhealthy_without_detail_raises(self) -> None:
+        """unhealthy 必带失败类别名（AC-2：失败时 detail 为失败类别）."""
+        with pytest.raises(EntityValidationError, match="detail"):
+            _result(status=HealthStatus.UNHEALTHY, latency_ms=1.0, detail=None)
+
     def test_zero_latency_is_valid(self) -> None:
         """零耗时是合法值（非负）."""
         assert _result(latency_ms=0.0).latency_ms == 0.0

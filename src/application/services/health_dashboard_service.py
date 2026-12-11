@@ -10,6 +10,11 @@
     - events 段：发件箱积压、死信待处理数与异常计数三个子源顺序读取、各自容错。
 
 段级容错：单源异常只令该段降级（``available=False`` 并带异常码），快照不抛；``asyncio.CancelledError`` 原样上抛。
+时间预算（DC-26）：数据段读取受 ``DashboardPolicy.section_timeout_seconds`` 约束——挂起型故障（依赖冻结、
+网络黑洞）按不可用降级（``error_code`` 为 ``UNCODED:TimeoutError``），快照在预算内返回；组件段豁免
+（逐探测已有超时权威），``events`` 段按子源计（两个 PostgreSQL 子源读共享同一截止时刻，进程内的异常
+计数子源不占预算——三子源各自容错）。
+评估读取的并发闸按事件循环分（同一循环内在途的构建共享一个——跨请求合计不超过 8 路）。
 查询面零副作用：不写业务存储、不发布事件、不代写 Gauge。
 
 端口版本：(v1.0.0)
@@ -21,6 +26,7 @@ import asyncio
 import logging
 import math
 import time
+import weakref
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -49,7 +55,7 @@ from src.application.ports.health_dashboard import (
     TokenUsageSection,
 )
 from src.domain.entities.agent import Agent, AgentStatus
-from src.domain.exceptions import DomainError
+from src.domain.exceptions import DomainError, EntityValidationError
 from src.domain.ports.agent_repository import AgentRepository
 from src.domain.ports.component_probe import DEFAULT_PROBE_TIMEOUT_SECONDS, ComponentProbePort
 from src.domain.ports.dead_letter_queue import DeadLetterQueue
@@ -68,8 +74,33 @@ _SectionT = TypeVar(
     "_SectionT", ComponentsSection, AgentsSection, LatencySection, TokenUsageSection, CacheSection, EventsSection
 )
 
-#: 评估快照读取的并发上限（低于 Redis 池上限——无界并发在键多时会立即抛 Too many connections）
+#: 单个读取的返回类型（预算包裹不改变被包裹读取的类型）
+_T = TypeVar("_T")
+
+#: 评估快照读取的并发上限（低于 Redis 池上限——无界并发在键多时会立即抛 Too many connections）；
+#: 是进程级（按事件循环分）的上限——跨请求合计不超过该值，而不是每次构建各留一份额度
 _EVALUATION_LOAD_CONCURRENCY = 8
+
+#: 评估读取的并发闸登记表：事件循环 → 闸的弱引用。弱键 + 弱值——被争用过的 ``asyncio.Semaphore`` 强引用
+#: 其事件循环，值若存强引用则已关闭的循环永不回收；构建期间由调用方的局部变量持强引用，同时在途的构建
+#: 取到同一闸，无构建在途时闸随最后一个持有者回收（循环存活期间留下的死弱引用桩在下次取闸时被覆盖）
+_EVALUATION_GATES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, weakref.ref[asyncio.Semaphore]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _evaluation_gate() -> asyncio.Semaphore:
+    """取当前事件循环的评估读取并发闸（无则在途构建共享一个新闸）."""
+    loop = asyncio.get_running_loop()
+    gate: asyncio.Semaphore | None = None
+    reference = _EVALUATION_GATES.get(loop)
+    if reference is not None:
+        gate = reference()
+    if gate is None:
+        gate = asyncio.Semaphore(_EVALUATION_LOAD_CONCURRENCY)
+        _EVALUATION_GATES[loop] = weakref.ref(gate)
+    return gate
+
 
 #: 两个检索操作（延迟段对每个操作各给出一条统计）
 _LATENCY_OPERATIONS: tuple[str, ...] = (LatencyOperations.HYBRID_RETRIEVAL, LatencyOperations.LAYERED_RETRIEVAL)
@@ -84,23 +115,52 @@ class DashboardPolicy:
 
     Attributes:
         probe_timeout_seconds: 单个探测的预算（秒）；超时判 ``unhealthy`` 且 ``detail="timeout"``.
+        section_timeout_seconds: 数据段读取的预算（秒）；超时该段按不可用降级（``UNCODED:TimeoutError``）.
         token_trend_hours: 趋势的小时槽数（正整数——槽数与起点由它派生）.
         max_agents: Agent 条目的展示上限.
         agent_scan_limit: 枚举的安全上限（超过时不保证展示的是全局最新的）.
         max_agent_sessions: 并发 Agent 会话上限（正整数——活跃会话达到即降级）.
         retrieval_p95_target_ms: 检索延迟 P95 目标（毫秒）.
-        min_samples_for_target: 达标判定的样本下限（与 DTO 守卫同源）.
         outbox_stale_seconds: 最老待发布行的降级阈值（秒）.
+
+    Note:
+        达标判定的样本下限不在此配置——它与 DTO 守卫共用端口模块常量 ``MIN_SAMPLES_FOR_TARGET``（单一真源）。
     """
 
     probe_timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS
+    section_timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS
     token_trend_hours: int = 24
     max_agents: int = 200
     agent_scan_limit: int = 1000
     max_agent_sessions: int = 10
     retrieval_p95_target_ms: float = 800.0
-    min_samples_for_target: int = MIN_SAMPLES_FOR_TARGET
     outbox_stale_seconds: float = 300.0
+
+    def __post_init__(self) -> None:
+        """构造守卫（242）：计数字段为正整数（bool 排除）；预算与阈值为正的有限数、P95 目标为非负有限数.
+
+        在装配期即败——非法取值若被接受，会到首次请求才静默产出「六组件全 timeout」「趋势为空」或恒降级。
+        """
+        for name in ("token_trend_hours", "max_agents", "agent_scan_limit", "max_agent_sessions"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise EntityValidationError(
+                    message=f"{name} 必须为正整数（bool 排除）: {value!r}",
+                    context={"entity": "DashboardPolicy", "field": name},
+                )
+        for name in ("probe_timeout_seconds", "section_timeout_seconds", "outbox_stale_seconds"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
+                raise EntityValidationError(
+                    message=f"{name} 必须为正的有限数: {value!r}",
+                    context={"entity": "DashboardPolicy", "field": name},
+                )
+        target = self.retrieval_p95_target_ms
+        if isinstance(target, bool) or not math.isfinite(target) or target < 0:
+            raise EntityValidationError(
+                message=f"retrieval_p95_target_ms 必须为非负的有限数: {target!r}",
+                context={"entity": "DashboardPolicy", "field": "retrieval_p95_target_ms"},
+            )
 
 
 def derive_system_health(
@@ -333,14 +393,15 @@ class HealthDashboardService(HealthDashboardPort):
         # list(...)：六参数重载返回定长元组，统一以序列处理（下标取段）
         outcomes: list[Any] = list(
             await asyncio.gather(
-                self._traced_section("components", self._build_components, self._empty_components),
+                # 组件段与 events 段自带各自的超时权威（逐探测超时 / 子源级预算）——不套段预算
+                self._traced_section("components", self._build_components, self._failed_components, bounded=False),
                 self._traced_section("agents", self._build_agents, self._degraded_agents),
                 self._traced_section("latency", self._build_latency, self._degraded_latency),
                 self._traced_section(
                     "tokens", lambda: self._build_tokens(now), lambda error: self._degraded_tokens(now, error)
                 ),
                 self._traced_section("cache", self._build_cache, self._degraded_cache),
-                self._traced_section("events", lambda: self._build_events(now), self._degraded_events),
+                self._traced_section("events", lambda: self._build_events(now), self._degraded_events, bounded=False),
                 return_exceptions=True,
             )
         )
@@ -352,11 +413,21 @@ class HealthDashboardService(HealthDashboardPort):
         name: str,
         build: Callable[[], Awaitable[_SectionT]],
         fallback: Callable[[BaseException], _SectionT],
+        *,
+        bounded: bool = True,
     ) -> _SectionT:
-        """构建一个数据段并包裹其分段子 span；段级异常转为降级段（只捕获 Exception）."""
+        """构建一个数据段并包裹其分段子 span；段级异常（含段预算超时）转为降级段（只捕获 Exception）.
+
+        Args:
+            name: 段名（分段子 span 名的后缀）.
+            build: 段构建协程.
+            fallback: 段失败时的降级载荷工厂.
+            bounded: 是否套段预算——自带超时权威的段（组件段、events 段）取 False.
+        """
+        budget = self._policy.section_timeout_seconds if bounded else None
         with self._tracing.create_span(f"{SpanNames.HEALTH_SECTION_PREFIX}{name}") as span:
             try:
-                section = await build()
+                section = await self._within_budget(build(), budget)
             except Exception as error:
                 logger.warning("仪表盘数据段降级: section=%s error=%s", name, _error_code(error))
                 section = fallback(error)
@@ -368,6 +439,19 @@ class HealthDashboardService(HealthDashboardPort):
                 },
             )
         return section
+
+    @staticmethod
+    async def _within_budget(read: Awaitable[_T], timeout: float | None) -> _T:
+        """在预算内等待一个读取；``None`` 即不设预算（直接等待）."""
+        if timeout is None:
+            return await read
+        return await asyncio.wait_for(read, timeout)
+
+    @staticmethod
+    async def _before(deadline: float, read: Awaitable[_T]) -> _T:
+        """在共享截止时刻之前完成一个读取（预算已耗尽则立即超时，且该读不发起）."""
+        remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+        return await asyncio.wait_for(read, remaining)
 
     def _assemble(
         self,
@@ -399,9 +483,24 @@ class HealthDashboardService(HealthDashboardPort):
 
     # ========== components 段 ==========
 
-    def _empty_components(self, error: BaseException) -> ComponentsSection:
-        """组件段的兜底载荷（哨兵恒定：探测失败已转化为条目结果，段本身不降级）."""
-        return ComponentsSection(items=())
+    def _failed_components(self, error: BaseException) -> ComponentsSection:
+        """组件段的兜底载荷：探测管线自身失败时每个探测各给一条 unhealthy 条目（取不到数据不得报绿）.
+
+        段哨兵恒定（探测失败已转化为条目结果）；关键组件在列即令系统状态为 ``unhealthy``——宁红勿绿。
+        """
+        detail = type(error).__name__
+        return ComponentsSection(
+            items=tuple(
+                ComponentProbeResult(
+                    name=probe.component.name,
+                    critical=probe.component.critical,
+                    status=HealthStatus.UNHEALTHY,
+                    latency_ms=None,
+                    detail=detail,
+                )
+                for probe in self._probes
+            )
+        )
 
     async def _build_components(self) -> ComponentsSection:
         """六探测并发执行（每个施加超时权威）；探测失败已转化为条目结果——该段不降级."""
@@ -438,7 +537,7 @@ class HealthDashboardService(HealthDashboardPort):
             self._warn_probe_failure(component.name, detail)
             return self._unhealthy(component, max(0.0, (time.perf_counter() - started) * 1000), detail)
         if result.status is HealthStatus.UNHEALTHY:
-            self._warn_probe_failure(component.name, result.detail or type(result.status).__name__)
+            self._warn_probe_failure(component.name, result.detail or "unhealthy")
         return result
 
     def _unhealthy(self, component: ComponentSpec, latency_ms: float | None, detail: str) -> ComponentProbeResult:
@@ -463,7 +562,10 @@ class HealthDashboardService(HealthDashboardPort):
         agents = await self._agent_repository.list_all(limit=self._policy.agent_scan_limit)
         active_sessions = sum(1 for agent in agents if agent.status in _ACTIVE_AGENT_STATUSES)
         failed_count = sum(1 for agent in agents if agent.status is AgentStatus.FAILED)
-        ordered = sorted(agents, key=lambda agent: agent.updated_at, reverse=True)[: self._policy.max_agents]
+        # 平局以 agent_id 决胜——更新时刻相同的 Agent 不随枚举（SCAN）顺序漂移出截断边界
+        ordered = sorted(agents, key=lambda agent: (agent.updated_at, str(agent.agent_id)), reverse=True)[
+            : self._policy.max_agents
+        ]
         latest_records = await self._load_latest_evaluations(ordered)
         items = tuple(self._agent_health(agent, record) for agent, record in zip(ordered, latest_records, strict=True))
         return AgentsSection(
@@ -493,13 +595,17 @@ class HealthDashboardService(HealthDashboardPort):
         )
 
     async def _load_latest_evaluations(self, agents: Sequence[Agent]) -> list[Any]:
-        """有界并发读取各 Agent 的最近一次评估记录（单 Agent 失败或快照损坏按无评估处理）."""
-        gate = asyncio.Semaphore(_EVALUATION_LOAD_CONCURRENCY)
+        """有界并发读取各 Agent 的最近一次评估记录（单 Agent 失败或快照损坏按无评估处理）.
+
+        并发闸按事件循环分（进程级）——同循环内并发构建的评估读取合计不超过 ``_EVALUATION_LOAD_CONCURRENCY`` 路；
+        局部变量在读取期间持有闸的强引用，同时在途的构建因此取到同一闸。
+        """
+        gate = _evaluation_gate()
         results: list[Any] = await asyncio.gather(
             *(self._load_latest_evaluation(agent, gate) for agent in agents), return_exceptions=True
         )
         _raise_if_base_exception(results)
-        return [None if isinstance(result, BaseException) else result for result in results]
+        return list(results)
 
     async def _load_latest_evaluation(self, agent: Agent, gate: asyncio.Semaphore) -> Any:
         """读取一个 Agent 的最近一次评估（只读通道：load + from_snapshot，不调用恢复式接口）."""
@@ -542,7 +648,7 @@ class HealthDashboardService(HealthDashboardPort):
         snapshot = self._latency.snapshot(operation)
         target = self._policy.retrieval_p95_target_ms
         within_target: bool | None = None
-        if snapshot.p95_ms is not None and snapshot.sample_count >= self._policy.min_samples_for_target:
+        if snapshot.p95_ms is not None and snapshot.sample_count >= MIN_SAMPLES_FOR_TARGET:
             within_target = snapshot.p95_ms <= target
         return LatencyStat(
             operation=operation,
@@ -629,9 +735,14 @@ class HealthDashboardService(HealthDashboardPort):
     # ========== events 段 ==========
 
     async def _build_events(self, now: datetime) -> EventsSection:
-        """三个子源顺序读取、各自容错：单子源失败只置空对应字段，三个全失败才不可用."""
-        outbox, outbox_error = await self._read_outbox(now)
-        dead_letters, dead_error = await self._read_dead_letters()
+        """三个子源顺序读取、各自容错：单子源失败只置空对应字段，三个全失败才不可用.
+
+        两个 PostgreSQL 子源读共享同一截止时刻（``section_timeout_seconds``）——预算耗尽后其后的读立即超时
+        且不发起；异常计数是进程内同步读，不占预算（PG 挂起时错误计数仍在）。
+        """
+        deadline = asyncio.get_running_loop().time() + self._policy.section_timeout_seconds
+        outbox, outbox_error = await self._read_outbox(now, deadline)
+        dead_letters, dead_error = await self._read_dead_letters(deadline)
         exceptions, exceptions_error = self._read_exceptions()
         first_error = outbox_error or dead_error or exceptions_error
         available = not (outbox is None and dead_letters is None and exceptions is None)
@@ -644,21 +755,21 @@ class HealthDashboardService(HealthDashboardPort):
             error_code=_error_code(first_error) if first_error is not None else None,
         )
 
-    async def _read_outbox(self, now: datetime) -> tuple[OutboxBacklog | None, Exception | None]:
+    async def _read_outbox(self, now: datetime, deadline: float) -> tuple[OutboxBacklog | None, Exception | None]:
         """发件箱子源：两读依次执行（第一个读失败即短路）；年龄以快照时间锚派生并钳位."""
         try:
-            counts = await self._outbox_repository.count_by_status()
-            oldest = await self._outbox_repository.oldest_pending_at()
+            counts = await self._before(deadline, self._outbox_repository.count_by_status())
+            oldest = await self._before(deadline, self._outbox_repository.oldest_pending_at())
             age = None if oldest is None else max(0.0, (now - oldest).total_seconds())
         except Exception as error:
             logger.warning("仪表盘子源降级: source=outbox error=%s", _error_code(error))
             return None, error
         return OutboxBacklog(counts_by_status=dict(counts), oldest_pending_age_seconds=age), None
 
-    async def _read_dead_letters(self) -> tuple[int | None, Exception | None]:
+    async def _read_dead_letters(self, deadline: float) -> tuple[int | None, Exception | None]:
         """死信子源：待处理条数."""
         try:
-            return await self._dead_letter_queue.count_pending(), None
+            return await self._before(deadline, self._dead_letter_queue.count_pending()), None
         except Exception as error:
             logger.warning("仪表盘子源降级: source=dead_letters error=%s", _error_code(error))
             return None, error
@@ -698,9 +809,17 @@ class HealthDashboardService(HealthDashboardPort):
     # ========== span 发射 ==========
 
     def _root_attributes(self, dashboard: HealthDashboard) -> dict[str, SpanAttributeValue]:
-        """根 span 属性：与同一快照的响应体同源（取值为 None 的指标不写入）."""
+        """根 span 属性：与同一快照的响应体同源（取值为 None 的指标与不可用段的空态零值都不写入）.
+
+        降级段的空态载荷是响应面「键恒在」的形态，不是观测量——``available=False`` 的段其属性整体不写
+        （追踪后端不该在账本断链时读到「成本 0」），降级结论由 ``health.build_degraded`` 与 ``health.status`` 给出。
+        """
         keys = SpanAttributeKeys
-        p95_by_operation = {item.operation: item.p95_ms for item in dashboard.latency.items}
+        agents_available = dashboard.agents.available
+        latency_available = dashboard.latency.available
+        tokens_available = dashboard.tokens.available
+        cache_available = dashboard.cache.available
+        p95_by_operation = {item.operation: item.p95_ms for item in dashboard.latency.items} if latency_available else {}
         outbox = dashboard.events.outbox
         exceptions = dashboard.events.exceptions
         candidates: dict[str, Any] = {
@@ -709,14 +828,14 @@ class HealthDashboardService(HealthDashboardPort):
             keys.HEALTH_FAILED_COMPONENTS: sum(
                 1 for item in dashboard.components.items if item.status is not HealthStatus.HEALTHY
             ),
-            keys.AGENTS_ACTIVE: dashboard.agents.active_sessions,
-            keys.AGENTS_FAILED: dashboard.agents.failed_count,
+            keys.AGENTS_ACTIVE: dashboard.agents.active_sessions if agents_available else None,
+            keys.AGENTS_FAILED: dashboard.agents.failed_count if agents_available else None,
             keys.RETRIEVAL_HYBRID_P95_MS: p95_by_operation.get(LatencyOperations.HYBRID_RETRIEVAL),
             keys.RETRIEVAL_LAYERED_P95_MS: p95_by_operation.get(LatencyOperations.LAYERED_RETRIEVAL),
-            keys.TOKEN_TODAY_TOTAL_TOKENS: dashboard.tokens.today.total_tokens,
-            keys.TOKEN_MONTH_TOTAL_TOKENS: dashboard.tokens.month.total_tokens,
-            keys.TOKEN_MONTH_COST_CNY: dashboard.tokens.month.cost_cny,
-            keys.CACHE_HIT_RATE: dashboard.cache.hit_rate,
+            keys.TOKEN_TODAY_TOTAL_TOKENS: dashboard.tokens.today.total_tokens if tokens_available else None,
+            keys.TOKEN_MONTH_TOTAL_TOKENS: dashboard.tokens.month.total_tokens if tokens_available else None,
+            keys.TOKEN_MONTH_COST_CNY: dashboard.tokens.month.cost_cny if tokens_available else None,
+            keys.CACHE_HIT_RATE: dashboard.cache.hit_rate if cache_available else None,
             keys.EVENTS_OUTBOX_PENDING: None if outbox is None else outbox.counts_by_status.get("pending", 0),
             keys.EVENTS_OUTBOX_OLDEST_PENDING_AGE_SECONDS: (None if outbox is None else outbox.oldest_pending_age_seconds),
             keys.EVENTS_DEAD_LETTERS_PENDING: dashboard.events.dead_letters_pending,

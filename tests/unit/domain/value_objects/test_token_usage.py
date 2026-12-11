@@ -282,14 +282,15 @@ class TestTokenUsageQuery:
 
     @pytest.mark.parametrize("field_name", ["start", "end"])
     def test_naive_bound_raises(self, field_name: str) -> None:
-        """任一端点无时区抛 242."""
+        """任一端点无时区抛 242；异常上下文以出问题的字段名为键、带该端点的取值."""
         bounds: dict[str, Any] = {
             "start": _HOUR,
             "end": _HOUR + timedelta(hours=1),
             field_name: datetime(2026, 12, 10, 9),
         }
-        with pytest.raises(EntityValidationError, match=field_name):
+        with pytest.raises(EntityValidationError, match=field_name) as exc_info:
             TokenUsageQuery(**bounds)
+        assert exc_info.value.context == {field_name: "2026-12-10 09:00:00"}
 
     def test_frozen_immutable(self) -> None:
         """frozen dataclass 不可变."""

@@ -25,10 +25,26 @@ from src.domain.value_objects.health_status import HealthStatus
 
 _MILLISECONDS_PER_SECOND = 1000
 
+#: 屏蔽取消的关闭任务的强引用登记表（任务完成即移除）。事件循环只持任务的弱引用、``asyncio.shield`` 的引用
+#: 随外层 future 完成而消失——不显式登记时，外层预算超时后的关闭任务可能在中途被回收（Python 文档：
+#: 「Save a reference to the result of this function, to avoid a task disappearing mid-execution」）
+_PENDING_CLOSE_TASKS: set[asyncio.Task[None]] = set()
+
 
 def _spec(name: str) -> ComponentSpec:
     """取 COMPONENTS 中的同名项（探测实例的组件身份与清单同一对象）。"""
     return next(spec for spec in COMPONENTS if spec.name == name)
+
+
+async def _close_shielded(connection: Any) -> None:
+    """关闭连接并屏蔽取消：外层预算在关闭阶段触发时，关闭仍作为后台任务跑完.
+
+    关闭任务先登记进模块级集合再等待——登记的强引用让它在 ``shield`` 的外层结束后依然存活。
+    """
+    task = asyncio.ensure_future(connection.close())
+    _PENDING_CLOSE_TASKS.add(task)
+    task.add_done_callback(_PENDING_CLOSE_TASKS.discard)
+    await asyncio.shield(task)
 
 
 class ConnectionManagerComponentProbe:
@@ -169,7 +185,7 @@ class RabbitMQComponentProbe:
                 detail="timeout",
             )
         try:
-            await connection.close()
+            await _close_shielded(connection)
         finally:
             latency_ms = (time.perf_counter() - started) * _MILLISECONDS_PER_SECOND
         return ComponentProbeResult(
@@ -187,6 +203,9 @@ class MinioHttpHealthProbe:
     MinIO 的 ``cluster`` 端点在写 quorum 不可用时返回 503（``live`` 永不返回 503——不可判别）。
     每次探测新建 ``httpx.AsyncClient`` 并在 ``async with`` 内用毕即关——SINGLETON 探测实例
     没有生命周期钩子，不在工厂期持有长连接。请求超时取预算的 0.8 倍、可被外层取消、不占线程。
+    客户端以 ``trust_env=False`` 构造——不读环境变量里的代理配置，与 minio-py 缺省客户端（不读代理
+    环境变量）同口径：探测与被探测的真实路径须一致，否则设了 ``HTTP_PROXY`` 而 MinIO 主机不在
+    ``NO_PROXY`` 的环境里会经代理误判。
 
     Attributes:
         _endpoint: host:port 形态的端点
@@ -238,7 +257,7 @@ class MinioHttpHealthProbe:
         """
         url = f"{'https' if self._secure else 'http'}://{self._endpoint}{self.HEALTH_PATH}"
         started = time.perf_counter()
-        async with httpx.AsyncClient(transport=self._transport) as client:
+        async with httpx.AsyncClient(transport=self._transport, trust_env=False) as client:
             try:
                 response = await client.head(url, timeout=self._timeout)
             except httpx.TimeoutException:

@@ -5,7 +5,9 @@
 - RabbitMQ：独立短连接（连接后关闭、不复用发布器连接）；连接函数与内层超时可注入；
   注入忽略超时的挂起连接函数时对 ``probe()`` 包外层 ``wait_for`` → 正常返回 timeout 而非抛 TimeoutError
 - MinIO HTTP 健康端点（经注入的 ``transport`` 挂 ``httpx.MockTransport``，不访问真实网络）：
-  200 → healthy；503 → unhealthy + http_503；连接异常 → 原样上抛；请求超时等于探测预算的 0.8 倍
+  200 → healthy；503 → unhealthy + http_503；连接异常 → 原样上抛；请求超时等于探测预算的 0.8 倍；
+  构造 HTTP 客户端时显式 ``trust_env=False``（不读代理环境变量——与 minio-py 缺省客户端同口径）
+- RabbitMQ 连接关闭加屏蔽并显式保活（外层预算在关闭阶段触发时关闭仍完成——代码审查 Round 1）
 - 各类确定性 ``detail`` 不含配置口令
 
 Run with:
@@ -15,7 +17,9 @@ Run with:
 from __future__ import annotations
 
 import asyncio
+import gc
 import time
+import weakref
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -29,6 +33,7 @@ from src.domain.ports.component_probe import (
 )
 from src.domain.value_objects.component_health import COMPONENTS, ComponentProbeResult, ComponentSpec
 from src.domain.value_objects.health_status import HealthStatus
+from src.infrastructure.monitoring import component_probes as component_probes_module
 from src.infrastructure.monitoring.component_probes import (
     ConnectionManagerComponentProbe,
     MinioHttpHealthProbe,
@@ -172,6 +177,79 @@ class TestRabbitMQProbe:
         assert self._probe().component.critical is True
 
 
+class TestRabbitMQProbeCloseShielding:
+    """连接关闭加屏蔽并显式保活：外层预算在关闭阶段触发时，关闭仍作为后台任务跑完."""
+
+    @staticmethod
+    def _probe(connect: Any) -> RabbitMQComponentProbe:
+        return RabbitMQComponentProbe(
+            host="mq.example",
+            port=5672,
+            username="guest",
+            password=_SECRET,
+            virtual_host="/",
+            connect=connect,
+            inner_timeout=5.0,
+        )
+
+    async def test_close_is_shielded_from_the_outer_budget(self) -> None:
+        """关闭期间外层预算到期：probe() 以 TimeoutError 返回，放行后关闭完成；登记表随之清空."""
+        closed = asyncio.Event()
+        release = asyncio.Event()
+
+        class _SlowCloseConnection:
+            async def close(self) -> None:
+                await release.wait()
+                closed.set()
+
+        probe = self._probe(AsyncMock(return_value=_SlowCloseConnection()))
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(probe.probe(), timeout=0.02)
+
+        release.set()
+        await asyncio.wait_for(closed.wait(), timeout=1.0)
+        assert not component_probes_module._PENDING_CLOSE_TASKS
+
+    async def test_close_task_survives_garbage_collection(self) -> None:
+        """关闭任务由显式登记的强引用保活：外层超时后连接只剩弱引用并 GC，经弱引用放行仍能完成关闭.
+
+        放行事件只经连接自身可达——裸 ``await asyncio.shield(connection.close())`` 下，连接与事件随关闭任务
+        一并被回收、无从放行（事件循环只持任务的弱引用）。
+        """
+        outcome: dict[str, bool] = {}
+        handles: list[Any] = []
+
+        class _SelfContainedConnection:
+            """放行事件由连接自身持有（连接被回收即无从放行）."""
+
+            def __init__(self) -> None:
+                self.release = asyncio.Event()
+
+            async def close(self) -> None:
+                await self.release.wait()
+                outcome["closed"] = True
+
+        async def _connect(**kwargs: Any) -> Any:
+            connection = _SelfContainedConnection()
+            handles.append(weakref.ref(connection))
+            return connection
+
+        probe = self._probe(_connect)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(probe.probe(), timeout=0.02)
+
+        gc.collect()
+        connection = handles[0]()
+        assert connection is not None, "连接应被登记在册的关闭任务保活"
+        connection.release.set()
+        for _ in range(200):
+            if outcome:
+                break
+            await asyncio.sleep(0.01)
+        assert outcome == {"closed": True}
+        assert not component_probes_module._PENDING_CLOSE_TASKS
+
+
 def _mock_transport(handler: Any) -> httpx.MockTransport:
     return httpx.MockTransport(handler)
 
@@ -264,6 +342,27 @@ class TestMinioHttpProbe:
         assert MinioHttpHealthProbe("minio.example:9000").component is _spec("minio")
         assert isinstance(MinioHttpHealthProbe("minio.example:9000"), ComponentProbePort)
 
+    def test_probe_client_does_not_trust_proxy_environment_variables(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """构造 httpx.AsyncClient 时显式 trust_env=False——与 minio-py 缺省客户端（不读代理环境变量）同口径.
+
+        设了 HTTP_PROXY 而 MinIO 主机不在 NO_PROXY 的环境里，读环境代理的探测会经代理、真实对象存储直连。
+        显式 transport 下环境代理本就不生效，用例只能捕获构造实参。
+        """
+        captured: dict[str, Any] = {}
+        real_client = httpx.AsyncClient
+
+        def _capture(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+            captured.update(kwargs)
+            return real_client(*args, **kwargs)
+
+        monkeypatch.setattr(httpx, "AsyncClient", _capture)
+        probe = MinioHttpHealthProbe("minio.example:9000", transport=_mock_transport(lambda request: httpx.Response(200)))
+
+        result: ComponentProbeResult = asyncio.run(probe.probe())
+
+        assert result.status is HealthStatus.HEALTHY
+        assert captured.get("trust_env") is False
+
 
 class TestDetailHygiene:
     """detail 脱敏：只写失败类别名，不含主机、端口与凭据。"""
@@ -271,8 +370,7 @@ class TestDetailHygiene:
     async def test_rabbitmq_failure_details_never_carry_the_password(self) -> None:
         """RabbitMQ 连接失败的异常消息含口令时，由聚合服务转成的类名不携带它——探测自身不产出 detail.
 
-        本用例锁定探测侧契约：连接异常上抛、不构造带消息的 detail；并断言异常对象不在探测结果里
-        （探测在异常路径不返回结果）。
+        本用例锁定探测侧契约：连接异常原样上抛、不构造带消息的 detail（异常路径不返回结果）。
         """
         connect = AsyncMock(side_effect=RuntimeError(f"auth failed for password={_SECRET}"))
         probe = RabbitMQComponentProbe(

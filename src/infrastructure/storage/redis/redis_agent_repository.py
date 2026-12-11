@@ -175,6 +175,10 @@ class RedisAgentRepository(AgentRepository):
                     match=build_key(self._AGENT_NAMESPACE, "*"), count=_SCAN_COUNT
                 )
             ]
+            # 保序去重：SCAN 在键空间 rehash 期间可返回重复键（Redis 文档：「A given element may be returned
+            # multiple times… up to the application to handle」；redis-py 的 scan_iter 不去重）——
+            # 不去重会令同一条目重复进入结果并重复计入聚合服务的两个计数
+            keys = list(dict.fromkeys(keys))
             if not keys:
                 return []
             async with self._adapter.raw_client.pipeline(transaction=False) as pipe:

@@ -1941,12 +1941,26 @@ class TestGetServerErrorCodes:
         assert not ({"EXCEPTION_000", "EXCEPTION_1XX", "EXCEPTION_2XX", "EXCEPTION_3XX"} & codes)
 
     def test_unmapped_class_with_its_own_code_counts_as_server_error(self):
-        """用例内动态定义、赋专属合法码的未映射子类按 500 计入（不按「无子类」过滤，也不要求精确注册）。"""
+        """用例内动态定义、赋专属合法码的未映射子类按 500 计入（不按「无子类」过滤，也不要求精确注册）.
+
+        类在函数内定义——用例收尾显式丢弃并回收，免得它经 ``__subclasses__`` 常驻全局类树、
+        令同进程后续用例派生出的码集持续含该码。
+        """
+        import gc
 
         class _UnmappedServerError(AuditError):
             code = "EXCEPTION_996"
 
-        assert "EXCEPTION_996" in get_server_error_codes()
+        try:
+            assert "EXCEPTION_996" in get_server_error_codes()
+        finally:
+            del _UnmappedServerError
+            gc.collect()
+
+        assert "_UnmappedServerError" not in {subclass.__name__ for subclass in AuditError.__subclasses__()}, (
+            "用例内定义的异常类不应常驻全局类树"
+        )
+        assert "EXCEPTION_996" not in get_server_error_codes()
 
     def test_derivation_agrees_with_the_status_lookup_on_a_sample(self):
         """逐类对账：某类的码在集合中，当且仅当它映射到 5xx（抽样可无参构造的具体异常）。"""

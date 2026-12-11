@@ -3,6 +3,10 @@
 LLM 响应里的真实用量 → 成本计算 → 既有 Prometheus 计数器（metrics 端口）→ 逐次调用明细账本
 （TokenUsageLedgerPort）。进程内转发在前、IO 在后：用量已实际发生，计数器不应因持久化受阻而漏记。
 记录器自身不吞异常——单一捕获点在 LLM 客户端调用处。
+
+知悉注记：同名同标签的 Token / 成本计数器另有一个写入方——``CostMetricsListener.on_routing_decided``
+向其写静态估算用量（事件消费基建通电后生效）。账本是成本数据的真相源；该监听循环拉起之前须先退役或
+改造那一路指标转发，否则计数器 = 真实 + 估算（台账的事件消费基建锚位有登记）。
 """
 
 from __future__ import annotations

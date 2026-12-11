@@ -2042,10 +2042,12 @@ paths:
         - `latency`：检索延迟分位数（滑动窗口，本进程）
         - `tokens`：真实 Token 消耗与成本——今日/本月合计、最近 24 个小时桶趋势、按模型拆分（UTC 日界）
         - `cache`：语义缓存命中率与估算节省 Token（本进程）
-        - `events`：发件箱积压、待处理死信数与异常计数（本进程）
+        - `events`：发件箱积压、待处理死信数与进程启动以来的异常计数（仅异常计数是本进程状态）
 
         每段恒含 `available` 与 `degraded` 两个哨兵键：数据源失败时该段降级（`available=false`、
-        `degraded=true`、`error_code` 给出领域异常码），未依赖该数据源的段照常返回，响应仍为 200。
+        `degraded=true`、`error_code` 给出异常码——领域异常写其码，其余写 `UNCODED:<异常类名>`），
+        未依赖该数据源的段照常返回，响应仍为 200。数据段读取受 2 秒预算约束——依赖挂起（冻结、网络黑洞）
+        时同样按段降级，快照在预算内返回。
         `status` 是被观测系统的健康结论，`build_degraded` 是本次快照采集完整性的标志——组件不健康时
         `status` 为 `unhealthy`/`degraded` 而 `build_degraded` 为 false 是合法组合。响应不缓存
         （`Cache-Control: no-store`）。
@@ -3339,7 +3341,7 @@ components:
           type:
             - string
             - "null"
-          description: 段降级时的领域异常码（未降级为 null）
+          description: 段降级时的异常码（领域异常写其码，其余写 UNCODED:<异常类名>——如数据段读取超时；未降级为 null）
     ComponentProbeResultResponse:
       type: object
       description: 单个基础设施组件的探测结果
@@ -3411,7 +3413,7 @@ components:
           type:
             - string
             - "null"
-          description: 段降级时的领域异常码（未降级为 null）
+          description: 段降级时的异常码（领域异常写其码，其余写 UNCODED:<异常类名>——如数据段读取超时；未降级为 null）
     AgentHealthResponse:
       type: object
       description: 单个 Agent 的健康条目
@@ -3500,7 +3502,7 @@ components:
           type:
             - string
             - "null"
-          description: 段降级时的领域异常码（未降级为 null）
+          description: 段降级时的异常码（领域异常写其码，其余写 UNCODED:<异常类名>——如数据段读取超时；未降级为 null）
     LatencyStatResponse:
       type: object
       description: 单个检索操作的延迟统计（本进程滑动窗口内的 nearest-rank 分位数）
@@ -3603,7 +3605,7 @@ components:
           type:
             - string
             - "null"
-          description: 段降级时的领域异常码（未降级为 null）
+          description: 段降级时的异常码（领域异常写其码，其余写 UNCODED:<异常类名>——如数据段读取超时；未降级为 null）
     TokenUsageTotalsResponse:
       type: object
       description: 一个窗口内的 Token 用量与成本合计
@@ -3717,7 +3719,7 @@ components:
           type:
             - string
             - "null"
-          description: 段降级时的领域异常码（未降级为 null）
+          description: 段降级时的异常码（领域异常写其码，其余写 UNCODED:<异常类名>——如数据段读取超时；未降级为 null）
     EventsSectionResponse:
       type: object
       description: 事件与异常段（发件箱积压、待处理死信数与异常计数）
@@ -3754,7 +3756,7 @@ components:
           type:
             - string
             - "null"
-          description: 第一个失败子源的领域异常码（未降级为 null）
+          description: 第一个失败子源的异常码（领域异常写其码，其余写 UNCODED:<异常类名>；未降级为 null）
     OutboxBacklogResponse:
       type: object
       description: 发件箱积压

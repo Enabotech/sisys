@@ -376,6 +376,21 @@ class TestSystemMonitorCommand:
         assert summary["outbox_oldest_pending_age_seconds"] == "None"
         assert summary["dead_letters_pending"] == "3"
 
+    def test_summary_reports_a_section_degraded_by_the_time_budget(self) -> None:
+        """段被数据段预算判超时降级（非领域异常码形态）：摘要行给出「段名=UNCODED:TimeoutError」，数值键取 None."""
+        snapshot = _snapshot()
+        object.__setattr__(snapshot.tokens, "available", False)
+        object.__setattr__(snapshot.tokens, "degraded", True)
+        object.__setattr__(snapshot.tokens, "error_code", "UNCODED:TimeoutError")
+        app, _ = _build_app(_StubUseCase(snapshot))
+
+        result = runner.invoke(app, ["monitor", "--format", "table"])
+
+        summary = {row[0]: row[1] for row in _table_rows(result.stdout)[1:]}
+        assert summary["degraded_sections"] == "tokens=UNCODED:TimeoutError"
+        assert summary["today_total_tokens"] == "None"
+        assert summary["today_cost_cny"] == "None"
+
     def test_multiple_unhealthy_components_are_comma_separated(self) -> None:
         """多个不健康组件以逗号分隔（按组件段条目顺序）."""
         snapshot = _snapshot()

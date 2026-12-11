@@ -2757,7 +2757,8 @@ buckets/
 > `GET /api/v1/system/dashboard`（仅 admin；网关具名规则 `system-dashboard` + 路由级
 > 判定双向对账）与 `sisys system health` / `monitor` 两命令同源消费
 > `GetHealthDashboardUseCase`。六段聚合由 `HealthDashboardService` 编排（段级容错：
-> 数据源失败只把该段标 degraded、响应仍 200）：基础设施组件健康（六探测并发、2 秒
+> 数据源失败只把该段标 degraded、响应仍 200；数据段读取同受 2 秒预算约束——依赖挂起时同样
+> 按段降级、快照在预算内返回）：基础设施组件健康（六探测并发、2 秒
 > 超时权威）、Agent 健康度（枚举 + 评估分数只读通道）、检索延迟（进程内滑动窗口
 > 10 分钟/2048 样本的 nearest-rank 分位数 + Prometheus 直方图
 > `sisys_operation_duration_seconds`）、真实 Token 与成本（`LitellmLLMClient` 解析后

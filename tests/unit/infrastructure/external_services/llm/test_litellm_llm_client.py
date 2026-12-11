@@ -1124,3 +1124,46 @@ class TestUsageRecording:
                 await task
 
         assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+    @patch("src.infrastructure.external_services.llm.litellm_llm_client.litellm.acompletion")
+    @pytest.mark.parametrize("path", ["generate", "structured_generate"])
+    async def test_circuit_breaker_success_precedes_the_ledger_wait(
+        self, mock_acompletion: MagicMock, llm_config: LLMConfig, path: str
+    ) -> None:
+        """入账等待期间被取消：熔断器的成功通知已发出（API 调用已成功——不因入账被取消而漏记）."""
+
+        class _RecordingBreaker(CircuitBreaker):
+            """记录 on_success 调用次数的熔断器（其余行为不变）."""
+
+            def __init__(self) -> None:
+                super().__init__(failure_threshold=3, recovery_timeout=1.0, half_open_max_calls=1, name="recording")
+                self.successes = 0
+
+            def on_success(self) -> None:
+                self.successes += 1
+                super().on_success()
+
+        mock_acompletion.return_value = _make_mock_litellm_response(
+            content=json.dumps({"title": "t", "summary": "s", "score": 0.5})
+        )
+        recorder = _make_recorder()
+
+        async def _hang(*args: object, **kwargs: object) -> None:
+            await asyncio.sleep(10)
+
+        recorder.record.side_effect = _hang
+        breaker = _RecordingBreaker()
+        client = _make_client_with_recorder(recorder, llm_config, breaker)
+
+        call = (
+            client.generate(prompt="Hello")
+            if path == "generate"
+            else client.structured_generate(prompt="Hello", response_schema=_TestSchema)
+        )
+        task = asyncio.ensure_future(call)
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert breaker.successes == 1, f"{path}: API 调用已成功，熔断器应已记成功"

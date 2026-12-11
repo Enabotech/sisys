@@ -43,7 +43,7 @@ class TokenUsageQuery:
             if not isinstance(value, datetime) or value.tzinfo is None:
                 raise EntityValidationError(
                     message=f"{field_name} 必须为带时区的 datetime 实例（naive 时间在跨时区部署下窗口语义歧义）",
-                    context={"field_name": str(value)},
+                    context={field_name: str(value)},
                 )
         if self.start > self.end:
             raise EntityValidationError(

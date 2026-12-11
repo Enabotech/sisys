@@ -49,7 +49,9 @@ class ComponentsSectionResponse(_DtoResponse):
     items: list[ComponentProbeResultResponse] = Field(description="组件探测结果（全量装配下恒含六个条目，顺序固定）")
     available: bool = Field(description="段可用哨兵（本段恒为 true）")
     degraded: bool = Field(description="段降级哨兵（本段恒为 false）")
-    error_code: str | None = Field(description="段降级时的领域异常码（未降级为 null）")
+    error_code: str | None = Field(
+        description="段降级时的异常码（领域异常写其码，其余写 UNCODED:<异常类名>——如数据段读取超时；未降级为 null）"
+    )
 
 
 class AgentHealthResponse(_DtoResponse):
@@ -79,7 +81,9 @@ class AgentsSectionResponse(_DtoResponse):
     max_sessions: int = Field(description="并发 Agent 会话上限（MVP 为 10）")
     available: bool = Field(description="段可用哨兵")
     degraded: bool = Field(description="段降级哨兵")
-    error_code: str | None = Field(description="段降级时的领域异常码（未降级为 null）")
+    error_code: str | None = Field(
+        description="段降级时的异常码（领域异常写其码，其余写 UNCODED:<异常类名>——如数据段读取超时；未降级为 null）"
+    )
 
 
 class LatencyStatResponse(_DtoResponse):
@@ -104,7 +108,9 @@ class LatencySectionResponse(_DtoResponse):
     items: list[LatencyStatResponse] = Field(description="各检索操作的延迟统计（retrieval.hybrid 与 retrieval.layered 各一项）")
     available: bool = Field(description="段可用哨兵")
     degraded: bool = Field(description="段降级哨兵")
-    error_code: str | None = Field(description="段降级时的领域异常码（未降级为 null）")
+    error_code: str | None = Field(
+        description="段降级时的异常码（领域异常写其码，其余写 UNCODED:<异常类名>——如数据段读取超时；未降级为 null）"
+    )
 
 
 class TokenUsageTotalsResponse(_DtoResponse):
@@ -151,7 +157,9 @@ class TokenUsageSectionResponse(_DtoResponse):
     trend_start: datetime = Field(description="趋势窗口起点（最近 24 个小时桶的首桶起点，UTC）")
     available: bool = Field(description="段可用哨兵")
     degraded: bool = Field(description="段降级哨兵")
-    error_code: str | None = Field(description="段降级时的领域异常码（未降级为 null）")
+    error_code: str | None = Field(
+        description="段降级时的异常码（领域异常写其码，其余写 UNCODED:<异常类名>——如数据段读取超时；未降级为 null）"
+    )
 
 
 class CacheSectionResponse(_DtoResponse):
@@ -163,7 +171,9 @@ class CacheSectionResponse(_DtoResponse):
     estimated_tokens_saved: int = Field(description="估算节省的 Token 数（本进程；定义即估算的派生值）")
     available: bool = Field(description="段可用哨兵")
     degraded: bool = Field(description="段降级哨兵")
-    error_code: str | None = Field(description="段降级时的领域异常码（未降级为 null）")
+    error_code: str | None = Field(
+        description="段降级时的异常码（领域异常写其码，其余写 UNCODED:<异常类名>——如数据段读取超时；未降级为 null）"
+    )
 
 
 class OutboxBacklogResponse(_DtoResponse):
@@ -191,7 +201,9 @@ class EventsSectionResponse(_DtoResponse):
     )
     available: bool = Field(description="段可用哨兵（三个子源全部失败才为 false）")
     degraded: bool = Field(description="段降级哨兵（任一子源失败即为 true）")
-    error_code: str | None = Field(description="第一个失败子源的领域异常码（未降级为 null）")
+    error_code: str | None = Field(
+        description="第一个失败子源的异常码（领域异常写其码，其余写 UNCODED:<异常类名>；未降级为 null）"
+    )
 
 
 class HealthDashboardResponse(_DtoResponse):
@@ -269,8 +281,9 @@ def create_health_dashboard_router(
         summary="健康度仪表盘",
         description=(
             "一次请求给出系统运行状态的六段聚合快照（仅 `admin` 角色）。"
-            "数据源失败时该段降级（`available=false`、`degraded=true`、`error_code` 给出领域异常码），"
-            "未依赖该数据源的段照常返回，响应仍为 200。响应不缓存（`Cache-Control: no-store`）。"
+            "数据源失败时该段降级（`available=false`、`degraded=true`、`error_code` 给出异常码），"
+            "未依赖该数据源的段照常返回，响应仍为 200。数据段读取受 2 秒预算约束——依赖挂起"
+            "（冻结、网络黑洞）时同样按段降级，快照在预算内返回。响应不缓存（`Cache-Control: no-store`）。"
         ),
     )
     async def get_system_dashboard(current_user: TokenPayload = Depends(get_current_user)) -> HealthDashboardResponse:

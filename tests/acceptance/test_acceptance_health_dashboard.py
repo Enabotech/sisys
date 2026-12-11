@@ -1647,12 +1647,18 @@ def verify_cli_three_exit_zeros(context: dict[str, Any]) -> None:
 
 @then("输出含六个组件名与各自状态")
 def verify_cli_health_output(context: dict[str, Any]) -> None:
-    """表格输出每个组件名所在行含其健康状态."""
+    """表格输出每个组件名恰占一行，状态单元格恰为 healthy 或 unhealthy.
+
+    不做子串匹配——"healthy" 是 "unhealthy" 的子串（7-3 R1-F07 同型），子串判定分不出健康与不健康。
+    """
     lines = [line for line in context["cli_stdout"].splitlines() if line.strip()]
     for name in _COMPONENT_NAMES:
         rows = [line for line in lines if line.split(" | ")[0].strip() == name]
         assert len(rows) == 1, f"组件 {name} 应恰有一行: {lines}"
-        assert "healthy" in rows[0], f"组件 {name} 的行应含状态: {rows[0]}"
+        cells = [cell.strip() for cell in rows[0].split(" | ")]
+        assert len(cells) >= 2 and cells[1] in {"healthy", "unhealthy"}, (
+            f"组件 {name} 的状态单元格应为 healthy / unhealthy: {rows[0]}"
+        )
 
 
 @then("结构化输出可解析且含系统状态与以零时区标记结尾的生成时刻")
@@ -1917,13 +1923,43 @@ def verify_outbox_oldest_age(context: dict[str, Any]) -> None:
 
 @when("向真实死信队列入队一条死信")
 def enqueue_dead_letter(context: dict[str, Any]) -> None:
-    """在独立会话上下文内入队一条死信并按待处理状态定位（入队、定位与收尾都取请求 session）."""
+    """在独立会话上下文内入队一条死信并按待处理状态定位（入队与定位都取请求 session）.
+
+    清理登记先于入队：收尾以本场景的 event_id 定向取条目，再经既有 ``mark_action_taken`` 置为 processed
+    （不删除）——入队失败、或共享库的 pending 死信多于定位窗口时，已提交的行不会成为孤儿。
+    """
     from src.domain.events.base import DomainEvent
     from src.domain.ports.resolver import resolve
     from src.infrastructure.storage.postgresql.session_context import session_context
 
     event = DomainEvent(event_type="DashboardAcceptanceDeadLetter", source="acceptance", payload={})
     context["dead_letter_event_id"] = event.event_id
+
+    def _cleanup_entry() -> None:
+        from src.domain.ports.resolver import resolve
+        from src.infrastructure.storage.postgresql.session_context import session_context
+        from tests.utils.side_effect_cleanup import pg_connect, run_coroutine
+
+        async def _locate() -> list[Any]:
+            conn = await pg_connect()
+            try:
+                rows = await conn.fetch("SELECT id FROM dead_letter_queue WHERE event_id = $1", event.event_id)
+            finally:
+                await conn.close()
+            return [row["id"] for row in rows]
+
+        async def _mark(entry_ids: list[Any]) -> None:
+            queue = resolve("dead_letter_queue")
+            async with session_context(resolve("session_factory")):
+                for entry_id in entry_ids:
+                    await queue.mark_action_taken(entry_id, "acceptance cleanup")
+
+        entry_ids = run_coroutine(_locate())
+        if not entry_ids:
+            return  # 入队失败、无行可标——零行即返回，不让 teardown 报错盖住原始失败
+        context["_loop"].run_until_complete(_mark(entry_ids))
+
+    context["_cleanup_actions"].append(_cleanup_entry)
 
     async def _enqueue() -> None:
         queue = resolve("dead_letter_queue")
@@ -1933,20 +1969,6 @@ def enqueue_dead_letter(context: dict[str, Any]) -> None:
         context["dead_letter_entry_id"] = next(entry.id for entry in entries if entry.event_id == event.event_id)
 
     context["_loop"].run_until_complete(_enqueue())
-    entry_id = context["dead_letter_entry_id"]
-
-    def _cleanup_entry() -> None:
-        from src.domain.ports.resolver import resolve
-        from src.infrastructure.storage.postgresql.session_context import session_context
-
-        async def _mark() -> None:
-            queue = resolve("dead_letter_queue")
-            async with session_context(resolve("session_factory")):
-                await queue.mark_action_taken(entry_id, "acceptance cleanup")
-
-        context["_loop"].run_until_complete(_mark())
-
-    context["_cleanup_actions"].append(_cleanup_entry)
 
 
 @then("待处理死信数相对增长不少于一条")
