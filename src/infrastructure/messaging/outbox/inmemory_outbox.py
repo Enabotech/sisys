@@ -109,6 +109,28 @@ class InMemoryOutboxRepository(OutboxRepository):
                 self._entities.remove(e)
             return len(to_remove)
 
+    async def count_by_status(self) -> dict[str, int]:
+        """按状态分组统计事件数（与 PG 实现的运维读面对齐）.
+
+        Returns:
+            状态到记录数的映射（无记录时为空字典）
+        """
+        async with self._lock:
+            counts: dict[str, int] = {}
+            for e in self._entities:
+                counts[e.status] = counts.get(e.status, 0) + 1
+            return counts
+
+    async def oldest_pending_at(self) -> datetime | None:
+        """取最老一条待发布记录的创建时间.
+
+        Returns:
+            最老待发布记录的创建时间；无待发布记录时为 None
+        """
+        async with self._lock:
+            pending = [e.created_at for e in self._entities if e.status == "pending"]
+            return min(pending) if pending else None
+
     # ========== 内部方法（仅 Poller 使用） ==========
 
     async def _get_unpublished_entities(self, limit: int) -> list[OutboxEntity]:

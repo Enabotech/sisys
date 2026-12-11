@@ -228,6 +228,44 @@ class TestSpanConstants:
         assert SpanNames.AGENT_EXECUTION == "agent_execution"
         assert SpanNames.PHASE_PREFIX == "agent."
 
+    def test_health_dashboard_span_names_literal(self) -> None:
+        """Story 7-4：仪表盘根 span、探测子 span 与分段子 span 前缀的字面值（AC-6 元断言）."""
+        from src.application.ports.agent_tracing import SpanNames
+
+        assert SpanNames.HEALTH_DASHBOARD == "health_dashboard"
+        assert SpanNames.HEALTH_PROBE == "health.probe"
+        assert SpanNames.HEALTH_SECTION_PREFIX == "health.section."
+
+    def test_health_dashboard_twenty_attribute_keys_literal(self) -> None:
+        """Story 7-4：仪表盘 20 个 span 属性键逐字锁定（键字符串单一真源——防拼写漂移）."""
+        from src.application.ports.agent_tracing import SpanAttributeKeys
+
+        expected = {
+            "HEALTH_STATUS": "health.status",
+            "HEALTH_BUILD_DEGRADED": "health.build_degraded",
+            "HEALTH_FAILED_COMPONENTS": "health.failed_components",
+            "AGENTS_ACTIVE": "agents.active",
+            "AGENTS_FAILED": "agents.failed",
+            "RETRIEVAL_HYBRID_P95_MS": "retrieval.hybrid.p95_ms",
+            "RETRIEVAL_LAYERED_P95_MS": "retrieval.layered.p95_ms",
+            "TOKEN_TODAY_TOTAL_TOKENS": "token.today.total_tokens",
+            "TOKEN_MONTH_TOTAL_TOKENS": "token.month.total_tokens",
+            "TOKEN_MONTH_COST_CNY": "token.month.cost_cny",
+            "CACHE_HIT_RATE": "cache.hit_rate",
+            "EVENTS_OUTBOX_PENDING": "events.outbox_pending",
+            "EVENTS_OUTBOX_OLDEST_PENDING_AGE_SECONDS": "events.outbox_oldest_pending_age_seconds",
+            "EVENTS_DEAD_LETTERS_PENDING": "events.dead_letters_pending",
+            "EVENTS_EXCEPTION_TOTAL": "events.exception_total",
+            "HEALTH_COMPONENT": "health.component",
+            "HEALTH_COMPONENT_STATUS": "health.component_status",
+            "HEALTH_LATENCY_MS": "health.latency_ms",
+            "HEALTH_SECTION_AVAILABLE": "health.section.available",
+            "HEALTH_SECTION_DEGRADED": "health.section.degraded",
+        }
+        assert len(expected) == 20
+        for attr, literal in expected.items():
+            assert getattr(SpanAttributeKeys, attr) == literal, attr
+
 
 def _make_sentinel() -> tuple[Any, Any]:
     """注入通道观察哨材料（不 set 全局——守护「不经全局的旁路泄漏」）。"""

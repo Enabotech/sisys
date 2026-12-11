@@ -178,7 +178,7 @@ class TestOutboxRepository:
 
     PORT_NAME = "outbox_repo"
     INTERFACE = OutboxRepository
-    REQUIRED_METHODS = ["save", "get_unpublished", "mark_published", "mark_failed"]
+    REQUIRED_METHODS = ["save", "get_unpublished", "mark_published", "mark_failed", "count_by_status", "oldest_pending_at"]
 
     def test_port_is_registered(self, registry) -> None:
         """Port must be registered in global registry."""

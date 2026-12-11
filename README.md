@@ -133,7 +133,7 @@ Python 3.11+  |  PostgreSQL 15+  |  Redis 7.0+  |  Qdrant 1.7+  |  MinIO  |  Neo
 git clone https://gitea.sisys.local/sisys/sisys.git
 cd sisys
 poetry install
-poetry run sisys system doctor
+poetry run sisys system health
 ```
 
 ### CLI
@@ -143,6 +143,8 @@ poetry run sisys document upload ./data/年度报告2024.pdf
 poetry run sisys document search "市场趋势 Q3"
 poetry run sisys plan generate --type sp --input data/
 poetry run sisys agent run ceo --task "分析Q3业绩差距"
+poetry run sisys system health
+poetry run sisys system monitor --format table
 poetry run sisys-agent instantiate --role ceo
 ```
 

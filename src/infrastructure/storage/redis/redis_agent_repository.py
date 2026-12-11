@@ -25,7 +25,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from src.domain.entities.agent import Agent, AgentRole, AgentStatus
-from src.domain.exceptions import AgentConfigError, StorageError
+from src.domain.exceptions import AgentConfigError, EntityValidationError, StorageError
 from src.domain.ports.agent_repository import AgentRepository
 from src.domain.value_objects.agent_config import STATE_TTL_MAX_SECONDS, STATE_TTL_MIN_SECONDS
 from src.infrastructure.storage.redis.key_builder import build_key
@@ -35,6 +35,13 @@ if TYPE_CHECKING:
     from src.infrastructure.storage.redis.redis_adapter import RedisAdapter
 
 logger = logging.getLogger(__name__)
+
+#: list_all 的 limit 上界（枚举的安全上限——DashboardPolicy.agent_scan_limit 的允许域上界）
+_LIST_ALL_MAX_LIMIT = 1000
+#: SCAN 显式步进（缺省 10 在大键空间过慢）
+_SCAN_COUNT = 1000
+#: Agent 状态在 Hash 中的字段名（与 save / get_by_id 同源）
+_LATEST_FIELD = "latest"
 
 
 class RedisAgentRepository(AgentRepository):
@@ -137,6 +144,58 @@ class RedisAgentRepository(AgentRepository):
         except Exception as exc:
             logger.error("Failed to check agent state existence: agent_id=%s error=%s", agent_id, exc)
             raise StorageError(f"Failed to check agent state existence: {exc}", cause=exc) from exc
+
+    async def list_all(self, *, limit: int = _LIST_ALL_MAX_LIMIT) -> list[Agent]:
+        """枚举状态有效期内的全部 Agent（SCAN + pipeline hget——Story 7-4）
+
+        不用 KEYS（全量遍历阻塞）：``scan_iter(match=…, count=1000)``——缺省步进 10 在
+        大键空间下实测数百毫秒，显式步进 1000 约 8~16 毫秒；命中键经单次 pipeline 逐键
+        ``hget`` latest field。排序、业务截断与计数归聚合服务。
+
+        Args:
+            limit: 返回的有效 Agent 数上限（1..1000 的整数，bool 排除）
+
+        Returns:
+            Agent 实体列表（顺序不约定）；单条损坏跳过并记警告（日志只含键与异常类名，
+            不含原始 JSON），``hget`` 得 None 视为键已过期、静默跳过
+
+        Raises:
+            EntityValidationError: limit 越界（EXCEPTION_242）
+            StorageError: Redis 连接/读取故障（不静默）
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= _LIST_ALL_MAX_LIMIT:
+            raise EntityValidationError(
+                message=f"limit must be an int in 1..{_LIST_ALL_MAX_LIMIT} (bool excluded): {limit!r}",
+                context={"entity": "AgentRepository.list_all", "field": "limit"},
+            )
+        try:
+            keys = [
+                key
+                async for key in self._adapter.raw_client.scan_iter(
+                    match=build_key(self._AGENT_NAMESPACE, "*"), count=_SCAN_COUNT
+                )
+            ]
+            if not keys:
+                return []
+            async with self._adapter.raw_client.pipeline(transaction=False) as pipe:
+                for key in keys:
+                    pipe.hget(key, _LATEST_FIELD)
+                raw_values = await pipe.execute()
+        except Exception as exc:
+            logger.error("Failed to enumerate agent states: error=%s", exc)
+            raise StorageError(f"Failed to enumerate agent states: {exc}", cause=exc) from exc
+
+        agents: list[Agent] = []
+        for key, raw in zip(keys, raw_values, strict=True):
+            if len(agents) >= limit:
+                break
+            if raw is None:
+                continue  # 键在扫描后过期（Redis 惰性删除，SCAN 可返回已逻辑过期的键）
+            try:
+                agents.append(self._hash_to_agent(json_loads(raw)))
+            except Exception as exc:
+                logger.warning("Agent 状态损坏，枚举跳过: key=%s error=%s", key, type(exc).__name__)
+        return agents
 
     @staticmethod
     def _agent_to_hash(agent: Agent) -> dict[str, str]:

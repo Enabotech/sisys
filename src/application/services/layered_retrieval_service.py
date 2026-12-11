@@ -15,12 +15,14 @@ HybridSearchService（Dense + Sparse + Graph 三路 + RRF 融合 + 可选重排�
 - HybridSearchService（外部构造，用于执行三路 RRF 融合检索）
 - EmbeddingServicePort（用于查询向量嵌入，自顶向下展开时复用）
 - L3VectorPort（用于按 ID 回溯和按 payload 过滤检索）
+- LatencyMetricsPort（可选，Story 7-4——检索耗时打点；未注入时零行为变化）
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 from src.domain.exceptions import ValidationError
@@ -32,6 +34,7 @@ from src.domain.exceptions.system_exceptions import SystemException
 from src.domain.ports.embedding_service import EmbeddingServicePort
 from src.domain.ports.hybrid_search import HybridSearchPort
 from src.domain.ports.l3_vector import L3VectorPort, SearchResult
+from src.domain.ports.latency_metrics import LatencyMetricsPort, LatencyOperations
 from src.domain.ports.layered_retrieval import LAYERED_RETRIEVAL_LEVELS
 
 logger = logging.getLogger(__name__)
@@ -76,6 +79,7 @@ class LayeredRetrievalService:
         _hybrid_search: 混合检索服务（三路 RRF 融合）
         _embedding_service: 嵌入服务端口（自顶向下展开时复用查询向量）
         _l3_vector: L3 向量存储端口
+        _latency: 延迟度量端口（可选——未注入时不打点）
     """
 
     def __init__(
@@ -83,6 +87,8 @@ class LayeredRetrievalService:
         hybrid_search: HybridSearchPort,
         l3_vector: L3VectorPort,
         embedding_service: EmbeddingServicePort,
+        *,
+        latency: LatencyMetricsPort | None = None,
     ) -> None:
         """初始化分层检索服务
 
@@ -90,10 +96,12 @@ class LayeredRetrievalService:
             hybrid_search: HybridSearchService 实例（三路 RRF 融合检索）
             l3_vector: L3VectorPort 实例（用于按 payload 过滤回溯和按 ID 获取）
             embedding_service: EmbeddingServicePort 实例（用于查询向量嵌入）
+            latency: 延迟度量端口（可选，keyword-only——未注入时不打点）
         """
         self._hybrid_search = hybrid_search
         self._l3_vector = l3_vector
         self._embedding_service = embedding_service
+        self._latency = latency
 
     async def retrieve(
         self,
@@ -156,6 +164,35 @@ class LayeredRetrievalService:
         self._validate_inputs(query_text, collection, limit, tenant_id)
         self._validate_level(target_level)
 
+        # 延迟打点：计时起点在两步入参校验之后（校验失败的瞬时拒绝不计样本）；成功与异常出口都计样本
+        started = time.perf_counter()
+        try:
+            return await self._search_top_down_by_level(query_text, target_level, collection, limit, tenant_id, filter_payload)
+        finally:
+            self._record_latency(started)
+
+    async def _search_top_down_by_level(
+        self,
+        query_text: str,
+        target_level: str,
+        collection: str,
+        limit: int,
+        tenant_id: str | None,
+        filter_payload: dict | None,
+    ) -> list[SearchResult]:
+        """按目标层级分发自顶向下检索（入参已校验）.
+
+        Args:
+            query_text: 查询文本
+            target_level: 检索目标粒度层级（"L1"/"L2"/"L3"/"L4"）
+            collection: Collection 名称
+            limit: 返回结果数量限制
+            tenant_id: 租户 ID
+            filter_payload: Payload 过滤条件
+
+        Returns:
+            按相关性降序排列的检索结果列表
+        """
         # L1/L2 摘要检索
         if target_level == "L1":
             return await self._search_l1_summaries(
@@ -228,6 +265,35 @@ class LayeredRetrievalService:
         self._validate_inputs(query_text, collection, limit, tenant_id)
         self._validate_level(target_level)
 
+        # 延迟打点：计时起点在两步入参校验之后（校验失败的瞬时拒绝不计样本）；成功与异常出口都计样本
+        started = time.perf_counter()
+        try:
+            return await self._search_bottom_up_by_level(query_text, target_level, collection, limit, tenant_id, filter_payload)
+        finally:
+            self._record_latency(started)
+
+    async def _search_bottom_up_by_level(
+        self,
+        query_text: str,
+        target_level: str,
+        collection: str,
+        limit: int,
+        tenant_id: str | None,
+        filter_payload: dict | None,
+    ) -> list[SearchResult]:
+        """按目标层级分发自底向上检索（入参已校验）.
+
+        Args:
+            query_text: 查询文本
+            target_level: 检索目标粒度层级（"L1"/"L2"/"L3"/"L4"）
+            collection: Collection 名称
+            limit: 返回结果数量限制
+            tenant_id: 租户 ID
+            filter_payload: Payload 过滤条件
+
+        Returns:
+            按相关性降序排列的检索结果列表
+        """
         # L1/L2 摘要检索
         if target_level == "L1":
             return await self._search_l1_summaries(
@@ -782,6 +848,19 @@ class LayeredRetrievalService:
             for r in raw_results
             if "id" in r and "score" in r
         ]
+
+    def _record_latency(self, started: float) -> None:
+        """记录一次检索耗时样本（度量组件自身故障不得外溢到检索调用方）.
+
+        Args:
+            started: 计时起点（time.perf_counter 口径）
+        """
+        if self._latency is None:
+            return
+        try:
+            self._latency.record(LatencyOperations.LAYERED_RETRIEVAL, time.perf_counter() - started)
+        except Exception as error:
+            logger.warning("检索延迟打点失败（度量自身故障不影响检索）: %s: %s", type(error).__name__, error)
 
     @staticmethod
     def _validate_inputs(query_text: str, collection: str, limit: int, tenant_id: str | None = None) -> None:

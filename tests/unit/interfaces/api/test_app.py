@@ -186,6 +186,7 @@ _PROTECTED_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("GET", "/api/v1/roles"),
     ("GET", "/api/v1/roles/{role_id}"),
     ("GET", "/api/v1/search/trace/{document_id}"),
+    ("GET", "/api/v1/system/dashboard"),
     ("GET", "/api/v1/tools/{slug}/schema"),
     ("GET", "/api/v1/tools/{tool_id}/versions"),
     ("GET", "/api/v1/tools/{tool_id}/versions/traffic"),

@@ -236,7 +236,7 @@ def build_default_route_table() -> GatewayRouteTable:
     """构造缺省路由表（唯一事实源——与运行时路由表对账）.
 
     Returns:
-        含 10 条具名规则与 1 条缺省规则的路由表
+        含 11 条具名规则与 1 条缺省规则的路由表
     """
     authenticated = AccessLevel.AUTHENTICATED
     public = AccessLevel.PUBLIC
@@ -285,6 +285,16 @@ def build_default_route_table() -> GatewayRouteTable:
             body_limit_tier=BodyLimitTier.EXEMPT,
             exempt=True,
             restrict_source_network=True,
+        ),
+        RouteRule(
+            rule_id="system-dashboard",
+            methods=frozenset({"GET"}),
+            paths=("/api/v1/system/dashboard",),
+            match=exact,
+            access=authenticated,
+            required_role="admin",
+            rate_limit_tier=RateLimitTier.IP_AND_USER,
+            body_limit_tier=BodyLimitTier.STANDARD,
         ),
         RouteRule(
             rule_id="docs",

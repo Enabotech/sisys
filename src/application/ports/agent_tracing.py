@@ -127,6 +127,28 @@ class SpanAttributeKeys:
     EVAL_CONFIDENCE_ACCURACY: str = "eval.confidence_accuracy"
     DRIFT_DETECTED: str = "drift.detected"
 
+    # Story 7-4：健康度仪表盘 span 属性键（根 span 15 键 + 探测子 span 3 键 + 分段子 span 2 键）
+    HEALTH_STATUS: str = "health.status"
+    HEALTH_BUILD_DEGRADED: str = "health.build_degraded"
+    HEALTH_FAILED_COMPONENTS: str = "health.failed_components"
+    AGENTS_ACTIVE: str = "agents.active"
+    AGENTS_FAILED: str = "agents.failed"
+    RETRIEVAL_HYBRID_P95_MS: str = "retrieval.hybrid.p95_ms"
+    RETRIEVAL_LAYERED_P95_MS: str = "retrieval.layered.p95_ms"
+    TOKEN_TODAY_TOTAL_TOKENS: str = "token.today.total_tokens"
+    TOKEN_MONTH_TOTAL_TOKENS: str = "token.month.total_tokens"
+    TOKEN_MONTH_COST_CNY: str = "token.month.cost_cny"
+    CACHE_HIT_RATE: str = "cache.hit_rate"
+    EVENTS_OUTBOX_PENDING: str = "events.outbox_pending"
+    EVENTS_OUTBOX_OLDEST_PENDING_AGE_SECONDS: str = "events.outbox_oldest_pending_age_seconds"
+    EVENTS_DEAD_LETTERS_PENDING: str = "events.dead_letters_pending"
+    EVENTS_EXCEPTION_TOTAL: str = "events.exception_total"
+    HEALTH_COMPONENT: str = "health.component"
+    HEALTH_COMPONENT_STATUS: str = "health.component_status"
+    HEALTH_LATENCY_MS: str = "health.latency_ms"
+    HEALTH_SECTION_AVAILABLE: str = "health.section.available"
+    HEALTH_SECTION_DEGRADED: str = "health.section.degraded"
+
 
 class SpanNames:
     """span 名称常量（agent_execution 根 span[epics 钦定] + agent.{phase} 六阶段前缀）。
@@ -137,6 +159,11 @@ class SpanNames:
 
     AGENT_EXECUTION: str = "agent_execution"
     PHASE_PREFIX: str = "agent."
+
+    # Story 7-4：健康度仪表盘 span 名（根 span + 每组件探测子 span + 每数据段子 span 前缀）
+    HEALTH_DASHBOARD: str = "health_dashboard"
+    HEALTH_PROBE: str = "health.probe"
+    HEALTH_SECTION_PREFIX: str = "health.section."
 
 
 __all__ = [

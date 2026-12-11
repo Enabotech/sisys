@@ -21,3 +21,11 @@ class DeadLetterQueue(Protocol):
     async def enqueue(self, event: DomainEvent, error: str, retry_count: int = 0) -> None: ...
 
     async def dequeue(self) -> tuple[DomainEvent, str, int] | None: ...
+
+    async def count_pending(self) -> int:
+        """统计待处理（pending）的死信条数（运维读面——死信队列深度）
+
+        Returns:
+            pending 状态的死信条数
+        """
+        ...

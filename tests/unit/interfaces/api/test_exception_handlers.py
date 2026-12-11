@@ -9,6 +9,7 @@ Reference: src/interfaces/api/exception_handlers.py
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 from unittest import mock
 from unittest.mock import MagicMock
@@ -32,6 +33,7 @@ from src.domain.exceptions import (
     ArchiveConflictError,
     ArchiveNotFoundError,
     ArchiveStorageError,
+    AuditError,
     AuthenticationError,
     BaseException,
     BrandTemplateStorageError,
@@ -170,6 +172,7 @@ from src.interfaces.api.exception_handlers import (
     ExceptionHandlers,
     _get_http_status,
     build_domain_error_response,
+    get_server_error_codes,
     register_exception_handlers,
 )
 
@@ -1866,3 +1869,95 @@ class TestRestApiAuthMatrix:
             headers={"X-Tenant-ID": "t1", "Authorization": "Bearer forged-invalid"},
         )
         assert resp.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Story 7-4：服务端错误码集合的派生（健康度仪表盘 events 段的注入码集）
+# ---------------------------------------------------------------------------
+
+
+class TestGetServerErrorCodes:
+    """get_server_error_codes：规则与 _get_http_status 单一真源（精确类型 → issubclass 回退 → 未映射按 500）。"""
+
+    def test_returns_a_frozen_set_of_concrete_numeric_codes(self):
+        """返回 frozenset，每个成员都是纯数字码形态（无占位形态）。"""
+        codes = get_server_error_codes()
+
+        assert isinstance(codes, frozenset)
+        assert codes
+        assert all(re.fullmatch(r"EXCEPTION_\d+", code) for code in codes), sorted(codes)
+
+    @pytest.mark.parametrize(
+        ("exception_type", "code"),
+        [
+            (StorageError, "EXCEPTION_103"),
+            (ConfigurationError, "EXCEPTION_101"),
+            (NetworkError, "EXCEPTION_102"),
+        ],
+    )
+    def test_exact_registered_server_errors_are_included(self, exception_type, code):
+        """精确注册为 5xx 的异常码计入（ConfigurationError 带子类——不因「有子类」被排除）。"""
+        assert code in get_server_error_codes()
+        assert _get_http_status(exception_type("x")) >= 500
+
+    def test_subclass_fallback_to_server_error_is_included(self):
+        """自身未精确注册、经 issubclass 回退到 5xx 的异常码计入（AuditError → SystemException → 500）。"""
+        assert "EXCEPTION_105" in get_server_error_codes()
+        assert AuditError not in EXCEPTION_HTTP_MAP, "前置：AuditError 自身未精确注册（确实走了回退）"
+
+    def test_subclass_fallback_to_502_is_included(self):
+        """经 issubclass 回退到 502 的外部依赖类异常码同样计入（5xx 口径）。"""
+        from src.domain.exceptions.embedding_exceptions import EmbeddingAPIError, EmbeddingModelError
+
+        codes = get_server_error_codes()
+
+        assert EmbeddingAPIError not in EXCEPTION_HTTP_MAP and EmbeddingModelError not in EXCEPTION_HTTP_MAP
+        assert _get_http_status(EmbeddingAPIError("x")) == 502
+        assert {"EXCEPTION_306", "EXCEPTION_308"} <= codes
+
+    @pytest.mark.parametrize(
+        ("exception_type", "code"),
+        [
+            (PermissionDeniedError, "EXCEPTION_204"),
+            (AuthenticationError, "EXCEPTION_205"),
+        ],
+    )
+    def test_client_errors_are_excluded(self, exception_type, code):
+        """映射到 4xx 的异常码不计入。"""
+        assert code not in get_server_error_codes()
+        assert _get_http_status(exception_type("x")) < 500
+
+    def test_gateway_5xx_statuses_count_as_server_errors(self):
+        """5xx 口径含 502/503/504：外部依赖类的 5xx 码同样计入。"""
+        codes = get_server_error_codes()
+
+        assert "EXCEPTION_303" in codes
+        assert _get_http_status(ServiceUnavailableError("x")) == 503
+
+    def test_placeholder_codes_are_excluded(self):
+        """占位码（根类与三个分层基类）不计入。"""
+        codes = get_server_error_codes()
+
+        assert not ({"EXCEPTION_000", "EXCEPTION_1XX", "EXCEPTION_2XX", "EXCEPTION_3XX"} & codes)
+
+    def test_unmapped_class_with_its_own_code_counts_as_server_error(self):
+        """用例内动态定义、赋专属合法码的未映射子类按 500 计入（不按「无子类」过滤，也不要求精确注册）。"""
+
+        class _UnmappedServerError(AuditError):
+            code = "EXCEPTION_996"
+
+        assert "EXCEPTION_996" in get_server_error_codes()
+
+    def test_derivation_agrees_with_the_status_lookup_on_a_sample(self):
+        """逐类对账：某类的码在集合中，当且仅当它映射到 5xx（抽样可无参构造的具体异常）。"""
+        codes = get_server_error_codes()
+        sampled = (
+            StorageError,
+            NetworkError,
+            PermissionDeniedError,
+            AuthenticationError,
+            ServiceUnavailableError,
+        )
+        for exception_type in sampled:
+            expected = _get_http_status(exception_type("x")) >= 500
+            assert (exception_type.code in codes) is expected, exception_type.__name__

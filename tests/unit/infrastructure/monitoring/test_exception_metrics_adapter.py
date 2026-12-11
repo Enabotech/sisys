@@ -72,3 +72,24 @@ class TestExceptionMetricsAdapterDelegation:
         adapter = ExceptionMetricsAdapter()
         assert hasattr(adapter, "record_exception")
         assert callable(adapter.record_exception)
+
+
+class TestCollectAsDictDelegation:
+    """Story 7-4：collect_as_dict 读面委托到实现（行为断言而非 hasattr）。"""
+
+    def test_collect_as_dict_delegates_to_impl(self) -> None:
+        """collect_as_dict 应委托到 _impl 并原样返回其计数字典."""
+        adapter = ExceptionMetricsAdapter()
+        impl_mock = MagicMock()
+        impl_mock.collect_as_dict.return_value = {"StorageError:EXCEPTION_103": 3}
+        adapter._impl = impl_mock
+
+        assert adapter.collect_as_dict() == {"StorageError:EXCEPTION_103": 3}
+        impl_mock.collect_as_dict.assert_called_once_with()
+
+    def test_collect_as_dict_reflects_recorded_exceptions(self) -> None:
+        """真实实现：record_exception 后 collect_as_dict 以「类型:异常码」为键给出计数."""
+        adapter = ExceptionMetricsAdapter()
+        adapter.record_exception("StorageError", "EXCEPTION_103")
+
+        assert adapter.collect_as_dict().get("StorageError:EXCEPTION_103") == 1

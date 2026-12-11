@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Protocol, runtime_checkable
 from uuid import UUID
 
@@ -68,4 +69,20 @@ class OutboxRepository(Protocol):
 
         Returns:
             清理的记录数量
+        """
+
+    async def count_by_status(self) -> dict[str, int]:
+        """按状态分组统计发件箱记录数（运维读面——事件积压的队列深度）
+
+        Returns:
+            状态到记录数的映射（如 {"pending": 3, "published": 5}）；无记录时为空字典
+        """
+
+    async def oldest_pending_at(self) -> datetime | None:
+        """取最老一条待发布（pending）记录的创建时间（运维读面——最老消息年龄的原始值）
+
+        只返回时间戳、不计算年龄：年龄由调用方以各自的时钟派生，避免读面持有隐藏时钟。
+
+        Returns:
+            最老待发布记录的创建时间（UTC）；无待发布记录时为 None
         """

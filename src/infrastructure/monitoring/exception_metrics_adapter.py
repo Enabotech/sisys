@@ -32,3 +32,11 @@ class ExceptionMetricsAdapter(ExceptionMetricsPort):
             code: 可选的错误码
         """
         self._impl.record_exception(exception_type, code)
+
+    def collect_as_dict(self) -> dict[str, int]:
+        """收集全部异常计数
+
+        Returns:
+            异常计数字典：键为「异常类型」或「异常类型:错误码」，值为进程生命周期内的累计次数
+        """
+        return self._impl.collect_as_dict()

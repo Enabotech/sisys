@@ -624,16 +624,33 @@ def bootstrap() -> None:
 
     register_port(
         name="outbox_repo",
-        version="v1.0.0",
+        # Story 7-4：追加 count_by_status / oldest_pending_at 读面（兼容变更）——v1.0.0 → v1.1.0
+        version="v1.1.0",
         interface=OutboxRepository,
         # Story 4.7：lambda 注入 session_factory（后台/CLI 路径 fallback 独立
         # session——无请求 session 时事件静默丢失的结构性修复；HTTP 路径仍走
         # 请求 session 同事务，事务性原子性不变）
+        # Story 7-4：注入的工厂对两个运维读面是优先通道（读面经它走独立短只读会话，不并入请求事务）
         impl=lambda resolver: __import__(
             "src.infrastructure.messaging.outbox.outbox_repository",
             fromlist=["PostgreSQLOutboxRepository"],
         ).PostgreSQLOutboxRepository(session_factory=resolver.resolve("session_factory")),
         module="src.infrastructure.messaging.outbox.outbox_repository",
+        lifetime=Lifetime.SINGLETON,
+        owner="messaging-team",
+        compatibility=("v1.0.0",),
+    )
+
+    # Story 7-4：死信队列首次注册（events 段死信读面——延迟加载的 PG 实现经构造器参数名
+    # 自动注入 session_factory，count_pending 据此走独立短只读会话；写侧仍由消费基建专项接线）
+    from src.domain.ports.dead_letter_queue import DeadLetterQueue
+
+    register_port(
+        name="dead_letter_queue",
+        version="v1.0.0",
+        interface=DeadLetterQueue,
+        impl="src.infrastructure.messaging.outbox.postgres_dead_letter_queue.PostgresDeadLetterQueue",
+        module="src.infrastructure.messaging.outbox.postgres_dead_letter_queue",
         lifetime=Lifetime.SINGLETON,
         owner="messaging-team",
     )
@@ -941,12 +958,115 @@ def bootstrap() -> None:
 
     register_port(
         name="exception_metrics",
-        version="v1.0.0",
+        # Story 7-4：追加 collect_as_dict 读面（兼容变更）——v1.0.0 → v1.1.0
+        version="v1.1.0",
         interface=ExceptionMetricsPort,
         impl="src.infrastructure.monitoring.exception_metrics_adapter.ExceptionMetricsAdapter",
         module="src.infrastructure.monitoring.exception_metrics_adapter",
         lifetime=Lifetime.SINGLETON,
         owner="monitoring-team",
+        compatibility=("v1.0.0",),
+    )
+
+    # Story 7-4：延迟度量（滑动窗口 + Prometheus 直方图——检索入口打点的写入方 / 健康度仪表盘的读取方）
+    from src.domain.ports.latency_metrics import LatencyMetricsPort
+    from src.infrastructure.config.latency_metrics import build_latency_metrics
+
+    register_port(
+        name="latency_metrics",
+        version="v1.0.0",
+        interface=LatencyMetricsPort,
+        impl=build_latency_metrics,
+        module="src.infrastructure.monitoring.latency_metrics",
+        lifetime=Lifetime.SINGLETON,
+        owner="monitoring-team",
+    )
+
+    # Story 7-4：Token 用量账本（逐次调用明细——仪表盘 tokens 段的读源；恒注入 session_factory 走独立短事务）
+    from src.domain.ports.token_usage_ledger import TokenUsageLedgerPort
+    from src.infrastructure.config.token_usage import build_token_usage_ledger
+
+    register_port(
+        name="token_usage_ledger",
+        version="v1.0.0",
+        interface=TokenUsageLedgerPort,
+        impl=build_token_usage_ledger,
+        module="src.infrastructure.storage.postgresql.repository.token_usage_ledger_repository",
+        lifetime=Lifetime.SINGLETON,
+        owner="monitoring-team",
+    )
+
+    # Story 7-4：LLM 用量记录器（响应 usage → 成本计算 → metrics 计数器 + 逐次调用明细账本）
+    from src.infrastructure.config.token_usage import build_llm_usage_recorder
+    from src.infrastructure.monitoring.llm_usage_recorder import LLMUsageRecorder
+
+    register_port(
+        name="llm_usage_recorder",
+        version="v1.0.0",
+        interface=LLMUsageRecorder,
+        impl=build_llm_usage_recorder,
+        module="src.infrastructure.monitoring.llm_usage_recorder",
+        lifetime=Lifetime.SINGLETON,
+        owner="monitoring-team",
+    )
+
+    # Story 7-4：组件健康探测（六探测适配器元组——顺序与 COMPONENTS 一致；interface 是内置类型 tuple，
+    # PortSpec.interface 的类型标注是 Type、泛型别名不入参，元素契约是 ComponentProbePort）
+    from src.infrastructure.config.health_dashboard import build_component_probes
+
+    register_port(
+        name="component_health_probes",
+        version="v1.0.0",
+        interface=tuple,
+        impl=build_component_probes,
+        module="src.infrastructure.monitoring.component_probes",
+        lifetime=Lifetime.SINGLETON,
+        owner="platform",
+    )
+
+    # Story 7-4：健康度仪表盘聚合服务（读侧聚合——R2 应用层具体端口组合注入十个既有端口）
+    # SINGLETON 捕获 SCOPED 声明注记（6-8 executive_view_service 先例同款）：本服务捕获 agent_repository 与
+    # snapshot_repository 两个 SCOPED 依赖——clear_scoped() 生产未接线，SCOPED 与 SINGLETON 行为等价；
+    # CLI 一次性进程 + 测试双清下无故障面。
+    # server_error_codes 在装配时自统一异常处理器的公开辅助派生（DC-25——HTTP 映射表住 interfaces 层，
+    # application 层不得 import；组合根是其既有消费方）。
+    from src.application.ports.health_dashboard import HealthDashboardPort
+    from src.application.services.health_dashboard_service import HealthDashboardService
+    from src.application.use_cases.get_health_dashboard import GetHealthDashboardUseCase
+    from src.interfaces.api.exception_handlers import get_server_error_codes
+
+    register_port(
+        name="health_dashboard_service",
+        version="v1.0.0",
+        interface=HealthDashboardPort,
+        impl=lambda resolver: HealthDashboardService(
+            probes=resolver.resolve("component_health_probes"),
+            latency=resolver.resolve("latency_metrics"),
+            token_ledger=resolver.resolve("token_usage_ledger"),
+            agent_repository=resolver.resolve("agent_repository"),
+            snapshot_repository=resolver.resolve("snapshot_repository"),
+            cache_metrics=resolver.resolve("cache_metrics"),
+            outbox_repository=resolver.resolve("outbox_repo"),
+            dead_letter_queue=resolver.resolve("dead_letter_queue"),
+            exception_metrics=resolver.resolve("exception_metrics"),
+            server_error_codes=get_server_error_codes(),
+            tracing=resolver.resolve("agent_tracing"),
+        ),
+        module="src.application.services.health_dashboard_service",
+        lifetime=Lifetime.SINGLETON,
+        owner="platform",
+        tags=("health", "dashboard", "application"),
+    )
+
+    register_port(
+        name="health_dashboard_use_case",
+        version="v1.0.0",
+        interface=GetHealthDashboardUseCase,
+        impl=lambda resolver: GetHealthDashboardUseCase(service=resolver.resolve("health_dashboard_service")),
+        module="src.application.use_cases.get_health_dashboard",
+        lifetime=Lifetime.SINGLETON,
+        owner="platform",
+        tags=("health", "dashboard", "use_case", "application"),
     )
 
     register_port(
@@ -1902,6 +2022,8 @@ def bootstrap() -> None:
             graph_search=resolver.resolve("graph_search_service"),
             weights=[1.0, 1.0, 0.5],
             reranker=resolver.resolve_optional("reranker"),
+            # Story 7-4：检索耗时打点（接口面未变的可选构造参数——端口版本与生命周期不动）
+            latency=resolver.resolve("latency_metrics"),
         ),
         module="src.application.services.hybrid_search_service",
         lifetime=Lifetime.SCOPED,
@@ -1976,6 +2098,8 @@ def bootstrap() -> None:
             hybrid_search=resolver.resolve("hybrid_search_service"),
             l3_vector=resolver.resolve("l3_vector"),
             embedding_service=resolver.resolve("embedding_service"),
+            # Story 7-4：检索耗时打点（接口面未变的可选构造参数——端口版本与生命周期不动）
+            latency=resolver.resolve("latency_metrics"),
         ),
         module="src.application.services.layered_retrieval_service",
         lifetime=Lifetime.SCOPED,
@@ -2284,7 +2408,11 @@ def bootstrap() -> None:
         impl=lambda resolver: __import__(
             "src.infrastructure.external_services.llm.litellm_llm_client",
             fromlist=["LitellmLLMClient"],
-        ).LitellmLLMClient(build_default_llm_config()),
+        ).LitellmLLMClient(
+            build_default_llm_config(),
+            # Story 7-4：真实用量捕获（接口面未变的可选构造参数——端口版本与生命周期不动）
+            usage_recorder=resolver.resolve("llm_usage_recorder"),
+        ),
         module="src.infrastructure.external_services.llm.litellm_llm_client",
         lifetime=Lifetime.SINGLETON,
         owner="foundation-team",
@@ -3089,7 +3217,8 @@ def bootstrap() -> None:
     # adapter 经组合根 SINGLETON redis_adapter 注入）
     register_port(
         name="agent_repository",
-        version="v1.0.0",
+        # Story 7-4：追加 list_all 枚举（兼容变更）——v1.0.0 → v1.1.0
+        version="v1.1.0",
         interface=__import__(
             "src.domain.ports.agent_repository",
             fromlist=["AgentRepository"],
@@ -3104,6 +3233,7 @@ def bootstrap() -> None:
         lifetime=Lifetime.SCOPED,
         owner="platform",
         tags=("redis", "agent"),
+        compatibility=("v1.0.0",),
     )
     # InstantiateAgentUseCase — Agent 实例化用例（应用层，interface 绑定自身类型——
     # 对齐 orchestration_service 先例；SINGLETON，工厂 resolve 四依赖：

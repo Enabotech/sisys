@@ -300,7 +300,7 @@ MCP ──→ 外部 Agent 发现/调用工具箱（V2+ 启用）
 | `sisys checkpoint recover/list/show` | PlanningGenerationUseCase | or.md 1.3(4) |
 | `sisys archive query/diff/timeline` | SystemOperationsUseCase（调用 `ArchiveReadModelPort` CQRS 读模型，跨 Plan/Checkpoint 聚合根投影） | or.md 1.3(5) |
 | `sisys archive link/branch/create` | SystemOperationsUseCase（操作 Archive 聚合根，发布 `ArchiveCreated/Linked/Branched` 事件） | or.md 1.3(5) |
-| `sisys system auth/monitor/route` | SystemOperationsUseCase | or.md 1.3(5) |
+| `sisys system auth/monitor/route` | SystemOperationsUseCase（Story 7-4 OD-16 注记：规划态命名、全仓零命中；`health` 与 `monitor` 实际消费 `GetHealthDashboardUseCase`） | or.md 1.3(5) |
 
 #### 规则 3：Skills 在 DDD 架构中的精确位置（对标 Anthropic Claude Code Skills）
 
@@ -558,12 +558,15 @@ sisys archive diff --branch-a <id> --branch-b <id>  # 分支差异对比
 sisys system auth login --user <name> --password-file <path>  # 凭据登录
 sisys system auth logout --token <token>                      # 注销
 sisys system auth status                                      # 当前会话状态
-sisys system monitor [--metric <name>] [--format json|table]  # 监控指标查询
+sisys system monitor [--format json|table|pretty]             # 健康度仪表盘快照（Story 7-4 已实现——OD-16：去掉规划态 --metric，输出与 GET /system/dashboard 同源；指标文本面由 /system/metrics 承载）
 sisys system route [--model <name>] [--format json]           # UDMR 路由决策查询
-sisys system health [--format json|table|pretty]              # 健康检查
+sisys system health [--format json|table|pretty]              # 组件健康（Story 7-4 已实现——输出仪表盘快照的 components 段）
 sisys system config show <key>                                # 配置项查看
 sisys system audit query [--tenant <id>] [--time-range <s:e>] # 审计日志查询
 ```
+
+> 实现状态（Story 7-4）：`sisys system health` 与 `monitor` 已交付（查询命令，退出码恒 0——系统状态经输出表达）；
+> `auth`、`route`、`config show`、`audit query` 与 `sisys config` 命令族未实现（`7-1-DF2` 顺延清单）。
 
 #### 4.3.8 配置管理（sisys config）
 
@@ -1501,6 +1504,7 @@ Location: /api/v1/documents/batch/{job_id}
 | `/auth/login` | POST | 用户登录 | P0 |
 | `/system/health` | GET | 健康检查 | P0 |
 | `/system/metrics` | GET | 监控指标查询 | P0 |
+| `/system/dashboard` | GET | 健康度仪表盘（六段聚合快照——基础设施组件健康、Agent 健康度、真实 Token 与成本、检索延迟、缓存命中率、事件积压与异常计数；仅 admin，Story 7-4） | P1（FR-CP-03 为 P0） |
 
 ### 8.3 API Gateway 要求
 
@@ -1887,6 +1891,28 @@ async def execute_tool(tool_id: str, input_data: Dict):
     return result
 ```
 
+### 16.4 健康度仪表盘（Story 7-4）
+
+`GET /api/v1/system/dashboard`（仅 `admin`）与 `sisys system health` / `sisys system monitor` 同源消费
+`GetHealthDashboardUseCase`，一次请求给出六段聚合快照——每段恒含 `available` 与 `degraded` 两个哨兵键，
+数据源失败只把该段标降级（响应仍 200）：
+
+| 数据段 | 内容 | 数据源与口径 |
+|--------|------|-------------|
+| `components` | PostgreSQL、Redis、Qdrant、MinIO、Neo4j、RabbitMQ 六组件的实时健康、探测耗时与失败类别 | 六探测并发执行（2 秒超时权威）；RabbitMQ 用独立短连接、MinIO 访问免认证的 `/minio/health/cluster`、其余调用各连接管理器的 `health_check()` |
+| `agents` | 各 Agent 的生命周期状态、健康、失败原因与最近一次评估分数；活跃会话数与并发上限（MVP 10） | Redis 枚举（至多 200 条）；评估分数经快照只读通道 |
+| `latency` | `retrieval.hybrid` 与 `retrieval.layered` 的 P50/P95/P99/最大耗时与达标标志（目标 P95 800ms） | 进程内滑动窗口（10 分钟、至多 2048 样本）的 nearest-rank 分位数；同步观测 Prometheus 直方图 `sisys_operation_duration_seconds{operation}` |
+| `tokens` | 今日与本月合计、最近 24 个小时桶趋势、按模型与路由类型拆分的 Token 与成本 | 逐次调用明细账本（PostgreSQL `token_usage_log`，一次 LLM 调用一行）经一次 SQL 小时聚合派生；日界与小时截断按 UTC |
+| `cache` | 语义缓存命中率、命中/未命中次数与估算节省 Token | 语义缓存指标端口 |
+| `events` | 发件箱各状态行数与最老待发布年龄、待处理死信数、进程启动以来的异常计数（含服务端错误码合计） | 发件箱、死信队列与异常指标三个读面 |
+
+- 系统状态推导：任一关键组件（PostgreSQL、Redis、RabbitMQ）不健康 → `unhealthy`；其余降级条件（非关键组件不健康、
+  存在 failed 的 Agent、活跃会话达上限、检索 P95 超目标、死信待处理、最老待发布行超过 300 秒、任一段降级）→ `degraded`。
+- Trace 输出：根 span `health_dashboard` + 每组件一个 `health.probe` + 每段一个 `health.section.<段名>`
+  （属性键登记 `SpanNames`/`SpanAttributeKeys`，复用 Story 5.7 的追踪端口；追踪未启用时仪表盘照常返回）。
+- 进程本地口径：`latency`、`cache` 与 `events.exceptions` 是处理该请求的进程的本地状态——多副本部署下各副本数字不同。
+- 告警类指标（Token 超预算、LLM 调用延迟 P95、成本节省比率）不在仪表盘内（拉取式、不含告警）。
+
 ---
 
 ## 12. 事件监听适配器规范
@@ -2040,6 +2066,7 @@ GET    /api/v1/archive/diff                 # 分支差异对比
 POST   /api/v1/auth/login                   # 用户登录
 GET    /api/v1/system/health                # 健康检查
 GET    /api/v1/system/metrics               # 监控指标
+GET    /api/v1/system/dashboard            # 健康度仪表盘（Story 7-4，仅 admin）
 ```
 
 ### 13.4 无障碍设计要求（WCAG 2.1 AA）

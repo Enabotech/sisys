@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -14,6 +16,7 @@ import pytest
 from src.application.services.hybrid_search_service import HybridSearchService
 from src.domain.exceptions import HybridSearchError, ValidationError
 from src.domain.ports.l3_vector import SearchResult
+from src.domain.ports.latency_metrics import LatencyOperations
 
 
 def _make_mock_dense_service(
@@ -462,3 +465,132 @@ class TestHybridSearchServiceAsyncioGather:
         dense_mock.search.assert_called_once()
         sparse_mock.search.assert_called_once()
         graph_mock.search.assert_called_once()
+
+
+# ===================================================================
+# Story 7-4: 检索延迟打点（可选依赖 latency——未注入时零行为变化）
+# ===================================================================
+
+
+def _make_latency_metrics() -> MagicMock:
+    """构造 LatencyMetricsPort 替身（同步端口——record 是同步方法）."""
+    from src.domain.ports.latency_metrics import LatencyMetricsPort
+
+    return MagicMock(spec=LatencyMetricsPort)
+
+
+def _make_timed_hybrid_service(
+    latency: MagicMock | None,
+    *,
+    dense_mock: AsyncMock | None = None,
+    channel_failure: Exception | None = None,
+) -> HybridSearchService:
+    """构造注入延迟度量端口的 HybridSearchService（未注入 Graph 通道）.
+
+    Args:
+        latency: 延迟度量端口替身（None 即不打点）
+        dense_mock: Dense 通道替身（缺省返回空结果）
+        channel_failure: 给定时 Dense 与 Sparse 两路通道都以该异常失败（三路全失败形态）
+    """
+    from src.domain.services.rrf_fusion import fuse as real_fuse
+
+    return HybridSearchService(
+        dense_search=dense_mock or _make_mock_dense_service(side_effect=channel_failure),
+        sparse_search=_make_mock_sparse_service(side_effect=channel_failure),
+        fuse=MagicMock(wraps=real_fuse),
+        weights=[1.0, 1.0, 0.5],
+        latency=latency,
+    )
+
+
+class TestHybridSearchLatencyRecording:
+    """混合检索的延迟打点（Story 7-4 AC-5）."""
+
+    @pytest.mark.asyncio
+    async def test_successful_search_records_exactly_one_sample(self) -> None:
+        """一次成功检索：record 恰被调用一次，操作名为 retrieval.hybrid，耗时不小于内层延迟."""
+
+        async def _slow_search(*args: Any, **kwargs: Any) -> list[SearchResult]:
+            await asyncio.sleep(0.02)
+            return [SearchResult(id="d1", score=0.9, payload={})]
+
+        latency = _make_latency_metrics()
+        dense_mock = _make_mock_dense_service()
+        dense_mock.search.side_effect = _slow_search
+        service = _make_timed_hybrid_service(latency, dense_mock=dense_mock)
+
+        result = await service.search("test_collection", "查询文本")
+
+        assert len(result) == 1
+        latency.record.assert_called_once()
+        operation, duration_seconds = latency.record.call_args.args
+        assert operation == LatencyOperations.HYBRID_RETRIEVAL
+        assert 0.02 <= duration_seconds < 1.0
+
+    @pytest.mark.asyncio
+    async def test_failed_search_records_sample_and_reraises(self) -> None:
+        """三路全失败抛 HybridSearchError：record 仍恰一次且异常原样上抛（失败路径同样计样本）."""
+        latency = _make_latency_metrics()
+        service = _make_timed_hybrid_service(latency, channel_failure=RuntimeError("检索通道不可用"))
+
+        with pytest.raises(HybridSearchError):
+            await service.search("test_collection", "查询文本")
+
+        latency.record.assert_called_once()
+        assert latency.record.call_args.args[0] == LatencyOperations.HYBRID_RETRIEVAL
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("collection", "query_text", "limit"),
+        [("test_collection", "", 10), ("", "查询文本", 10), ("test_collection", "查询文本", 0)],
+        ids=["empty-query", "empty-collection", "invalid-limit"],
+    )
+    async def test_validation_failure_records_nothing(self, collection: str, query_text: str, limit: int) -> None:
+        """入参校验失败（ValidationError）是瞬时拒绝：record 零调用."""
+        latency = _make_latency_metrics()
+        service = _make_timed_hybrid_service(latency)
+
+        with pytest.raises(ValidationError):
+            await service.search(collection, query_text, limit=limit)
+
+        latency.record.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_latency_port_failure_does_not_leak(self, caplog: pytest.LogCaptureFixture) -> None:
+        """度量端口自身抛错：检索返回值不变，只记一条 WARNING."""
+        latency = _make_latency_metrics()
+        latency.record.side_effect = RuntimeError("度量不可用")
+        service = _make_timed_hybrid_service(latency)
+
+        with caplog.at_level(logging.WARNING, logger="src.application.services.hybrid_search_service"):
+            result = await service.search("test_collection", "查询文本")
+
+        assert isinstance(result, list)
+        warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+        assert len(warnings) == 1, [record.getMessage() for record in warnings]
+
+    @pytest.mark.asyncio
+    async def test_without_latency_port_behaviour_is_unchanged(self, caplog: pytest.LogCaptureFixture) -> None:
+        """未注入端口：检索照常返回且零 WARNING 日志（缺省 None 使存量构造零影响）."""
+        service = _make_timed_hybrid_service(None)
+
+        with caplog.at_level(logging.WARNING, logger="src.application.services.hybrid_search_service"):
+            result = await service.search("test_collection", "查询文本")
+
+        assert isinstance(result, list)
+        assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+    def test_latency_dependency_is_keyword_only(self) -> None:
+        """可选依赖是 keyword-only：第 7 个位置实参被拒（既有 6 个位置参数的构造形态不受影响）."""
+        positional_arguments: list[Any] = [
+            _make_mock_dense_service(),
+            _make_mock_sparse_service(),
+            MagicMock(),
+            None,
+            None,
+            None,
+            _make_latency_metrics(),
+        ]
+
+        with pytest.raises(TypeError):
+            HybridSearchService(*positional_arguments)

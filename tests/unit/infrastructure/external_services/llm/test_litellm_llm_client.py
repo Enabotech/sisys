@@ -6,9 +6,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import time
 from dataclasses import dataclass
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pydantic import BaseModel, Field
@@ -937,3 +940,187 @@ class TestCallConfigMerging:
         call_kwargs = mock_acompletion.call_args.kwargs
         assert call_kwargs["temperature"] == 0.9
         assert call_kwargs["max_tokens"] == 500
+
+
+# ===================================================================
+# Story 7-4: LLM 响应的真实用量捕获（可选依赖 usage_recorder——未注入时零行为变化）
+# ===================================================================
+
+
+def _make_client_with_recorder(
+    recorder: AsyncMock | None, llm_config: LLMConfig, circuit_breaker: CircuitBreaker
+) -> LitellmLLMClient:
+    """构造注入用量记录器的客户端（其余构造参数与存量夹具一致）。"""
+    return LitellmLLMClient(
+        config=llm_config,
+        circuit_breaker=circuit_breaker,
+        retry_max_attempts=3,
+        retry_min_wait=0.1,
+        retry_max_wait=0.2,
+        usage_recorder=recorder,
+    )
+
+
+def _make_recorder() -> AsyncMock:
+    """用量记录器替身（LLMUsageRecorder 的 record 是 async 方法）。"""
+    from src.infrastructure.monitoring.llm_usage_recorder import LLMUsageRecorder
+
+    return AsyncMock(spec=LLMUsageRecorder)
+
+
+class TestUsageRecording:
+    """generate / structured_generate 两条路径的用量捕获（Story 7-4 AC-4）。"""
+
+    @patch("src.infrastructure.external_services.llm.litellm_llm_client.litellm.acompletion")
+    async def test_generate_calls_recorder_once_with_parsed_response(
+        self, mock_acompletion: MagicMock, llm_config: LLMConfig, circuit_breaker: CircuitBreaker
+    ) -> None:
+        """generate：记录器恰被调用一次——入参为解析后的响应、生效配置、调用类型与测得的耗时.
+
+        耗时覆盖整个重试块（含退避）：让 acompletion 睡 20 毫秒，断言入账耗时不小于该延迟。
+        """
+        mock_response = _make_mock_litellm_response()
+
+        async def _slow_acompletion(**kwargs: object) -> MagicMock:
+            await asyncio.sleep(0.02)
+            return mock_response
+
+        mock_acompletion.side_effect = _slow_acompletion
+        recorder = _make_recorder()
+        client = _make_client_with_recorder(recorder, llm_config, circuit_breaker)
+
+        result = await client.generate(prompt="Hello")
+
+        recorder.record.assert_called_once()
+        response, config = recorder.record.call_args.args
+        assert response is result
+        assert response.usage == {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30}
+        assert config is llm_config
+        assert recorder.record.call_args.kwargs["call_kind"] == "generate"
+        assert recorder.record.call_args.kwargs["duration_seconds"] >= 0.02
+
+    @patch("src.infrastructure.external_services.llm.litellm_llm_client.litellm.acompletion")
+    async def test_structured_generate_calls_recorder_once(
+        self, mock_acompletion: MagicMock, llm_config: LLMConfig, circuit_breaker: CircuitBreaker
+    ) -> None:
+        """structured_generate：记录器恰被调用一次，调用类型为 structured_generate."""
+        mock_acompletion.return_value = _make_mock_litellm_response(
+            content=json.dumps({"title": "t", "summary": "s", "score": 0.5})
+        )
+        recorder = _make_recorder()
+        client = _make_client_with_recorder(recorder, llm_config, circuit_breaker)
+
+        await client.structured_generate(prompt="Hello", response_schema=_TestSchema)
+
+        recorder.record.assert_called_once()
+        assert recorder.record.call_args.kwargs["call_kind"] == "structured_generate"
+
+    @patch("src.infrastructure.external_services.llm.litellm_llm_client.litellm.acompletion")
+    async def test_structured_generate_records_even_when_schema_conversion_fails(
+        self, mock_acompletion: MagicMock, llm_config: LLMConfig, circuit_breaker: CircuitBreaker
+    ) -> None:
+        """Schema 转换失败时用量已实际发生——记录器仍恰被调用一次."""
+        mock_acompletion.return_value = _make_mock_litellm_response(content="not valid json")
+        recorder = _make_recorder()
+        client = _make_client_with_recorder(recorder, llm_config, circuit_breaker)
+
+        with pytest.raises(LLMResponseError):
+            await client.structured_generate(prompt="Hello", response_schema=_TestSchema)
+
+        recorder.record.assert_called_once()
+
+    @patch("src.infrastructure.external_services.llm.litellm_llm_client.litellm.acompletion")
+    @pytest.mark.parametrize("path", ["generate", "structured_generate"])
+    async def test_missing_usage_skips_the_recorder(
+        self, mock_acompletion: MagicMock, llm_config: LLMConfig, circuit_breaker: CircuitBreaker, path: str
+    ) -> None:
+        """响应不带 usage：两条路径都不调用记录器."""
+        structured_content = json.dumps({"title": "t", "summary": "s", "score": 0.5})
+        mock_acompletion.return_value = _make_mock_litellm_response(content=structured_content)
+        mock_acompletion.return_value.usage = None
+        recorder = _make_recorder()
+        client = _make_client_with_recorder(recorder, llm_config, circuit_breaker)
+
+        if path == "generate":
+            await client.generate(prompt="Hello")
+        else:
+            await client.structured_generate(prompt="Hello", response_schema=_TestSchema)
+
+        recorder.record.assert_not_called()
+
+    @patch("src.infrastructure.external_services.llm.litellm_llm_client.litellm.acompletion")
+    async def test_recorder_failure_does_not_affect_the_return_value(
+        self,
+        mock_acompletion: MagicMock,
+        llm_config: LLMConfig,
+        circuit_breaker: CircuitBreaker,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """记录器抛出任意异常：返回值不变，只记一条 WARNING."""
+        mock_acompletion.return_value = _make_mock_litellm_response()
+        recorder = _make_recorder()
+        recorder.record.side_effect = RuntimeError("ledger down")
+        client = _make_client_with_recorder(recorder, llm_config, circuit_breaker)
+
+        with caplog.at_level(logging.WARNING, logger="src.infrastructure.external_services.llm.litellm_llm_client"):
+            result = await client.generate(prompt="Hello")
+
+        assert isinstance(result, LLMResponse) and result.content == "Hello, world!"
+        warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+        assert len(warnings) == 1, [record.getMessage() for record in warnings]
+
+    @patch("src.infrastructure.external_services.llm.litellm_llm_client.litellm.acompletion")
+    async def test_hanging_recorder_is_bounded_by_the_wait_timeout(
+        self,
+        mock_acompletion: MagicMock,
+        llm_config: LLMConfig,
+        circuit_breaker: CircuitBreaker,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """记录器挂起：返回值不变且耗时有界（超时常量缩小注入，不实睡 1 秒）；生产缺省值锁定为 1.0 秒."""
+        from src.infrastructure.external_services.llm import litellm_llm_client as client_module
+
+        assert client_module.USAGE_LEDGER_TIMEOUT_SECONDS == 1.0
+        monkeypatch.setattr(client_module, "USAGE_LEDGER_TIMEOUT_SECONDS", 0.05)
+        mock_acompletion.return_value = _make_mock_litellm_response()
+        recorder = _make_recorder()
+
+        async def _hang(*args: object, **kwargs: object) -> None:
+            await asyncio.sleep(10)
+
+        recorder.record.side_effect = _hang
+        client = _make_client_with_recorder(recorder, llm_config, circuit_breaker)
+
+        started = time.perf_counter()
+        result = await client.generate(prompt="Hello")
+        elapsed = time.perf_counter() - started
+
+        assert isinstance(result, LLMResponse) and result.content == "Hello, world!"
+        assert elapsed < 0.5, f"挂起的入账应有界等待（实测 {elapsed:.3f}s）"
+
+    @patch("src.infrastructure.external_services.llm.litellm_llm_client.litellm.acompletion")
+    async def test_cancellation_during_recording_propagates(
+        self,
+        mock_acompletion: MagicMock,
+        llm_config: LLMConfig,
+        circuit_breaker: CircuitBreaker,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """外层任务在等待期间被取消：CancelledError 穿透（不被吞、不记 WARNING）."""
+        mock_acompletion.return_value = _make_mock_litellm_response()
+        recorder = _make_recorder()
+
+        async def _hang(*args: object, **kwargs: object) -> None:
+            await asyncio.sleep(10)
+
+        recorder.record.side_effect = _hang
+        client = _make_client_with_recorder(recorder, llm_config, circuit_breaker)
+
+        with caplog.at_level(logging.WARNING, logger="src.infrastructure.external_services.llm.litellm_llm_client"):
+            task = asyncio.ensure_future(client.generate(prompt="Hello"))
+            await asyncio.sleep(0.05)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        assert not [record for record in caplog.records if record.levelno >= logging.WARNING]

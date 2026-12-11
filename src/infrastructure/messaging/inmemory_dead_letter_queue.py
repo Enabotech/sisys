@@ -39,3 +39,11 @@ class InMemoryDeadLetterQueue:
 
     def __len__(self) -> int:
         return self._queue.qsize()
+
+    async def count_pending(self) -> int:
+        """统计待处理条目数（DeadLetterQueue Protocol 的运维读面）.
+
+        Returns:
+            队列中的待处理条目数
+        """
+        return len(self)

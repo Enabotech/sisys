@@ -671,6 +671,11 @@ def _sync_config_to_environ(config: TestEnvConfig) -> None:
     _set_host_env("NEO4J_HOST", config.neo4j.host)
     _set_port_env("NEO4J_HTTP_PORT", str(config.neo4j.http_port))
     _set_port_env("NEO4J_BOLT_PORT", str(config.neo4j.bolt_port))
+    # 凭据与库名同步（Story 7-4 补）：仅同步主机端口时，组合根 Neo4jConfig.from_env() 在 pytest
+    # 进程内得空口令——驱动无法认证（存量测试均手工自 get_test_env() 构造配置，未暴露该缺口）
+    os.environ.setdefault("NEO4J_USERNAME", config.neo4j.username)
+    os.environ.setdefault("NEO4J_PASSWORD", config.neo4j.password)
+    os.environ.setdefault("NEO4J_DATABASE", config.neo4j.database)
 
     # RabbitMQ
     _set_host_env("RABBITMQ_HOST", config.rabbitmq.host)

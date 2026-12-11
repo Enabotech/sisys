@@ -6,6 +6,7 @@
 from src.infrastructure.storage.postgresql.models.archive import ArchiveModel
 from src.infrastructure.storage.postgresql.models.audit import AuditLogModel
 from src.infrastructure.storage.postgresql.models.audit_outbox import AuditOutboxModel
+from src.infrastructure.storage.postgresql.models.dead_letter_queue import DeadLetterQueueModel
 from src.infrastructure.storage.postgresql.models.dictionary import (
     DictionaryEntryModel,
     DictionarySnapshotModel,
@@ -42,6 +43,7 @@ from src.infrastructure.storage.postgresql.models.sandbox_session import Sandbox
 from src.infrastructure.storage.postgresql.models.schema_validation import (
     SchemaValidationRecordModel,
 )
+from src.infrastructure.storage.postgresql.models.token_usage import TokenUsageLogModel
 from src.infrastructure.storage.postgresql.models.tool_chain import ToolChainModel
 from src.infrastructure.storage.postgresql.models.tool_execution import ToolExecutionModel
 from src.infrastructure.storage.postgresql.models.tool_version import ToolVersionModel
@@ -52,6 +54,7 @@ __all__ = [
     "AuditLogModel",
     "AuditOutboxModel",
     "Base",
+    "DeadLetterQueueModel",
     "OutboxModel",
     "UserModel",
     "RoleModel",
@@ -74,6 +77,7 @@ __all__ = [
     "SandboxSessionModel",
     "IsolationSwitchLogModel",
     "ReportModel",
+    "TokenUsageLogModel",
     "user_roles_table",
     "role_permissions_table",
     "pg_registry",

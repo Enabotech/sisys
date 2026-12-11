@@ -11,21 +11,28 @@ save 优先 get_session()（HTTP 路径复用请求 session，保持事务性 ou
 原子性——业务状态与事件发布同事务 commit/rollback）；无请求 session 时
 （后台/CLI 路径——现状事件 100% 静默丢失的根因）经注入的 session_factory
 走 session_context 独立写入（outbox_processor.py:146-155 先例同款）。
+
+Story 7-4 运维读面（count_by_status / oldest_pending_at）的会话策略与 save
+相反——工厂优先：注入了 session_factory 就经它走独立短只读会话（不并入
+请求事务），无工厂时回退请求 session；数据库故障包装 StorageError。
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import String, func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.domain.events.base import DomainEvent
-from src.domain.exceptions import InvalidStateTransitionError
+from src.domain.exceptions import InvalidStateTransitionError, StorageError
 from src.domain.ports.outbox import OutboxRepository
 from src.infrastructure.messaging.adapters.sqlalchemy_event_outbox_adapter import (
     SQLAlchemyEventOutboxAdapter,
@@ -205,14 +212,59 @@ class PostgreSQLOutboxRepository(OutboxRepository):
             model.error_message = error[:_ERROR_MESSAGE_MAX_LENGTH]
             await self._session.flush()
 
+    @asynccontextmanager
+    async def _read_scope(self) -> AsyncIterator[AsyncSession]:
+        """运维读的会话作用域（工厂优先独立短只读会话，无工厂时回退请求 session）.
+
+        与 save 的优先级相反：运维读不并入请求事务——请求内尚未提交的写入对
+        读面不可见（读面只看已落库的积压）。
+
+        Yields:
+            执行读取的会话
+        """
+        if self._session_factory is None:
+            yield get_session()
+            return
+        async with session_context(self._session_factory):
+            yield get_session()
+
     async def count_by_status(self) -> dict[str, int]:
-        """按状态分组统计事件数（运维巡检面——D11-a 清偿）。
+        """按状态分组统计事件数（运维读面——事件积压的队列深度）。
 
         pending 滞留（发布链路健康度）、failed 存量、archived 终态与
         published 待清理量一查可见——SQL 巡检的正式替代，供 CLI/metrics 消费。
+
+        Returns:
+            状态到记录数的映射（无记录时为空字典）
+
+        Raises:
+            StorageError: 数据库访问失败
         """
-        result = await self._session.execute(select(OutboxModel.status, func.count()).group_by(OutboxModel.status))
-        return {status: count for status, count in result.all()}
+        try:
+            async with self._read_scope() as session:
+                result = await session.execute(select(OutboxModel.status, func.count()).group_by(OutboxModel.status))
+                return {status: count for status, count in result.all()}
+        except (SQLAlchemyError, OSError) as exc:
+            logger.error("发件箱积压计数读取失败: error=%s", exc)
+            raise StorageError(f"Failed to count outbox records by status: {exc}", cause=exc) from exc
+
+    async def oldest_pending_at(self) -> datetime | None:
+        """取最老一条待发布记录的创建时间（只返回时间戳，不算年龄）.
+
+        Returns:
+            最老待发布记录的创建时间；无待发布记录时为 None
+
+        Raises:
+            StorageError: 数据库访问失败
+        """
+        try:
+            async with self._read_scope() as session:
+                result = await session.execute(select(func.min(OutboxModel.created_at)).where(OutboxModel.status == "pending"))
+                oldest: datetime | None = result.scalar()
+                return oldest
+        except (SQLAlchemyError, OSError) as exc:
+            logger.error("发件箱最老待发布时间读取失败: error=%s", exc)
+            raise StorageError(f"Failed to read oldest pending outbox record: {exc}", cause=exc) from exc
 
     async def archive(self, event_id: UUID) -> None:
         """归档事件（failed → archived 终态迁移，poller 重试耗尽接线点——91-2 AC-1）

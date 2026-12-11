@@ -83,5 +83,23 @@ class AgentRepository(Protocol):
         """
         ...
 
+    async def list_all(self, *, limit: int = 1000) -> list[Agent]:
+        """枚举状态有效期内的全部 Agent（读取面——Story 7-4，v1.1.0 追加）
+
+        单条损坏跳过并记警告；读取前已过期的键静默跳过——都不因一条坏数据让整段失败。
+        返回顺序不约定：排序、业务截断与计数由调用方（聚合服务）完成。
+
+        Args:
+            limit: 返回的有效 Agent 数上限（1..1000 的整数，bool 排除——枚举的安全上限）
+
+        Returns:
+            Agent 实体列表（键空间内有效 Agent 多于 limit 时不保证是全局最新）
+
+        Raises:
+            EntityValidationError: limit 越界（EXCEPTION_242）
+            StorageError: Redis 连接/读取故障（EXCEPTION_103）
+        """
+        ...
+
 
 __all__ = ["AgentRepository"]

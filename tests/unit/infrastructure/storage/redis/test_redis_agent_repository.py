@@ -21,8 +21,9 @@ Run with:
 
 from __future__ import annotations
 
+import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
@@ -31,7 +32,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.domain.entities.agent import Agent, AgentRole, AgentStatus
-from src.domain.exceptions import AgentConfigError, StorageError
+from src.domain.exceptions import AgentConfigError, EntityValidationError, StorageError
 from src.infrastructure.storage.redis.key_builder import build_key
 from src.infrastructure.storage.redis.redis_adapter import RedisAdapter
 from src.infrastructure.storage.redis.redis_agent_repository import RedisAgentRepository
@@ -400,3 +401,188 @@ class TestFakeredisSemantics:
             assert restored.role == AgentRole.CEO
         finally:
             await client.aclose()
+
+
+# ===================================================================
+# Story 7-4: list_all 枚举（SCAN count=1000 + pipeline hget；排序、截断与计数归聚合服务）
+# ===================================================================
+
+
+class _HgetPipelineStub:
+    """pipeline 替身：同步入队 hget、execute 按序返回原始值（None 即键已过期）."""
+
+    def __init__(self) -> None:
+        self.operations: list[tuple[str, tuple[Any, ...]]] = []
+        self.execute = AsyncMock(side_effect=self._apply)
+
+    def hget(self, key: str, field: str) -> None:
+        self.operations.append(("hget", (key, field)))
+
+    async def _apply(self) -> list[Any]:
+        return [_LISTING_VALUES.get(args[0]) for _op, args in self.operations]
+
+    async def __aenter__(self) -> _HgetPipelineStub:
+        return self
+
+    async def __aexit__(self, *exc_info: Any) -> None:
+        pass
+
+
+_LISTING_VALUES: dict[str, str | None] = {}
+
+
+def _make_listing_repo(
+    values: Mapping[str, str | None], *, scan_error: Exception | None = None
+) -> tuple[RedisAgentRepository, AsyncMock, list[_HgetPipelineStub]]:
+    """构造枚举用仓储：raw_client 替身的 scan_iter 产出 values 的键、pipeline 返回对应原始值."""
+    import redis.asyncio as aioredis
+
+    _LISTING_VALUES.clear()
+    _LISTING_VALUES.update(values)
+    client = AsyncMock(spec=aioredis.Redis)
+
+    async def _scan_iter(match: str | None = None, count: int | None = None) -> AsyncIterator[str]:
+        _SCAN_CALLS.append({"match": match, "count": count})
+        if scan_error is not None:
+            raise scan_error
+        for key in values:
+            yield key
+
+    pipes: list[_HgetPipelineStub] = []
+
+    def _pipeline(**_kwargs: Any) -> _HgetPipelineStub:
+        stub = _HgetPipelineStub()
+        pipes.append(stub)
+        return stub
+
+    client.scan_iter = MagicMock(side_effect=_scan_iter)
+    client.pipeline = MagicMock(side_effect=_pipeline)
+    repo = RedisAgentRepository(adapter=RedisAdapter(redis_client=client))
+    return repo, client, pipes
+
+
+_SCAN_CALLS: list[dict[str, Any]] = []
+
+
+def _stored(agent: Agent) -> str:
+    """实体经仓储自身的序列化形态落为原始值（与 save 的写入口径同源）."""
+    from src.infrastructure.utils import json_dumps
+
+    return json_dumps(RedisAgentRepository._agent_to_hash(agent))
+
+
+class TestListAll:
+    """list_all：SCAN + pipeline hget 的枚举语义（Story 7-4 AC-3）。"""
+
+    async def test_returns_every_stored_agent_rebuilt(self) -> None:
+        """键集合内的有效 Agent 全部读回并重建为实体."""
+        agents = [_make_agent(), _make_agent(status=AgentStatus.FAILED, failure_reason="x")]
+        values = {build_key("agent", str(agent.agent_id)): _stored(agent) for agent in agents}
+        repo, _, _ = _make_listing_repo(values)
+
+        listed = await repo.list_all()
+
+        assert {str(agent.agent_id) for agent in listed} == {str(agent.agent_id) for agent in agents}
+        failed = next(agent for agent in listed if agent.status == AgentStatus.FAILED)
+        assert failed.failure_reason == "x"
+
+    async def test_scan_uses_count_step_and_agent_key_pattern(self) -> None:
+        """scan_iter 以 count=1000 显式步进、匹配 sisys:agent:*（缺省步进 10 在大键空间过慢）."""
+        repo, client, _ = _make_listing_repo({})
+        _SCAN_CALLS.clear()
+
+        await repo.list_all()
+
+        assert _SCAN_CALLS == [{"match": build_key("agent", "*"), "count": 1000}]
+        assert client.scan_iter.call_count == 1
+
+    async def test_reads_each_key_through_one_pipeline(self) -> None:
+        """逐键经单次 pipeline 的 hget 读取 latest field（不用 KEYS、不逐键往返）."""
+        agents = [_make_agent(), _make_agent(), _make_agent()]
+        values = {build_key("agent", str(agent.agent_id)): _stored(agent) for agent in agents}
+        repo, _, pipes = _make_listing_repo(values)
+
+        listed = await repo.list_all()
+
+        assert len(listed) == 3
+        assert len(pipes) == 1
+        assert [op for op, _ in pipes[0].operations] == ["hget", "hget", "hget"]
+        assert all(args[1] == "latest" for _, args in pipes[0].operations)
+
+    @pytest.mark.parametrize("limit", [0, -1, 1001, 1.5, True, "5"])
+    async def test_limit_out_of_range_raises_242(self, limit: Any) -> None:
+        """limit 取 1..1000 的整数（bool 排除）——越界抛 EntityValidationError（242）."""
+        repo, _, _ = _make_listing_repo({})
+
+        with pytest.raises(EntityValidationError) as exc_info:
+            await repo.list_all(limit=limit)
+        assert exc_info.value.code == "EXCEPTION_242"
+
+    async def test_limit_caps_the_number_of_valid_agents(self) -> None:
+        """limit 是返回的有效 Agent 数上限（取前 limit 个扫描到的键）."""
+        agents = [_make_agent() for _ in range(5)]
+        values = {build_key("agent", str(agent.agent_id)): _stored(agent) for agent in agents}
+        repo, _, _ = _make_listing_repo(values)
+
+        assert len(await repo.list_all(limit=3)) == 3
+        assert len(await repo.list_all(limit=1000)) == 5
+
+    async def test_limit_counts_valid_agents_not_scanned_keys(self) -> None:
+        """limit 是有效 Agent 数上限：损坏与过期键不占名额（扫描 4 个键、2 个有效 + limit=2 → 返回 2 个）."""
+        healthy = [_make_agent(), _make_agent()]
+        values: dict[str, str | None] = {
+            build_key("agent", str(uuid.uuid4())): "{damaged",
+            build_key("agent", str(uuid.uuid4())): None,
+        }
+        values.update({build_key("agent", str(agent.agent_id)): _stored(agent) for agent in healthy})
+        repo, _, _ = _make_listing_repo(values)
+
+        listed = await repo.list_all(limit=2)
+
+        assert {str(agent.agent_id) for agent in listed} == {str(agent.agent_id) for agent in healthy}
+
+    async def test_damaged_entry_is_skipped_without_leaking_raw_json(self, caplog: pytest.LogCaptureFixture) -> None:
+        """单条损坏（JSON 不可解析）跳过并记警告——日志只含键与异常类名，不含原始 JSON."""
+        damaged_key = build_key("agent", str(uuid.uuid4()))
+        secret_payload = "{not-json SECRET-PAYLOAD-MARKER"
+        healthy = _make_agent()
+        values = {damaged_key: secret_payload, build_key("agent", str(healthy.agent_id)): _stored(healthy)}
+        repo, _, _ = _make_listing_repo(values)
+
+        with caplog.at_level(logging.WARNING, logger="src.infrastructure.storage.redis.redis_agent_repository"):
+            listed = await repo.list_all()
+
+        assert [str(agent.agent_id) for agent in listed] == [str(healthy.agent_id)]
+        warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert damaged_key in warnings[0].getMessage()
+        assert "JSONDecodeError" in warnings[0].getMessage()
+        assert "SECRET-PAYLOAD-MARKER" not in warnings[0].getMessage()
+
+    async def test_expired_key_is_skipped_silently(self, caplog: pytest.LogCaptureFixture) -> None:
+        """hget 得 None（键在扫描后过期）静默跳过、不计损坏、不记日志."""
+        healthy = _make_agent()
+        values = {build_key("agent", str(uuid.uuid4())): None, build_key("agent", str(healthy.agent_id)): _stored(healthy)}
+        repo, _, _ = _make_listing_repo(values)
+
+        with caplog.at_level(logging.WARNING, logger="src.infrastructure.storage.redis.redis_agent_repository"):
+            listed = await repo.list_all()
+
+        assert [str(agent.agent_id) for agent in listed] == [str(healthy.agent_id)]
+        assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+    async def test_redis_failure_is_wrapped_as_storage_error(self) -> None:
+        """SCAN 阶段的 Redis 故障包装 StorageError（103）且保留 cause."""
+        repo, _, _ = _make_listing_repo({}, scan_error=ConnectionError("redis down"))
+
+        with pytest.raises(StorageError) as exc_info:
+            await repo.list_all()
+        assert exc_info.value.code == "EXCEPTION_103"
+        assert isinstance(exc_info.value.cause, ConnectionError)
+
+    async def test_empty_keyspace_returns_empty_list(self) -> None:
+        """键空间无 Agent 键：返回空列表（不建 pipeline）."""
+        repo, _, pipes = _make_listing_repo({})
+
+        assert await repo.list_all() == []
+        assert pipes == []

@@ -4,8 +4,10 @@
 ``src/entrypoints/main_cli.py`` 组装层注入，interfaces 层零组合根知识
 （importlinter 传导禁令合规）。
 
-六模块命令组挂载形态（R3-4）：工厂内联六模块空 Typer 骨架组（``--help``
-自描述即可达挂载断言），Task 3-6 逐组以 ``commands/`` 包实现替换骨架。
+七模块命令组挂载形态（R3-4）：七模块命令组全部由 ``commands/`` 包实现
+（``--help`` 自描述即可达挂载断言）。前六组是三级结构（service / resource /
+action）；``system`` 组是两级形态（service + action——Story 7-4 的 health 与
+monitor 两个查询命令），与三级结构自述并存。
 """
 
 from __future__ import annotations
@@ -15,9 +17,9 @@ from typing import Any
 
 import typer
 
-_APP_HELP = "SISYS 战略规划与决策智能平台统一入口（document/tool/agent/plan/checkpoint/archive 六模块）"
+_APP_HELP = "SISYS 战略规划与决策智能平台统一入口（document/tool/agent/plan/checkpoint/archive/system 七模块）"
 
-# 骨架态命令组注册表（六模块已全部由 commands/ 包实现替换——12 命令冻结矩阵就位，R3-4 收官）
+# 骨架态命令组注册表（七模块已全部由 commands/ 包实现替换——R3-4 收官；Story 7-4 增 system 组）
 _MODULE_GROUPS: dict[str, str] = {}
 
 
@@ -35,7 +37,7 @@ def _print_version(value: bool) -> None:
 
 
 def create_cli_app(resolve: Callable[[str], Any]) -> typer.Typer:
-    """构造统一 CLI 应用（六模块命令组挂载+--version 顶层选项）。
+    """构造统一 CLI 应用（七模块命令组挂载+--version 顶层选项）。
 
     Args:
         resolve: 端口解析函数（由入口组装层注入——懒 bootstrap 包装或测试 stub）
@@ -56,6 +58,7 @@ def create_cli_app(resolve: Callable[[str], Any]) -> typer.Typer:
     from src.interfaces.cli.commands.checkpoint_commands import build_app as build_checkpoint_app
     from src.interfaces.cli.commands.document_commands import build_app as build_document_app
     from src.interfaces.cli.commands.planning_commands import build_app as build_plan_app
+    from src.interfaces.cli.commands.system_commands import build_app as build_system_app
     from src.interfaces.cli.commands.tool_commands import build_app as build_tool_app
 
     app.add_typer(build_document_app(resolve), name="document")
@@ -64,6 +67,7 @@ def create_cli_app(resolve: Callable[[str], Any]) -> typer.Typer:
     app.add_typer(build_plan_app(resolve), name="plan")
     app.add_typer(build_checkpoint_app(resolve), name="checkpoint")
     app.add_typer(build_archive_app(resolve), name="archive")
+    app.add_typer(build_system_app(resolve), name="system")
     for module_name, module_help in _MODULE_GROUPS.items():
         app.add_typer(typer.Typer(help=module_help), name=module_name)
     return app

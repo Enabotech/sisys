@@ -1,6 +1,6 @@
 # Story 7.4: 健康度仪表盘（基础设施组件健康·Agent 健康度·真实 Token 消耗与成本·检索延迟·OpenTelemetry Trace 输出）
 
-**Status:** `ready-for-dev`
+**Status:** `review`
 
 > **Note:** 本 Story 严格遵循 **SDD 规范驱动 + TDD 测试驱动** 融合模式。
 > 每个 Task 必须独立完成完整的 TDD 红→绿→重构循环，禁止将测试编写与代码实现分离。
@@ -775,21 +775,21 @@
 
 > **目的：** 在进入代码实现前，明确数据模型、端口契约、API 契约、异常契约、迁移契约、验收标准与六边形架构边界。这是 SDD 规范驱动的基础。
 
-- [ ] Subtask 0.1: 冻结领域模型与端口契约——值对象、三个基础端口、`HealthDashboardPort` 与 DTO 族、方法契约（以上各表即规格）；编写端口契约测试 `tests/contracts/test_port_contract_health_dashboard.py`（七个新注册端口与另三个既有端口方法扩展的注册、interface、版本、生命周期、元数据断言——新端口 interface 须按 `tests/contracts/test_port_contract_unified_cli.py:63-68` 形态以 `importlib.import_module` 延迟导入，禁止模块顶层 import 导致收集连坐；后续各 Task 仅增量补对应端口的 `resolve`/工厂 `getsource`/内省/CLI 消费对断言，实施期以 `-k <TestClass>` 逐端口验绿、Task 8 结束整文件全绿，不得以静默 `return` 保留恒绿分支——1-12 幽灵端口教训）；运行确认失败（🔴 红阶段验证）
-- [ ] Subtask 0.2: 创建/更新 `docs/api/openapi.yaml`（`/system/dashboard` 与 15 个响应 schema——名单见 API 契约节）；编写 `tests/contracts/test_api_contract_health_dashboard.py`；运行确认失败（🔴 红——运行时无该端点）
-- [ ] Subtask 0.3: 领域异常契约复核——确认零新增异常类；跑既有异常门禁取基线（`poetry run pytest tests/unit/domain/exceptions/ -v` 与 `tests/unit/interfaces/api/test_exception_handlers.py`）
-- [ ] Subtask 0.4: 编写 Gherkin 验收测试 `tests/acceptance/test_acceptance_health_dashboard.feature`（33 个功能与架构场景——最后 2 个收尾场景留待 Task 11 追加）与 BDD 步骤实现 `tests/acceptance/test_acceptance_health_dashboard.py`（含场景绑定对账用例——Task 0 阶段 33 == 33，Task 11 追加后 35 == 35）；运行确认失败（🔴 红阶段验证——失败原因是行为未实现，不得因 ImportError 连坐）
-- [ ] Subtask 0.5: 修订架构文档（精确落点见 Dev Notes「文档同步清单」）
-- [ ] Subtask 0.6: 确认 `.env.example` 零改动（本 Story 不新增环境变量——聚合策略是代码常量；在 File List 留痕说明）
-- [ ] Subtask 0.7: 链路接线断言清单落档（上方清单表即规格——逐条核对承载测试文件在测试分类表中存在）
-- [ ] Subtask 0.8: 台账落档——`deferred-work.md` 新增「Story 7-4 Task 0 前置落档」一节（逐条处置见 Dev Notes「台账处置清单」）
-- [ ] Subtask 0.9: 交付规格冻结——33 个功能与架构验收场景逐个做三轴推演（2 个收尾场景归 Task 11）（前置可达 / 期望唯一可写 / 测试环境可观测），结论写入故事文件「场景推演留痕」
-- [ ] Subtask 0.10: 迁移与响应 schema 契约冻结——两张表（账本新表、死信表首次入链）的结构、约束、迁移文件名（`019`、`020`）与响应模型字段表定稿（即上方「数据模型」节与 API 契约节；实现期不得改字段名，改名须回到本 Subtask 修订规格）
+- [x] Subtask 0.1: 冻结领域模型与端口契约——值对象、三个基础端口、`HealthDashboardPort` 与 DTO 族、方法契约（以上各表即规格）；编写端口契约测试 `tests/contracts/test_port_contract_health_dashboard.py`（七个新注册端口与另三个既有端口方法扩展的注册、interface、版本、生命周期、元数据断言——新端口 interface 须按 `tests/contracts/test_port_contract_unified_cli.py:63-68` 形态以 `importlib.import_module` 延迟导入，禁止模块顶层 import 导致收集连坐；后续各 Task 仅增量补对应端口的 `resolve`/工厂 `getsource`/内省/CLI 消费对断言，实施期以 `-k <TestClass>` 逐端口验绿、Task 8 结束整文件全绿，不得以静默 `return` 保留恒绿分支——1-12 幽灵端口教训）；运行确认失败（🔴 红阶段验证）
+- [x] Subtask 0.2: 创建/更新 `docs/api/openapi.yaml`（`/system/dashboard` 与 15 个响应 schema——名单见 API 契约节）；编写 `tests/contracts/test_api_contract_health_dashboard.py`；运行确认失败（🔴 红——运行时无该端点）
+- [x] Subtask 0.3: 领域异常契约复核——确认零新增异常类；跑既有异常门禁取基线（`poetry run pytest tests/unit/domain/exceptions/ -v` 与 `tests/unit/interfaces/api/test_exception_handlers.py`）
+- [x] Subtask 0.4: 编写 Gherkin 验收测试 `tests/acceptance/test_acceptance_health_dashboard.feature`（33 个功能与架构场景——最后 2 个收尾场景留待 Task 11 追加）与 BDD 步骤实现 `tests/acceptance/test_acceptance_health_dashboard.py`（含场景绑定对账用例——Task 0 阶段 33 == 33，Task 11 追加后 35 == 35）；运行确认失败（🔴 红阶段验证——失败原因是行为未实现，不得因 ImportError 连坐）
+- [x] Subtask 0.5: 修订架构文档（精确落点见 Dev Notes「文档同步清单」）
+- [x] Subtask 0.6: 确认 `.env.example` 零改动（本 Story 不新增环境变量——聚合策略是代码常量；在 File List 留痕说明）
+- [x] Subtask 0.7: 链路接线断言清单落档（上方清单表即规格——逐条核对承载测试文件在测试分类表中存在）
+- [x] Subtask 0.8: 台账落档——`deferred-work.md` 新增「Story 7-4 Task 0 前置落档」一节（逐条处置见 Dev Notes「台账处置清单」）
+- [x] Subtask 0.9: 交付规格冻结——33 个功能与架构验收场景逐个做三轴推演（2 个收尾场景归 Task 11）（前置可达 / 期望唯一可写 / 测试环境可观测），结论写入故事文件「场景推演留痕」
+- [x] Subtask 0.10: 迁移与响应 schema 契约冻结——两张表（账本新表、死信表首次入链）的结构、约束、迁移文件名（`019`、`020`）与响应模型字段表定稿（即上方「数据模型」节与 API 契约节；实现期不得改字段名，改名须回到本 Subtask 修订规格）
 
 **完成标准/Definition of Done:**
-- [ ] 规范项全部定义完毕
-- [ ] 端口契约测试、API 契约测试、验收测试运行失败（预期行为，红阶段确认）
-- [ ] 异常门禁基线全绿
+- [x] 规范项全部定义完毕
+- [x] 端口契约测试、API 契约测试、验收测试运行失败（预期行为，红阶段确认）
+- [x] 异常门禁基线全绿
 
 ---
 
@@ -806,10 +806,10 @@
 | 🟡 变异 | 把 nearest-rank 的下标改为 `floor(q × n)` → n=10 的 `p50` 断言必红；去掉空样本守卫 → 必红；还原后绿 |
 | 🔄 重构 | 类型注解、中文 docstring，运行 `ruff` + `mypy` |
 
-- [ ] Subtask 1.1: 🔴 红 — 编写延迟值对象与分位数失败测试
-- [ ] Subtask 1.2: 🟢 绿 — 实现值对象与 `percentile`
-- [ ] Subtask 1.3: 🟡 变异 — 下标取整方向与空样本守卫各做一次突变注入-还原实证
-- [ ] Subtask 1.4: 🔄 重构 — 优化代码
+- [x] Subtask 1.1: 🔴 红 — 编写延迟值对象与分位数失败测试
+- [x] Subtask 1.2: 🟢 绿 — 实现值对象与 `percentile`
+- [x] Subtask 1.3: 🟡 变异 — 下标取整方向与空样本守卫各做一次突变注入-还原实证
+- [x] Subtask 1.4: 🔄 重构 — 优化代码
 
 #### TDD 循环 B：滑动窗口度量与端口契约
 
@@ -820,15 +820,15 @@
 | 🟡 变异 | 去掉窗口过滤 → 「滑出样本不计入」必红；去掉样本上限截断 → 上限断言必红；去掉模块级实例缓存 → 契约测试的「重复 resolve 得同一实例」必红；去掉 `record` 内部的异常吞错保护 → 「度量自身故障隔离」用例必红；还原后绿 |
 | 🔄 重构 | 线程安全与锁粒度收敛，运行 `ruff` + `mypy` |
 
-- [ ] Subtask 1.5: 🔴 红 — 编写滑动窗口度量失败测试并扩展端口契约
-- [ ] Subtask 1.6: 🟢 绿 — 实现度量、端口与工厂并注册
-- [ ] Subtask 1.7: 🟡 变异 — 窗口过滤、样本上限、实例缓存三处突变实证
-- [ ] Subtask 1.8: 🔄 重构 — 优化代码
+- [x] Subtask 1.5: 🔴 红 — 编写滑动窗口度量失败测试并扩展端口契约
+- [x] Subtask 1.6: 🟢 绿 — 实现度量、端口与工厂并注册
+- [x] Subtask 1.7: 🟡 变异 — 窗口过滤、样本上限、实例缓存三处突变实证
+- [x] Subtask 1.8: 🔄 重构 — 优化代码
 
 **完成标准/Definition of Done:**
-- [ ] 值对象、纯函数、度量实现完成并注册
-- [ ] TDD 循环全部通过
-- [ ] 领域层新增文件覆盖率 ≥90%，度量实现 ≥85%
+- [x] 值对象、纯函数、度量实现完成并注册
+- [x] TDD 循环全部通过
+- [x] 领域层新增文件覆盖率 ≥90%，度量实现 ≥85%
 
 ---
 
@@ -845,10 +845,10 @@
 | 🟡 变异 | 删掉异常出口的记录 → 「失败路径样本 +1」必红；把操作名换成 `LAYERED_RETRIEVAL` → 断言必红；把计时起点提到入参校验之前 → 「校验失败不记样本」必红；还原后绿 |
 | 🔄 重构 | 计时逻辑收敛为私有辅助，运行 `ruff` + `mypy` |
 
-- [ ] Subtask 2.1: 🔴 红 — 编写混合检索计时失败测试
-- [ ] Subtask 2.2: 🟢 绿 — 实现可选依赖与计时
-- [ ] Subtask 2.3: 🟡 变异 — 异常出口、操作名与计时起点三处突变实证
-- [ ] Subtask 2.4: 🔄 重构 — 优化代码
+- [x] Subtask 2.1: 🔴 红 — 编写混合检索计时失败测试
+- [x] Subtask 2.2: 🟢 绿 — 实现可选依赖与计时
+- [x] Subtask 2.3: 🟡 变异 — 异常出口、操作名与计时起点三处突变实证
+- [x] Subtask 2.4: 🔄 重构 — 优化代码
 
 #### TDD 循环 B：`LayeredRetrievalService` 计时
 
@@ -859,10 +859,10 @@
 | 🟡 变异 | 在 `retrieve` 上也加计时 → 「只记一次」必红；删掉 `search_bottom_up` 的记录 → 必红；还原后绿 |
 | 🔄 重构 | 与循环 A 共用的计时形态保持同构（不抽跨服务公共抽象——两个服务各自私有） |
 
-- [ ] Subtask 2.5: 🔴 红 — 编写分层检索计时失败测试
-- [ ] Subtask 2.6: 🟢 绿 — 实现可选依赖与两入口计时
-- [ ] Subtask 2.7: 🟡 变异 — `retrieve` 双计与漏记两处突变实证
-- [ ] Subtask 2.8: 🔄 重构 — 优化代码
+- [x] Subtask 2.5: 🔴 红 — 编写分层检索计时失败测试
+- [x] Subtask 2.6: 🟢 绿 — 实现可选依赖与两入口计时
+- [x] Subtask 2.7: 🟡 变异 — `retrieve` 双计与漏记两处突变实证
+- [x] Subtask 2.8: 🔄 重构 — 优化代码
 
 #### TDD 循环 C：组合根接线与真实链
 
@@ -873,15 +873,15 @@
 | 🟡 变异 | 去掉某一工厂的注入 → 该服务对应的「样本 +1」断言必红（接线内省锚同时红）；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；两个服务的存量单测零改动全绿 |
 
-- [ ] Subtask 2.9: 🔴 红 — 编写接线契约与真实链失败测试
-- [ ] Subtask 2.10: 🟢 绿 — 组合根两个工厂增注
-- [ ] Subtask 2.11: 🟡 变异 — 逐工厂移除注入的突变实证（两通道）
-- [ ] Subtask 2.12: 🔄 重构 — 全量回归（检索族验收与集成）
+- [x] Subtask 2.9: 🔴 红 — 编写接线契约与真实链失败测试
+- [x] Subtask 2.10: 🟢 绿 — 组合根两个工厂增注
+- [x] Subtask 2.11: 🟡 变异 — 逐工厂移除注入的突变实证（两通道）
+- [x] Subtask 2.12: 🔄 重构 — 全量回归（检索族验收与集成）
 
 **完成标准/Definition of Done:**
-- [ ] 两个检索服务完成打点并经组合根接线
-- [ ] TDD 循环全部通过
-- [ ] 检索族存量测试零改动全绿
+- [x] 两个检索服务完成打点并经组合根接线
+- [x] TDD 循环全部通过
+- [x] 检索族存量测试零改动全绿
 
 ---
 
@@ -898,10 +898,10 @@
 | 🟡 变异 | 把 `start > end` 守卫删掉 → 242 断言必红；把 `TokenUsageSummary` 的合计守卫删掉 → 必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
-- [ ] Subtask 3.1: 🔴 红 — 编写用量值对象失败测试
-- [ ] Subtask 3.2: 🟢 绿 — 实现值对象与端口
-- [ ] Subtask 3.3: 🟡 变异 — 时间范围守卫与合计守卫突变实证
-- [ ] Subtask 3.4: 🔄 重构 — 优化代码
+- [x] Subtask 3.1: 🔴 红 — 编写用量值对象失败测试
+- [x] Subtask 3.2: 🟢 绿 — 实现值对象与端口
+- [x] Subtask 3.3: 🟡 变异 — 时间范围守卫与合计守卫突变实证
+- [x] Subtask 3.4: 🔄 重构 — 优化代码
 
 #### TDD 循环 B：迁移、ORM 模型与账本仓储
 
@@ -912,10 +912,10 @@
 | 🟡 变异 | 去掉聚合查询的小时截断 → 「同一小时不同时刻的两次调用合并为同一桶」断言必红；把窗口谓词 `>= :start AND < :end` 改成闭区间 → 半开区间断言必红（边界时刻的行被相邻窗口重复计入）；把捕获集合去掉 `OSError` → 「裸穿也包装」用例必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；迁移往返（`upgrade head` → `downgrade -1` → `upgrade head`）在一次性临时数据库上手工验证并留痕，不对共享测试库执行 downgrade |
 
-- [ ] Subtask 3.5: 🔴 红 — 编写账本仓储单测与真实 PG 集成失败测试
-- [ ] Subtask 3.6: 🟢 绿 — 实现迁移、模型、仓储与工厂并注册
-- [ ] Subtask 3.7: 🟡 变异 — 小时截断、半开区间与 `OSError` 捕获三处突变实证
-- [ ] Subtask 3.8: 🔄 重构 — 优化代码
+- [x] Subtask 3.5: 🔴 红 — 编写账本仓储单测与真实 PG 集成失败测试
+- [x] Subtask 3.6: 🟢 绿 — 实现迁移、模型、仓储与工厂并注册
+- [x] Subtask 3.7: 🟡 变异 — 小时截断、半开区间与 `OSError` 捕获三处突变实证
+- [x] Subtask 3.8: 🔄 重构 — 优化代码
 
 #### TDD 循环 C：用量记录器
 
@@ -926,10 +926,10 @@
 | 🟡 变异 | 把路由分类取反 → `route_type` 断言必红；把生效模型名改取 `response.model` → 「快照名回显」用例必红；调换账本与 `metrics` 的调用顺序 → 序列断言必红；在记录器内吞掉账本异常 → 「异常上抛」必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
-- [ ] Subtask 3.9: 🔴 红 — 编写记录器失败测试
-- [ ] Subtask 3.10: 🟢 绿 — 实现记录器与工厂并注册
-- [ ] Subtask 3.11: 🟡 变异 — 路由分类、生效模型名、调用顺序、异常上抛四处突变实证
-- [ ] Subtask 3.12: 🔄 重构 — 优化代码
+- [x] Subtask 3.9: 🔴 红 — 编写记录器失败测试
+- [x] Subtask 3.10: 🟢 绿 — 实现记录器与工厂并注册
+- [x] Subtask 3.11: 🟡 变异 — 路由分类、生效模型名、调用顺序、异常上抛四处突变实证
+- [x] Subtask 3.12: 🔄 重构 — 优化代码
 
 #### TDD 循环 D：LLM 客户端接入与整链
 
@@ -940,15 +940,15 @@
 | 🟡 变异 | 只在 `generate` 接入 → `structured_generate` 断言必红（反之亦然）；去掉对记录器异常的捕获 → 「返回值不变」必红；去掉等待上限 → 「挂起有界」必红；`except Exception` 改成 `except BaseException` → 「取消穿透」用例必红；把 `structured_generate` 的调用点移到 Schema 转换之后 → 「转换失败仍入账」必红；去掉工厂注入 → 契约 getsource 锚必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；LLM 客户端存量单测零改动全绿 |
 
-- [ ] Subtask 3.13: 🔴 红 — 编写客户端捕获、接线契约与整链集成失败测试
-- [ ] Subtask 3.14: 🟢 绿 — 实现客户端可选依赖与组合根增注
-- [ ] Subtask 3.15: 🟡 变异 — 两条路径逐一移除接入、移除异常捕获、移除等待上限、吞掉取消、移动调用点、移除工厂注入七处突变实证
-- [ ] Subtask 3.16: 🔄 重构 — 全量回归（LLM 族单测与集成）
+- [x] Subtask 3.13: 🔴 红 — 编写客户端捕获、接线契约与整链集成失败测试
+- [x] Subtask 3.14: 🟢 绿 — 实现客户端可选依赖与组合根增注
+- [x] Subtask 3.15: 🟡 变异 — 两条路径逐一移除接入、移除异常捕获、移除等待上限、吞掉取消、移动调用点、移除工厂注入七处突变实证
+- [x] Subtask 3.16: 🔄 重构 — 全量回归（LLM 族单测与集成）
 
 **完成标准/Definition of Done:**
-- [ ] 账本（迁移 + 模型 + 仓储）、记录器、客户端捕获完成并接线
-- [ ] TDD 循环全部通过
-- [ ] 领域新增文件覆盖率 ≥90%，仓储与记录器 ≥85%
+- [x] 账本（迁移 + 模型 + 仓储）、记录器、客户端捕获完成并接线
+- [x] TDD 循环全部通过
+- [x] 领域新增文件覆盖率 ≥90%，仓储与记录器 ≥85%
 
 ---
 
@@ -965,10 +965,10 @@
 | 🟡 变异 | 把 `rabbitmq` 的 `critical` 改为 False → 清单断言必红；去掉 healthy 的耗时守卫 → 必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
-- [ ] Subtask 4.1: 🔴 红 — 编写组件健康值对象失败测试
-- [ ] Subtask 4.2: 🟢 绿 — 实现值对象与 `ComponentProbePort`
-- [ ] Subtask 4.3: 🟡 变异 — 关键性与耗时守卫突变实证
-- [ ] Subtask 4.4: 🔄 重构 — 优化代码
+- [x] Subtask 4.1: 🔴 红 — 编写组件健康值对象失败测试
+- [x] Subtask 4.2: 🟢 绿 — 实现值对象与 `ComponentProbePort`
+- [x] Subtask 4.3: 🟡 变异 — 关键性与耗时守卫突变实证
+- [x] Subtask 4.4: 🔄 重构 — 优化代码
 
 #### TDD 循环 B：探测适配器与工厂
 
@@ -979,15 +979,15 @@
 | 🟡 变异 | 把 RabbitMQ 探测改为复用发布器连接状态 → 「独立连接」断言必红；把 RabbitMQ 内层超时放大到外层预算以上 → 「内层先于外层」断言必红；把 MinIO 探测的请求超时改成外层预算 → 「超时为预算的 0.8 倍」断言必红；把 `TimeoutException` 的映射去掉 → 「`detail == timeout`」断言必红；工厂漏掉一个探测 → 契约「恰六项」必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
-- [ ] Subtask 4.5: 🔴 红 — 编写探测适配器失败测试并扩展契约与集成
-- [ ] Subtask 4.6: 🟢 绿 — 实现三类适配器与工厂并注册
-- [ ] Subtask 4.7: 🟡 变异 — 独立连接、内层超时、MinIO 请求超时与其超时映射、工厂完整性五处突变实证
-- [ ] Subtask 4.8: 🔄 重构 — 优化代码
+- [x] Subtask 4.5: 🔴 红 — 编写探测适配器失败测试并扩展契约与集成
+- [x] Subtask 4.6: 🟢 绿 — 实现三类适配器与工厂并注册
+- [x] Subtask 4.7: 🟡 变异 — 独立连接、内层超时、MinIO 请求超时与其超时映射、工厂完整性五处突变实证
+- [x] Subtask 4.8: 🔄 重构 — 优化代码
 
 **完成标准/Definition of Done:**
-- [ ] 六个探测实例（三类适配器）完成并注册
-- [ ] TDD 循环全部通过
-- [ ] 领域新增文件覆盖率 ≥90%，适配器 ≥85%
+- [x] 六个探测实例（三类适配器）完成并注册
+- [x] TDD 循环全部通过
+- [x] 领域新增文件覆盖率 ≥90%，适配器 ≥85%
 
 ---
 
@@ -1004,10 +1004,10 @@
 | 🟡 变异 | 把损坏条目改为抛出 → 「跳过」断言必红；把 `limit` 守卫去掉 → 越界断言必红；把版本改回 `v1.0.0` → 契约断言必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；Agent 族存量测试零改动（除契约文件的两处同步）全绿 |
 
-- [ ] Subtask 5.1: 🔴 红 — 编写枚举失败测试并同步端口契约
-- [ ] Subtask 5.2: 🟢 绿 — 实现端口方法、Redis 实现与注册版本
-- [ ] Subtask 5.3: 🟡 变异 — 损坏处理、limit 守卫、注册版本三处突变实证
-- [ ] Subtask 5.4: 🔄 重构 — 全量回归（Agent 族验收）
+- [x] Subtask 5.1: 🔴 红 — 编写枚举失败测试并同步端口契约
+- [x] Subtask 5.2: 🟢 绿 — 实现端口方法、Redis 实现与注册版本
+- [x] Subtask 5.3: 🟡 变异 — 损坏处理、limit 守卫、注册版本三处突变实证
+- [x] Subtask 5.4: 🔄 重构 — 全量回归（Agent 族验收）
 
 #### TDD 循环 B：span 名与属性键注册
 
@@ -1018,10 +1018,10 @@
 | 🟡 变异 | 改任一新键的字面值 → 字面断言必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；5.7 的追踪族测试零改动全绿——唯一例外是 `test_tracing_decorator.py` 追加的新键字面断言 |
 
-- [ ] Subtask 5.5: 🔴 红 — 编写 span 名与键字面断言
-- [ ] Subtask 5.6: 🟢 绿 — 追加常量
-- [ ] Subtask 5.7: 🟡 变异 — 键字面值突变实证
-- [ ] Subtask 5.8: 🔄 重构 — 全量回归（追踪族）
+- [x] Subtask 5.5: 🔴 红 — 编写 span 名与键字面断言
+- [x] Subtask 5.6: 🟢 绿 — 追加常量
+- [x] Subtask 5.7: 🟡 变异 — 键字面值突变实证
+- [x] Subtask 5.8: 🔄 重构 — 全量回归（追踪族）
 
 #### TDD 循环 C：`events` 段读面的端口扩展
 
@@ -1032,15 +1032,15 @@
 | 🟡 变异 | 去掉 `oldest_pending_at` 的 `status = 'pending'` 谓词（取到已发布行的时间）→ 「无待发布行返回 None」必红；去掉 `InMemoryDeadLetterQueue.count_pending` → `test_protocol_is_runtime_checkable` 必红（联动点的实证）；把它的签名改为同步 `def` → 「`await` 可用」行为断言必红；让适配器的 `collect_as_dict` 返回空字典 → 委托断言必红；去掉读面的 `OSError` 捕获 → 「裸穿也包装」用例必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；发件箱、死信与异常指标三族的存量测试零改动（契约文件与适配器单测的增量除外）全绿；迁移 `020` 的往返升级同样在一次性临时库上手工留痕 |
 
-- [ ] Subtask 5.9: 🔴 红 — 编写事件读面失败测试并同步端口契约
-- [ ] Subtask 5.10: 🟢 绿 — 扩展三个端口的读面并注册 `dead_letter_queue`
-- [ ] Subtask 5.11: 🟡 变异 — 待发布谓词、内存死信方法及其同步签名、适配器委托、`OSError` 捕获五处突变实证
-- [ ] Subtask 5.12: 🔄 重构 — 三族存量测试零回归
+- [x] Subtask 5.9: 🔴 红 — 编写事件读面失败测试并同步端口契约
+- [x] Subtask 5.10: 🟢 绿 — 扩展三个端口的读面并注册 `dead_letter_queue`
+- [x] Subtask 5.11: 🟡 变异 — 待发布谓词、内存死信方法及其同步签名、适配器委托、`OSError` 捕获五处突变实证
+- [x] Subtask 5.12: 🔄 重构 — 三族存量测试零回归
 
 **完成标准/Definition of Done:**
-- [ ] `list_all`、追踪键常量与 `events` 段三个读面完成并接线
-- [ ] TDD 循环全部通过
-- [ ] Agent 族、追踪族与消息族存量测试零回归
+- [x] `list_all`、追踪键常量与 `events` 段三个读面完成并接线
+- [x] TDD 循环全部通过
+- [x] Agent 族、追踪族与消息族存量测试零回归
 
 ---
 
@@ -1057,10 +1057,10 @@
 | 🟡 变异 | 去掉 `within_target` 守卫（`p95_ms` 为 None 或样本不足 20 时必须为 None）→ 必红；去掉 `sample_count < MIN_SAMPLES_FOR_TARGET` 分支 → `sample_count=19` 且 `within_target=False` 的用例抛 242 必红；去掉段哨兵守卫 → 「不可用必降级」必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
-- [ ] Subtask 6.1: 🔴 红 — 编写 DTO 族失败测试
-- [ ] Subtask 6.2: 🟢 绿 — 实现 DTO 族与端口
-- [ ] Subtask 6.3: 🟡 变异 — `within_target` 守卫、样本下限与段哨兵守卫三处突变实证
-- [ ] Subtask 6.4: 🔄 重构 — 优化代码
+- [x] Subtask 6.1: 🔴 红 — 编写 DTO 族失败测试
+- [x] Subtask 6.2: 🟢 绿 — 实现 DTO 族与端口
+- [x] Subtask 6.3: 🟡 变异 — `within_target` 守卫、样本下限与段哨兵守卫三处突变实证
+- [x] Subtask 6.4: 🔄 重构 — 优化代码
 
 #### TDD 循环 B：系统状态推导纯函数
 
@@ -1071,10 +1071,10 @@
 | 🟡 变异 | 交换 unhealthy 与 degraded 两条规则的顺序 → 短路优先级断言必红；删掉 `build_degraded` 合取 → 「降级不得报绿」必红；把样本不足判据去掉 → 「19 个超标样本不降级」必红；删掉死信规则 → 「死信待处理判降级」必红；还原后绿 |
 | 🔄 重构 | 规则表保持单一短路链，运行 `ruff` + `mypy` |
 
-- [ ] Subtask 6.5: 🔴 红 — 编写状态推导失败测试
-- [ ] Subtask 6.6: 🟢 绿 — 实现纯函数与策略对象
-- [ ] Subtask 6.7: 🟡 变异 — 规则顺序、降级合取、死信规则、样本不足判据四处突变实证
-- [ ] Subtask 6.8: 🔄 重构 — 优化代码
+- [x] Subtask 6.5: 🔴 红 — 编写状态推导失败测试
+- [x] Subtask 6.6: 🟢 绿 — 实现纯函数与策略对象
+- [x] Subtask 6.7: 🟡 变异 — 规则顺序、降级合取、死信规则、样本不足判据四处突变实证
+- [x] Subtask 6.8: 🔄 重构 — 优化代码
 
 #### TDD 循环 C：六段编排与段级容错
 
@@ -1085,10 +1085,10 @@
 | 🟡 变异 | 把探测改为串行 → 并发耗时断言必红；去掉 `wait_for` → 超时断言必红（或超时）；让某段异常外溢 → 「视图不抛」必红；把窗口时区改成本地时区 → UTC 边界断言必红（用例以 `monkeypatch.setenv("TZ", "Asia/Shanghai")` 加 `time.tzset()` 使本地时区非 UTC——CI 容器缺省就是 UTC，不注入则变异体存活；用例 `finally` 在 `monkeypatch.undo()` 之后再调一次 `time.tzset()`——`monkeypatch` 不会复位 C 库时区，否则污染同 worker 的后续测试；时钟锚取 UTC 跨日/跨月的晚间时刻）；在服务里调用 `agent_checkpoint.restore` → 只读通道断言必红；让年龄脱离单时间锚（改用仓储返回后的当前时刻）→ 同锚断言必红；把 `events` 段三子源改回 `gather` 并发 → 「三读串行」断言必红；去掉对 `CancelledError` 结果的扫描 → 「取消透传」断言必红；把一次聚合拆回两次查询 → 「恰 1 次聚合」断言必红；`month` 改取 `summary.totals` → 月初用例必红；`trend` 改取结果列表末 24 项 → 「首桶等于 `trend_start`」断言必红；`server_errors` 改成对全部码求和 → 「仅服务端错误码计入」断言必红；还原后绿 |
 | 🔄 重构 | 段构建拆分为私有方法，运行 `ruff` + `mypy` |
 
-- [ ] Subtask 6.9: 🔴 红 — 编写编排、容错、窗口、事件段与只读失败测试
-- [ ] Subtask 6.10: 🟢 绿 — 实现聚合服务
-- [ ] Subtask 6.11: 🟡 变异 — 探测串行化、去超时、异常外溢、时区、只读通道、单时间锚、三读串行、取消透传、单次聚合、`totals` 捷径、`trend` 截取、服务端码集十二处突变实证
-- [ ] Subtask 6.12: 🔄 重构 — 优化代码
+- [x] Subtask 6.9: 🔴 红 — 编写编排、容错、窗口、事件段与只读失败测试
+- [x] Subtask 6.10: 🟢 绿 — 实现聚合服务
+- [x] Subtask 6.11: 🟡 变异 — 探测串行化、去超时、异常外溢、时区、只读通道、单时间锚、三读串行、取消透传、单次聚合、`totals` 捷径、`trend` 截取、服务端码集十二处突变实证
+- [x] Subtask 6.12: 🔄 重构 — 优化代码
 
 #### TDD 循环 D：span 发射
 
@@ -1099,10 +1099,10 @@
 | 🟡 变异 | 去掉根 span 的属性写入 → 属性断言必红；去掉 None 判空 → 降级分支「零 WARNING 日志」断言必红（`None.set_attribute` 抛的 `AttributeError` 会被「span 写入抛错不影响返回值」的容错块吞掉——只比返回值的变异体会存活）；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
-- [ ] Subtask 6.13: 🔴 红 — 编写 span 发射失败测试
-- [ ] Subtask 6.14: 🟢 绿 — 实现 span 发射
-- [ ] Subtask 6.15: 🟡 变异 — 属性写入与 None 判空两处突变实证
-- [ ] Subtask 6.16: 🔄 重构 — 优化代码
+- [x] Subtask 6.13: 🔴 红 — 编写 span 发射失败测试
+- [x] Subtask 6.14: 🟢 绿 — 实现 span 发射
+- [x] Subtask 6.15: 🟡 变异 — 属性写入与 None 判空两处突变实证
+- [x] Subtask 6.16: 🔄 重构 — 优化代码
 
 #### TDD 循环 E：查询用例与组合根注册
 
@@ -1113,15 +1113,15 @@
 | 🟡 变异 | 工厂漏注任一依赖 → getsource 锚与内省锚必红；码集派生漏掉 `issubclass` 回退与「未映射按 500」规则 → 派生单测的 `EXCEPTION_105` 用例与内省锚的 `EXCEPTION_105` 断言必红；漏掉占位码过滤 → 「不含 `EXCEPTION_1XX`」断言必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
-- [ ] Subtask 6.17: 🔴 红 — 编写用例测试并扩展端口契约
-- [ ] Subtask 6.18: 🟢 绿 — 实现用例并注册两个端口
-- [ ] Subtask 6.19: 🟡 变异 — 逐依赖移除注入、码集派生的回退规则与占位码过滤的突变实证
-- [ ] Subtask 6.20: 🔄 重构 — 优化代码
+- [x] Subtask 6.17: 🔴 红 — 编写用例测试并扩展端口契约
+- [x] Subtask 6.18: 🟢 绿 — 实现用例并注册两个端口
+- [x] Subtask 6.19: 🟡 变异 — 逐依赖移除注入、码集派生的回退规则与占位码过滤的突变实证
+- [x] Subtask 6.20: 🔄 重构 — 优化代码
 
 **完成标准/Definition of Done:**
-- [ ] 聚合服务与用例完成并注册
-- [ ] TDD 循环全部通过
-- [ ] 应用层新增文件覆盖率 ≥90%
+- [x] 聚合服务与用例完成并注册
+- [x] TDD 循环全部通过
+- [x] 应用层新增文件覆盖率 ≥90%
 
 ---
 
@@ -1138,10 +1138,10 @@
 | 🟡 变异 | 去掉函数体内的 admin 判定 → 403 断言必红；把映射里任一字段错位 → 逐字段断言必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
-- [ ] Subtask 7.1: 🔴 红 — 编写路由失败测试
-- [ ] Subtask 7.2: 🟢 绿 — 实现路由与响应模型
-- [ ] Subtask 7.3: 🟡 变异 — admin 判定与字段映射突变实证
-- [ ] Subtask 7.4: 🔄 重构 — 优化代码
+- [x] Subtask 7.1: 🔴 红 — 编写路由失败测试
+- [x] Subtask 7.2: 🟢 绿 — 实现路由与响应模型
+- [x] Subtask 7.3: 🟡 变异 — admin 判定与字段映射突变实证
+- [x] Subtask 7.4: 🔄 重构 — 优化代码
 
 #### TDD 循环 B：网关准入与认证矩阵
 
@@ -1152,10 +1152,10 @@
 | 🟡 变异 | 去掉规则的 `required_role` → admin 门双向对账必红；去掉路由函数体判定 → 对账必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；`test_arch_api_gateway.py` 与 `test_arch_rest_api.py` 零改动全绿 |
 
-- [ ] Subtask 7.5: 🔴 红 — 更新路由表与认证矩阵期望并确认红
-- [ ] Subtask 7.6: 🟢 绿 — 增网关规则并挂载路由
-- [ ] Subtask 7.7: 🟡 变异 — 规则角色要求与路由级判定两处突变实证（双向）
-- [ ] Subtask 7.8: 🔄 重构 — 既有网关与 REST 架构测试零改动全绿
+- [x] Subtask 7.5: 🔴 红 — 更新路由表与认证矩阵期望并确认红
+- [x] Subtask 7.6: 🟢 绿 — 增网关规则并挂载路由
+- [x] Subtask 7.7: 🟡 变异 — 规则角色要求与路由级判定两处突变实证（双向）
+- [x] Subtask 7.8: 🔄 重构 — 既有网关与 REST 架构测试零改动全绿
 
 #### TDD 循环 C：openapi 契约转绿
 
@@ -1166,15 +1166,15 @@
 | 🟡 变异 | 从 yaml 删掉任一响应字段 → 结构对账必红；把 `security` 改为 `[]` → 安全声明断言必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
-- [ ] Subtask 7.9: 🔴 红 — 确认契约测试剩余红因
-- [ ] Subtask 7.10: 🟢 绿 — 对齐 yaml 与运行时
-- [ ] Subtask 7.11: 🟡 变异 — 删字段与改安全声明两处突变实证
-- [ ] Subtask 7.12: 🔄 重构 — `test_api_contract_rest_api.py` 零改动全绿
+- [x] Subtask 7.9: 🔴 红 — 确认契约测试剩余红因
+- [x] Subtask 7.10: 🟢 绿 — 对齐 yaml 与运行时
+- [x] Subtask 7.11: 🟡 变异 — 删字段与改安全声明两处突变实证
+- [x] Subtask 7.12: 🔄 重构 — `test_api_contract_rest_api.py` 零改动全绿
 
 **完成标准/Definition of Done:**
-- [ ] 端点挂载、网关准入与契约对齐完成
-- [ ] TDD 循环全部通过
-- [ ] 接口层新增与改动文件覆盖率 ≥85%
+- [x] 端点挂载、网关准入与契约对齐完成
+- [x] TDD 循环全部通过
+- [x] 接口层新增与改动文件覆盖率 ≥85%
 
 ---
 
@@ -1191,10 +1191,10 @@
 | 🟡 变异 | 把 `PORT_NAME` 改为服务端口名 → 8A 的 `--dry-run --format json` 的 `port` 断言必红（Task 8B 的契约消费对断言同理必红）；去掉摘要摊平 → 表格字段断言必红；把 JSON 载荷改回直接序列化 DTO → 「与 HTTP 解析后相等」断言必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
-- [ ] Subtask 8.1: 🔴 红 — 编写命令与控制器失败测试
-- [ ] Subtask 8.2: 🟢 绿 — 实现命令与控制器
-- [ ] Subtask 8.3: 🟡 变异 — 端口名、摘要摊平与 JSON 同形三处突变实证
-- [ ] Subtask 8.4: 🔄 重构 — 优化代码
+- [x] Subtask 8.1: 🔴 红 — 编写命令与控制器失败测试
+- [x] Subtask 8.2: 🟢 绿 — 实现命令与控制器
+- [x] Subtask 8.3: 🟡 变异 — 端口名、摘要摊平与 JSON 同形三处突变实证
+- [x] Subtask 8.4: 🔄 重构 — 优化代码
 
 #### TDD 循环 B：挂载与契约
 
@@ -1205,15 +1205,15 @@
 | 🟡 变异 | 去掉挂载 → `--help` 断言必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy`；`test_cli_framework.py` 与 7-1 契约文件零改动全绿 |
 
-- [ ] Subtask 8.5: 🔴 红 — 扩展端口契约与 CLI 挂载单测
-- [ ] Subtask 8.6: 🟢 绿 — 挂载命令组
-- [ ] Subtask 8.7: 🟡 变异 — 移除挂载的突变实证
-- [ ] Subtask 8.8: 🔄 重构 — CLI 族存量测试零改动全绿
+- [x] Subtask 8.5: 🔴 红 — 扩展端口契约与 CLI 挂载单测
+- [x] Subtask 8.6: 🟢 绿 — 挂载命令组
+- [x] Subtask 8.7: 🟡 变异 — 移除挂载的突变实证
+- [x] Subtask 8.8: 🔄 重构 — CLI 族存量测试零改动全绿
 
 **完成标准/Definition of Done:**
-- [ ] `sisys system health` 与 `monitor` 可用
-- [ ] TDD 循环全部通过
-- [ ] CLI 新增文件覆盖率 ≥85%
+- [x] `sisys system health` 与 `monitor` 可用
+- [x] TDD 循环全部通过
+- [x] CLI 新增文件覆盖率 ≥85%
 
 ---
 
@@ -1226,17 +1226,17 @@
 
 #### 架构验证测试实现
 
-- [ ] Subtask 9.1: 创建 `tests/unit/architecture/test_arch_health_dashboard.py`——复用 `test_arch_rest_api.py` 的 `_iter_imports` 形态（AST 全量，含延迟 import）
-- [ ] Subtask 9.2: 实现分层守护验证器（新增 interfaces 文件零 `composition_root`/`src.infrastructure` import；domain 新增文件第三方 import 零命中且全文零 `sqlalchemy`/`from src.infrastructure`/`import src.infrastructure` 子串；新路由端点挂认证依赖的三写法；服务与用例两模块零 `AgentCheckpointPort` 名字引用与零 `"agent_checkpoint"` 端口解析——按名字不按模块；`_iter_imports` 与三写法检测器 `_has_auth_dependency` 可直接 `from tests.unit.architecture.test_arch_rest_api import …`——7-3 `test_arch_api_gateway.py:36` 先例——并配内存样本自检）
-- [ ] Subtask 9.3: 实现查询面守护验证器（四个模块零事件发布依赖；服务与用例零写方法调用——按属性名精确匹配）
-- [ ] Subtask 9.4: 实现循环依赖检测（新增模块级 import 的有向图深度优先判环 + 判环器自检，`test_arch_api_gateway.py:344-383` 形态——AST 判环写在架构测试内，不引入新工具；判环集合 = File List 的 23 个待创建源码模块，`exception_handlers.py` 等既有模块只被组合根单向调用、并入亦无环）与接线断言承载文件复核（`_WIRING_ASSERTION_FILES` 同款）
-- [ ] Subtask 9.5: 运行完整测试套件并生成报告
+- [x] Subtask 9.1: 创建 `tests/unit/architecture/test_arch_health_dashboard.py`——复用 `test_arch_rest_api.py` 的 `_iter_imports` 形态（AST 全量，含延迟 import）
+- [x] Subtask 9.2: 实现分层守护验证器（新增 interfaces 文件零 `composition_root`/`src.infrastructure` import；domain 新增文件第三方 import 零命中且全文零 `sqlalchemy`/`from src.infrastructure`/`import src.infrastructure` 子串；新路由端点挂认证依赖的三写法；服务与用例两模块零 `AgentCheckpointPort` 名字引用与零 `"agent_checkpoint"` 端口解析——按名字不按模块；`_iter_imports` 与三写法检测器 `_has_auth_dependency` 可直接 `from tests.unit.architecture.test_arch_rest_api import …`——7-3 `test_arch_api_gateway.py:36` 先例——并配内存样本自检）
+- [x] Subtask 9.3: 实现查询面守护验证器（四个模块零事件发布依赖；服务与用例零写方法调用——按属性名精确匹配）
+- [x] Subtask 9.4: 实现循环依赖检测（新增模块级 import 的有向图深度优先判环 + 判环器自检，`test_arch_api_gateway.py:344-383` 形态——AST 判环写在架构测试内，不引入新工具；判环集合 = File List 的 23 个待创建源码模块，`exception_handlers.py` 等既有模块只被组合根单向调用、并入亦无环）与接线断言承载文件复核（`_WIRING_ASSERTION_FILES` 同款）
+- [x] Subtask 9.5: 运行完整测试套件并生成报告
 
 **完成标准/Definition of Done:**
-- [ ] 所有架构/约束测试通过
-- [ ] 每个验证器配「内存样本自检」（旧写法必被识别、合法写法必放行）
-- [ ] 任何违规都会导致测试失败
-- [ ] 循环依赖检测不引入额外工具（AST 判环写在架构测试内，含判别力自检）
+- [x] 所有架构/约束测试通过
+- [x] 每个验证器配「内存样本自检」（旧写法必被识别、合法写法必放行）
+- [x] 任何违规都会导致测试失败
+- [x] 循环依赖检测不引入额外工具（AST 判环写在架构测试内，含判别力自检）
 
 ---
 
@@ -1253,20 +1253,20 @@
 | 🟡 变异 | 给发件箱读面多加一次冗余查询 → 「恰 4 次」必红；还原后绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` |
 
-- [ ] Subtask 10.1: 🔴 红 — 编写并发、时延、查询计数与断链集成失败测试
-- [ ] Subtask 10.2: 🟢 绿 — 修正实现
-- [ ] Subtask 10.3: 🟡 变异 — 冗余查询突变实证
-- [ ] Subtask 10.4: 🔄 重构 — 优化代码
+- [x] Subtask 10.1: 🔴 红 — 编写并发、时延、查询计数与断链集成失败测试
+- [x] Subtask 10.2: 🟢 绿 — 修正实现
+- [x] Subtask 10.3: 🟡 变异 — 冗余查询突变实证
+- [x] Subtask 10.4: 🔄 重构 — 优化代码
 
 #### 收尾回归
 
-- [ ] Subtask 10.5: 四目录并行回归（`pytest tests/unit tests/integration tests/acceptance tests/contracts -n 6 --no-cov -p no:cacheprovider`——沿用 ini 的 `addopts`（含 `--dist loadgroup`））；失败项做「相关面隔离复跑 + 预存环境项排除法」甄别并如实记录
-- [ ] Subtask 10.6: 门禁自检——`poetry run ruff check src/ tests/`、`poetry run mypy src/` 与改动的测试文件、覆盖率门禁脚本；异常门禁（`tests/unit/domain/exceptions/` 与 `test_exception_handlers.py`）收尾复跑
+- [x] Subtask 10.5: 四目录并行回归（`pytest tests/unit tests/integration tests/acceptance tests/contracts -n 6 --no-cov -p no:cacheprovider`——沿用 ini 的 `addopts`（含 `--dist loadgroup`））；失败项做「相关面隔离复跑 + 预存环境项排除法」甄别并如实记录
+- [x] Subtask 10.6: 门禁自检——`poetry run ruff check src/ tests/`、`poetry run mypy src/` 与改动的测试文件、覆盖率门禁脚本；异常门禁（`tests/unit/domain/exceptions/` 与 `test_exception_handlers.py`）收尾复跑
 
 **完成标准/Definition of Done:**
-- [ ] 性能与并发断言通过
-- [ ] 四目录回归通过（或等效证据如实记录）
-- [ ] 门禁全绿
+- [x] 性能与并发断言通过
+- [x] 四目录回归通过（或等效证据如实记录）
+- [x] 门禁全绿
 
 ---
 
@@ -1285,16 +1285,16 @@
 | 🟢 绿 | 编写 `tests/acceptance/test_acceptance_health_dashboard.py` 的 BDD 步骤实现（新增源码模块可导入、新增测试文件 `pytest --collect-only` 收集数大于 0、关键标识的 AST 身份断言——7-3 `:1429-1741` 形态） |
 | 🔄 重构 | 收敛场景命名、统一断言表达、保持步骤函数可维护性；复核场景绑定对账用例（35 == 35） |
 
-- [ ] Subtask 11.1: 场景 1 — 验证 `src` 完成清单的逐项确认
-- [ ] Subtask 11.2: 场景 2 — 验证 `tests/unit`、`tests/integration`、`tests/contracts`、`tests/acceptance` 完成清单的逐项确认
-- [ ] Subtask 11.3: 运行开发结束验收测试并确认通过
-- [ ] Subtask 11.4: 运行 `pytest`、`ruff check`、`mypy` 进行收尾校验
+- [x] Subtask 11.1: 场景 1 — 验证 `src` 完成清单的逐项确认
+- [x] Subtask 11.2: 场景 2 — 验证 `tests/unit`、`tests/integration`、`tests/contracts`、`tests/acceptance` 完成清单的逐项确认
+- [x] Subtask 11.3: 运行开发结束验收测试并确认通过
+- [x] Subtask 11.4: 运行 `pytest`、`ruff check`、`mypy` 进行收尾校验
 
 **完成标准/Definition of Done:**
-- [ ] `src` 完成清单已逐项验证确认
-- [ ] `tests/unit`、`tests/integration`、`tests/contracts`、`tests/acceptance` 完成清单已逐项验证确认
-- [ ] 开发结束验收测试通过
-- [ ] Story 可进入 `done`
+- [x] `src` 完成清单已逐项验证确认
+- [x] `tests/unit`、`tests/integration`、`tests/contracts`、`tests/acceptance` 完成清单已逐项验证确认
+- [x] 开发结束验收测试通过
+- [x] Story 可进入 `done`（待代码审查）
 
 ---
 
@@ -1646,6 +1646,46 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 | 真实 LLM 场景的账本行清理 | **按唯一模型名清理不可行，否决**：该场景的模型名是真实配置名——行不清理、如实披露（每次运行一行） |
 | Token 趋势与今日/本月两场景的时间边界 | 以响应 `generated_at` 截断到小时为锚；距下一个整点不足 5 秒时先等待（整点/日界/月界竞态） |
 
+**dev 实施期推演复核（2026-12-10，Task 0 Subtask 0.9——33 个功能与架构场景逐个三轴复核；结论栏 ✔ = 三轴成立、△ = 有实施期订正或特征化锁定）**
+
+| # | 场景 | 三轴复核结论 |
+|---|------|--------------|
+| 1 | 管理员查看健康度仪表盘 | ✔ 前置可达（Background 探活 + 装配，admin 令牌先取）；期望唯一（六段/两哨兵/UTC 时刻/`no-store`）；HTTP 响应体与头可观测 |
+| 2 | 仪表盘展示语义缓存命中率 | ✔ 进程内计数器同 worker 串行；基线取首次响应，记 3 命中 1 未命中后相对增量恰为 3 与 1 |
+| 3 | Token 账本不可达时令牌段降级而仪表盘仍可用 | ✔ 先取令牌再断 PG；令牌校验只依赖本地验签与 Redis 黑名单；`error_code == EXCEPTION_103` 可观测 |
+| 4 | Agent 状态存储不可达时 Agent 段降级 | ✔ HTTP 面被限流存储依赖挡住——服务级直调；期望唯一（Agent 段降级 + redis 组件不健康） |
+| 5 | 无检索样本时延迟段为空态 | ✔ 干净窗口手工装配；两操作 `sample_count == 0`、分位数与达标标志为 null |
+| 6 | 仪表盘探测全部基础设施组件 | ✔ 六服务 TCP 探活门控（任一不可达即跳过）；六名集合与顺序、全 healthy |
+| 7 | Neo4j 不可达时该组件判不健康 | ✔ 连接被拒不触发 30 秒重试（调研实测毫秒级返回 False）→ `detail == check_failed`；不断言 `status` |
+| 8 | RabbitMQ 不可达时系统状态为不健康 | ✔ 连接被拒即时上抛、由聚合服务转异常类名；`status == unhealthy`（短路链最前，有判别力） |
+| 9 | 仪表盘显示各 Agent 健康度 | ✔ 真实 `save(agent, ttl=3600)`；按 `agent_id` 定位条目，三字段逐值唯一 |
+| 10 | 仪表盘统计活跃会话数与并发上限 | ✔ 内部一致性断言（前提有效 Agent < 200，超过时退化为不少于） |
+| 11 | 仪表盘展示 Agent 最近一次评估分数 | ✔ 经 `agent_checkpoint.record` 写快照键；四分数逐值、未评估者为 null |
+| 12 | 仪表盘统计今日与本月 Token 消耗与成本 | ✔ 唯一模型名 + 二进制可精确表示的成本；`month == Σby_model` 是同一次聚合的恒等式；避让整点 |
+| 13 | 仪表盘展示最近二十四小时 Token 消耗趋势 | △ 相对增量断言需要基线——实施期补前置步骤「已取一次仪表盘基线并预热连接池」（场景表未列该步）；其余 ✔ |
+| 14 | LLM 响应的真实用量自动入账 | △ 环境事实更新：本开发机 LLM 端点可达（集成基线 `test_scenario_4_real_llm_smoke` 实跑），该场景大概率真跑而非跳过；入账在 LLM 返回后独立提交（LLM 时延不占 1 秒等待预算），但端点结构化调用实测可达 24 秒级——生成调用的外层等待取 180 秒 |
+| 15 | 执行一次真实检索调用后检索延迟样本递增 | ✔ embedding 探活显式把空 URL 判为不可达；钉死 L3 入口；样本基线经 `latency_metrics` 端口读取 |
+| 16 | 延迟统计反映样本分布 | ✔ 干净窗口 + 10 个已知样本；p50/p95/p99/max 精确值 |
+| 17 | 检索延迟超出目标时系统状态为降级 | ✔ `probes=()` + 真实内存事件存储——`unhealthy` 的唯一出口被关闭，`degraded` 翻转有判别力 |
+| 18 | 仪表盘指标经 OpenTelemetry Trace 输出 | ✔ 全局 provider 经 `initialize()` 履行 set；`create_span` 在 `src/` 内无其他生产消费方——导出器中恰 13 个片段，属性键集等于响应非空指标集 |
+| 19 | 追踪未启用时仪表盘构建不受影响 | ✔ `create_span` 句柄为 None 可观测（本环境 `PHOENIX_TRACING_ENABLED` 缺省 false） |
+| 20 | 未携带令牌请求仪表盘被网关拒绝 | △ 特征化锁定、红阶段即绿——网关缺省规则对任何非豁免路径未认证即 401，与端点是否实现无关；保留（AC-7 的 401 端到端断言） |
+| 21 | 普通用户请求仪表盘被网关拒绝 | ✔ 真实登录 → 403 + `context.stage == role_routing` |
+| 22 | 命令行查看系统组件健康 | ✔ 进程内直调；`system` 组未交付时 click 报「用法错误」退出码 2（红因可观测） |
+| 23 | 命令行监控支持三种输出格式 | ✔ 三次直调各存 stdout（不共用覆写键） |
+| 24 | 命令行监控的预览与模拟模式 | ✔ `--dry-run`/`--mock` 短路契约（7-1 既有） |
+| 25 | 并发查看二十个仪表盘全部成功 | ✔ 测试进程限流配额取宽松值（7-3 回归锁）——20 路不触限 |
+| 26 | 仪表盘响应符合 OpenAPI 契约 | ✔ `Draft202012Validator` 以文档为根资源递归解引用；可空字段写 3.1 形态 |
+| 27 | 既有系统端点行为保持不变 | △ 特征化锁定、红阶段即绿——向后兼容锁（实现前后恒绿） |
+| 28 | 仪表盘模块不依赖事件发布 | ✔ 源码未交付时运行期 `FileNotFoundError`（红因，不连坐收集）；判别力由架构测试的变异承载 |
+| 29 | 仪表盘查询只读不写存储 | ✔ 同上（按属性名精确匹配，`set_attribute` 不在列） |
+| 30 | 领域层零第三方依赖 | ✔ 同上（八个新增 domain 模块） |
+| 31 | 仪表盘展示事件发件箱积压 | ✔ `outbox_repo.save` 无请求 session → 经 `session_factory` 独立会话提交；`ASGITransport` 不触发 lifespan、轮询器不运行 |
+| 32 | 仪表盘展示死信待处理数 | ✔ 入队、定位与收尾三处都在 `session_context` 内；不断言状态翻转 |
+| 33 | 仪表盘展示进程启动以来的异常计数 | ✔ 同 worker 串行；`exception_metrics` 单例被应用工厂在装配期捕获——场景内不清缓存则端口写入与仪表盘读取同一实例 |
+
+环境事实两条（2026-12-10 dev 实施期实测）：① 本开发机 Docker 引擎状态于当日被重置、开发栈按仓库编排重建为全新库——故事事实 34 的「共享库恒有超期待发布行」在会话起始不成立；33 个场景均不对共享库基线做状态翻转断言，推演结论不受影响（全量运行中其他场景写入的 pending 行超过 300 秒后基线恢复）。② 集群当前 prod 渲染 3 副本、test 2 副本（`kubectl get deploy -A`）——事实 32 与 OD-19 所述「现因 7-3-OD-17 实际渲染为 1」已过时，台账条目已按实测落档。
+
 ---
 
 ## 🤖 开发代理记录 Dev Agent Record
@@ -1689,47 +1729,139 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 - [x] 文档审查 Round 4（2026-12-08）完成——纯验证轮，9 项订正见「文档审查修复」（全量锚点核验 + 三轮台账逐条取证）
 - [x] 文档审查 Round 5（2026-12-08）完成——独立取证终审 + dev 冷启动走查，17 项清偿（含 1 项 P0、6 项 P1）与五轮收敛评估见「文档审查修复」
 - [x] 用户复核与裁定确认（2026-12-08）——确认同意六项立项裁定（含两项改判）、裁定 DC-22 死信表首次入迁移链纳入本 Story 执行、同意 `sprint-status.yaml` 恢复与同步
+- [x] dev-story 实施（2026-12-10 开工、2026-12-11 完成）——Task 0~11 全部完成，逐 Task 的 TDD 循环与变异实证见「Dev Story 实施记录」；开发结束验收测试 36 绿；状态置 `review`
+
+### Dev Story 实施记录（dev-story，2026-12-10）
+
+**Dev Agent:** Claude Code（glm-5.4）· 主会话统一实施 · 四路并行代码调研先行（domain + application / infrastructure / interfaces + 组合根 / 测试基建 + 文档契约），关键事实逐项对照源码核实。调研与故事口径的差异（已按源码为准落码，详见各行）：① `get_server_error_codes()` 不能靠实例化调 `_get_http_status`（部分异常构造器有必填位置参数）——须以类为输入复刻同一规则；② `PostgresDeadLetterQueue` 当前无 `__init__`（`_session` 是 property）——「构造器补可选参数」实为新增构造器；③ `HybridSearchService.__init__` 既有参数是位置参数，新增可选依赖须显式加 `*`；④ 集群当前 prod 渲染 3 副本、test 2 副本（事实 32 与 OD-19 的「实际渲染为 1」已过时——台账按实测落档）；⑤ 本开发机 Docker 引擎状态于 2026-12-10 被重置，开发栈按仓库编排（`deploy/app`）重建为全新库后取基线。
+
+**改动前基线（2026-12-10，开发栈 7 容器 healthy、库迁至 `018` 后）：** `tests/unit` 13171 passed / 8 skipped；`tests/contracts` 1857 passed；`tests/integration` 906 passed / 9 skipped / 1 failed（既有的 `test_full_hybrid_search_pipeline` 端到端时延门禁抖动，2030ms > 1500ms——台账 7-3-DF8 在册）；`tests/acceptance` 1367 passed。
+
+| Task / 循环 | 红阶段证据 | 绿阶段结果 | 变异实证 | 重构/门禁 |
+|------|-----------|-----------|---------|----------|
+| Task 0 | 端口契约 `test_port_contract_health_dashboard.py`：59 红（七端口未注册、三既有端口版本仍 v1.0.0 且无 compatibility）/ 3 绿（三既有端口的生命周期与 owner 不变——特征化锁定）；API 契约 `test_api_contract_health_dashboard.py`：2 红（运行时无 `GET /api/v1/system/dashboard`、system 族路径集合缺 dashboard）/ 26 绿（yaml 合法性、15 个 schema、3.1 可空形态、「本进程」标注、既有 `/system/health` 条目零改动、对账器内存样本自检、401/403 错误体——契约文档侧在 Task 0 即定稿）；验收 `test_acceptance_health_dashboard.py`：31 红 / 3 绿（对账用例 33 == 33 与两个特征化锁定场景——「未携带令牌请求仪表盘被网关拒绝」由网关缺省规则提供同等 401、「既有系统端点行为保持不变」是向后兼容锁）+ 1 teardown error（账本表尚不存在——清理动作如实报错）；红因全部为 404 / 端口未注册 / 模块未交付 / CLI 无 `system` 命令（退出码 2），无收集期连坐 | `docs/api/openapi.yaml`：`/system/dashboard` 路径块（401/403 内联 response + 引用 `DomainErrorResponse`）与 15 个响应 schema、`info.description` 角色路由一句补仪表盘；`docs/architecture/architecture.md` 九处（规则 2 注记、领域层三段、config/monitoring/storage/messaging 四段、接口层三处、§14.4 交付注记）与 `docs/architecture/interface-design.md` 五处（规则 2 注记、§4.3.7 两命令改写与实现状态、§8.2.10、§13.3、新增 §16.4）；台账 `deferred-work.md`：六条就地处置注记 + 「Story 7-4 Task 0 前置落档」区段（OD-1~OD-25、DC-22、7-2-OD-9 协同结论） | —（Task 0 无生产行为；对账器以内存样本自检——方法缺失、顶层/嵌套/数组元素的字段缺失与多出逐项抓出，一致样本零差） | `ruff check`/`ruff format` 对三个新测试文件通过；mypy 对三个新测试文件仅余 7 个预期中间态（六个新模块随后续 Task 落地、`get_server_error_codes` 随 Task 6E 落地）；异常门禁基线 989 passed；`src/` 零改动（`git status` 确认）；`.env.example` 零改动确认 |
+| Task 1 循环 A | `test_latency.py` / `test_latency_percentiles.py` 收集期 2 error（`ModuleNotFoundError`——模块不存在） | 新增 `src/domain/value_objects/latency.py`（`LatencyWindow`：窗口长度与样本上限为正；`LatencySnapshot`：样本数非负 + 零样本四分位全 None / 有样本四分位全非 None 的空态一致性）与 `src/domain/services/latency_percentiles.py`（`percentile` nearest-rank：升序第 `ceil(q × n)` 个；分位点闭集常量；空样本与闭集外 q 抛 242）。实施前探针：闭集 {0.5, 0.95, 0.99} 在 n ≤ 2048 内浮点 `ceil` 与整数精确算术零分歧——按故事原文用浮点实现，单测以整数精确算术为 oracle 全量枚举 | M1 下标改 `floor(q × n)` → 6 红；M2 删空样本守卫 → 1 红；M3 删闭集守卫 → 7 红；M4~M7 值对象四处守卫（零样本带分位 / 有样本缺分位 / 窗口非正 / 负样本数）→ 4 / 4 / 2 / 1 红；全部还原后 36 绿（测试辅助函数重写后 M4~M7 重做，仍全红） | `ruff check`/`format`、mypy 零错误；自查发现测试辅助函数里的一处 `# type: ignore`，当即改为正规类型写法（抑制注释零命中）；覆盖率 `latency.py` 100%、`latency_percentiles.py` 100% |
+| Task 1 循环 B | `test_latency_metrics.py` 收集期 1 error（端口模块不存在）；契约 `-k TestLatencyMetricsPort` 2 红（端口未注册） | 新增 `src/domain/ports/latency_metrics.py`（`@runtime_checkable` 的 `LatencyMetricsPort`、`LatencyOperations` 操作名常量、入参校验 `ensure_valid_sample`——实现类在故障隔离之外调用）、`src/infrastructure/monitoring/latency_metrics.py`（`SlidingWindowLatencyMetrics`：按操作分的 `(时刻, 耗时)` deque + 线程锁；窗口过滤与样本上限截断；秒入毫秒出；直方图 `sisys_operation_duration_seconds{operation}` 首次记录时延迟构造、桶取 `Histogram.DEFAULT_BUCKETS`；观测失败只记 WARNING）、工厂 `src/infrastructure/config/latency_metrics.py`（`LatencyWindow(600, 2048)` + 模块级实例缓存）；组合根注册 `latency_metrics` v1.0.0 / SINGLETON / monitoring-team | M1 去窗口过滤 → 4 红；M2 去样本上限截断 → 2 红；M3 去模块级实例缓存 → 契约「重复构建得同一实例」1 红；M4 观测失败改为上抛 → 1 红；M5 桶常量改非缺省 → 2 红；M6 入参校验包进吞错 try → 3 红；M7 窗口边界 `<=` 改 `<` → 3 红；M8 去秒转毫秒 → 3 红；M9 样本键写死单操作 → 5 红；M10 直方图标签写死 → 3 红；**M11 `not (x >= 0)` 改 `x < 0` 首次存活**（NaN 守卫无判别力）→ 补「NaN 耗时抛 242 且不入窗」用例后重做 → 1 红；M12 空操作名守卫改 `is None` → 2 红 | `ruff check`/`format`、mypy 零错误；`lint-imports` 5 契约 KEPT；回归 `tests/unit/domain` + `tests/unit/infrastructure/monitoring` + `tests/unit/architecture` 5548 绿；`tests/contracts` 1896 绿 / 53 红——全部为本 Story 两份契约文件的预期红（45 新端口注册 + 6 既有端口升版 + 2 运行时对账），`latency_metrics` 的 10 个契约维度全部转绿；覆盖率：三个 domain 文件与度量实现均 100% |
+| Task 2 循环 A | `test_hybrid_search_service.py` 追加 8 用例中 7 红（`unexpected keyword argument 'latency'`）/ 1 绿（keyword-only 守卫——特征化锁定）；既有 24 用例零改动 | `HybridSearchService.__init__` 追加 keyword-only 可选依赖 `latency`；`search` 在入参校验之后以 `time.perf_counter` 起表，编排主体原样移入私有方法 `_search_channels`（既有代码行零改动），`try/finally` 令成功与异常出口都经 `_record_latency`；度量端口自身故障只记 WARNING | M1 去掉异常出口记录 → 1 红；M2 操作名换成 `LAYERED_RETRIEVAL` → 2 红；M3 校验失败也打点 → 1 红；M4 端口故障改为上抛 → 1 红；M5 去掉 None 判空 → 1 红（「未注入零 WARNING」断言——为此给该用例补了零 WARNING 断言，否则 M5 无判别力） | 绿阶段一处测试侧修正：失败路径用例起初只让 Dense 一路失败（不构成三路全失败），改为两路同时失败；`ruff`/mypy 零错误；31 绿 |
+| Task 2 循环 B | `test_layered_retrieval_service.py` 追加 13 用例全红（同上红因）；既有 30 用例零改动 | `LayeredRetrievalService.__init__` 追加同款可选依赖；`search_top_down` / `search_bottom_up` 在 `_validate_inputs` 与 `_validate_level` 两步校验之后起表，分发主体分别移入 `_search_top_down_by_level` / `_search_bottom_up_by_level`（分发代码行零改动）；`retrieve` 委托 `search_top_down`、不另计 | M1 在 `retrieve` 上也加计时 → 1 红（只记一次）；M2 去掉 `search_bottom_up` 的记录 → 2 红；M3 操作名互换 → 2 红；M4 端口故障上抛 → 1 红；M5 去 None 判空 → 1 红；M6 校验纳入计时 → 3 红；M7 `search_top_down` 仅成功出口记录 → 1 红（M2/M7 首次因 ruff 格式化后锚点文本变化未写入——施加器按纪律拒写，修正锚点后重做；M7 首版变异体语法非法亦被施加前 compile 校验拦下） | `ruff`/mypy 零错误；43 绿 |
+| Task 2 循环 C | 契约 `TestRetrievalLatencyWiring` 6 用例 4 红（两工厂 getsource 无 `latency_metrics`、两服务 `_latency` 为 None）/ 2 绿（两端口版本不变——特征化锁定）；新建集成 `test_integration_health_dashboard.py` 2 红（样本数不增；`/metrics` 无直方图序列） | 组合根两处工厂增注 `latency=resolver.resolve("latency_metrics")`（版本与生命周期不动）。**集成真实链抓出一处实现缺陷**：锁定版 `Histogram.__init__` 的缺省形参即默认 REGISTRY，而显式传 `registry=None` 的语义是「不注册」——循环 B 的实现把 `self._registry` 原样传入，直方图根本没进默认注册表（单测全用私有注册表所以没暴露）；按 TDD 先补「未指定注册表即默认 REGISTRY」锁定用例（红）再修：None 映射到模块级 `REGISTRY` | M1a/M2a 逐工厂移除注入 → 契约各 2 红；M1b/M2b 同一变异下集成真实链各 1 红（`retrieval.hybrid` / `retrieval.layered` 样本不增）；M3a 注册表映射回退为原样传 None → 单测锁定用例 1 红；M3b 同一变异下集成 `/metrics` 用例 1 红 | `ruff`/`format`、mypy（9 文件）零错误；`lint-imports` 5 契约 KEPT；契约接线 6 绿、集成 2 绿；回归 `tests/unit/application` + `tests/unit/architecture` + `tests/contracts` 5736 绿 / 53 红全部为本 Story 两份契约文件的预期红；检索族集成与验收 7 文件 102 绿 / 1 红——既有的 `test_full_hybrid_search_pipeline` 端到端时延门禁抖动（2675ms > 1500ms，改动前基线同样失败；该用例直接构造服务、不经本次改动路径，单独重跑通过） |
+| Task 3 循环 A | `test_token_usage.py` 收集期 error（`ModuleNotFoundError`——端口与值对象模块不存在） | 新增 `src/domain/value_objects/token_usage.py`（`ROUTE_TYPES`/`CALL_KINDS` 取值域常量；`TokenUsageRecord`：模型名非空、取值域、耗时非负整数（bool 排除）、成本非负且拒 NaN、入账时刻带时区；`TokenUsageBucket`/`TokenUsageTotals`：计数非负 + 合计守恒；`TokenUsageSummary`：合计等于逐桶逐列之和，成本容差 1e-9）与 `src/domain/ports/token_usage_ledger.py`（`@runtime_checkable` 的 `TokenUsageLedgerPort` + 查询对象 `TokenUsageQuery`：带时区、`start > end` 抛 242、`start == end` 合法空窗）；负 tokens 经既有 `TokenConsumption` 传导 | M1 删 `start > end` 守卫 → 1 红；M2 删合计守卫 → 5 红；M3/M4 删路由与调用类型取值域 → 各 1 红；M5 删耗时类型守卫 → 2 红；M6~M8 删耗时/成本/时区守卫 → 1 / 2 / 1 红；M9 `not (x >= 0)` 改 `x < 0` → 1 红（NaN）；M10 成本容差改 0 → 1 红；M11 删查询端点时区守卫 → 2 红；M12 模型名守卫放宽为「非 str」 → 2 红 | 绿阶段两处测试侧订正：「不一致合计」样本起初自身不自洽（先被 Totals 守卫拦下），改为内部自洽但与桶之和不等；`# type: ignore` 三处自查即改为 `dict[str, Any]` 正规写法；`ruff`/mypy 零错误；41 绿 |
+| Task 3 循环 B | `test_token_usage_ledger_repository.py` 收集期 error（模型与仓储模块不存在）；新建集成 `test_integration_token_usage.py` 9 error + 1 failed（仓储未交付、迁移文件缺失） | 新增 ORM 模型 `models/token_usage.py`（`token_usage_log` 十列、`occurred_at` 索引、九条具名 CHECK；`models/__init__.py` 导出）、迁移 `019_token_usage_log.py`（与模型同源；downgrade 对称删索引与表）、仓储 `token_usage_ledger_repository.py`（纯 INSERT；单条聚合 `date_trunc('hour', occurred_at AT TIME ZONE 'UTC')` × 模型 × 路由；半开区间；可选过滤；读回补 UTC；合计 Decimal 求和后转 float 一次；读写都经注入的 `session_factory` 走独立短会话；`(SQLAlchemyError, OSError)` 包装 103 带 cause）、工厂 `build_token_usage_ledger`；组合根注册 `token_usage_ledger` | M1a/M1b 去小时截断 → 单测 1 红 + 集成 2 红；M2a/M2b 上界改闭区间 → 单测 1 红 + 集成 1 红；M3 入账捕获集合去 `OSError` → 1 红；M4 查询捕获集合去 `OSError` → 1 红；M5 读回不补时区 → 3 红；M6 合计不逐桶求和 → 3 红；M7 改用请求 session → 6 红；M8 成本不按列精度取整 → 1 红；M9/M10 去模型/路由过滤 → 各 1 红；M11 删模型 CHECK → 1 红；M12/M13 删迁移里的 CHECK / create_index → 各 1 红；M14 删 downgrade 的 drop_index → 1 红；M15 迁移链改 `017` → 1 红。**三处首次存活全部处置**：M2a 的 `"occurred_at <"` 是 `"occurred_at <="` 的子串（断言补强为严格上界 + `<=` 不出现）；M13 只查索引名而 downgrade 里也出现同名（断言改为 `op.create_index(` / `op.drop_index(` 调用形态）；M3 首版是我构造的等价变异体（追加的 `except OSError` 不可达），改为正确的捕获集合收窄后重做 | **实施期发现并收口一处存量缺口**：`tests/integration/conftest.py` 的迁移夹具把子进程 `cwd` 算成 `<repo>/deploy`（`alembic_ini.parents[2]`），alembic 找不到 `deploy/postgresql/alembic` 而必然失败——集成侧的「alembic 迁移保障」从未生效、表一直由 `create_all` 兜底建出（本 Story 的 `token_usage_log` 首轮即如此，库内版本停在 018）。处置：修正该行 `cwd`（`parents[3]`）；删除今天由兜底建出的空账本表后以真实迁移重建（`018 -> 019`，版本 `019 (head)`）。**迁移往返留痕**（一次性临时库 `sisys_alembic_rt_74_*`，不触碰共享库）：`upgrade head` → 019（表在、索引 1、具名 CHECK 9 条）→ `downgrade -1` → 018（表被删）→ `upgrade head` → 019，临时库已清理。`ruff`/mypy（13 文件）零错误；`lint-imports` 5 契约 KEPT；单测 21 绿、契约 10 绿、集成 11 绿；回归 `tests/unit/infrastructure/storage` + `tests/unit/architecture` + `tests/contracts` 4247 绿 / 45 红全部为本 Story 两份契约文件的预期红；夹具修复后抽样 6 个使用迁移夹具的集成文件 38 绿、无回退告警 |
+| Task 3 循环 C | `test_llm_usage_recorder.py` 收集期 error（记录器模块不存在） | 新增 `src/infrastructure/monitoring/llm_usage_recorder.py`（`LLMUsageRecorder`：usage 缺失或 tokens 任一缺失/非整数直接返回；路由类型按生效模型名命中云端集合；成本经 `CostCalculator`；序列 `record_token_usage` → `record_cost` → 账本；`latency_ms = max(0, round(秒 × 1000))`；不吞异常）、工厂 `build_llm_usage_recorder`（云端集合取 `UDMRConfig.from_env().cloud_configs`——不以主开关门控）；组合根注册 `llm_usage_recorder` | M1 路由分类取反 → 6 红；M2 生效模型名改取 `response.model` → 5 红；M3 调换账本与 metrics 顺序 → 3 红；M4 记录器内吞掉账本异常 → 2 红；**M5 删 `usage` 空守卫 → 首次存活**（等价变异——后续 token 整数守卫同样返回）→ 删除实现里的这处冗余分支；M6 去 bool 排除 → 1 红；M7 去负耗时钳位 → 1 红；M8 删 token 整数守卫 → 5 红；M9 成本写死 0 → 3 红；M10 工厂以主开关门控 → 1 红；M11 工厂不注入组合根的成本计算器 → 3 红（含契约内省锚）；M12 usage 为空时补缺省 tokens → 4 红（M4 首版变异体语法非法，被施加前 compile 校验拦下，重写后重做） | 绿阶段一处测试侧订正：`CostCalculator()` 无缺省构造 → 改用既有 `for_pricing()` 工厂方法；`ruff`/mypy 零错误；24 绿、契约 10 绿 |
+| Task 3 循环 D | `test_litellm_llm_client.py` 追加 8 用例全红（`unexpected keyword argument 'usage_recorder'`）；契约 2 红（工厂无 `llm_usage_recorder`、客户端 `_usage_recorder` 为 None）；既有 55 用例零改动 | `LitellmLLMClient.__init__` 追加 keyword-only 可选依赖；模块常量 `USAGE_LEDGER_TIMEOUT_SECONDS = 1.0`；捕获点收敛为唯一辅助 `_record_usage`（usage 非空守卫 → `asyncio.wait_for` 包裹整个记录器调用 → `except Exception` 记一条 WARNING，`CancelledError` 穿透）；两条路径以 `time.perf_counter` 围绕整个重试块计时；`structured_generate` 的调用点在 tool_json 重建之后、Schema 转换之前；组合根 `llm_client` 工厂增注 | M1 只去掉 generate 的接入 → 3 红；M2 只去掉 structured_generate 的接入 → 2 红；M3 去掉对记录器异常的捕获 → 2 红；M4 去掉等待上限 → 1 红（挂起用例实测等满 10 秒睡眠）；M5 `except Exception` 改 `except BaseException` → 1 红（取消穿透）；M6 把 structured 的调用点移到 Schema 转换之后 → 1 红；M7 去掉工厂注入 → 契约 2 红；M8 耗时写死 0 → 1 红（首条用例为此补了「acompletion 睡 20ms → 耗时 ≥ 0.02」断言，否则无判别力）；M9 计时起点挪到调用点前 → 1 红；M10 去 usage 判空 → 2 红；M11 等待上限改 30 秒 → 1 红 | `ruff`/mypy（8 文件）零错误；`lint-imports` 5 契约 KEPT；客户端单测 63 绿、契约 2 绿、集成整链 13 绿；LLM 族回归（LLM/监控/config/storage 单测 + 6 个 LLM 集成文件）2091 绿；新增源码文件覆盖率：值对象/端口/模型/仓储/记录器 100%，工厂 90%，客户端新增行全覆盖 |
+| Task 4 循环 A | `test_component_health.py` 收集期 error（值对象模块不存在） | 新增 `src/domain/value_objects/health_status.py`（三值 `str` 枚举）、`component_health.py`（`ComponentSpec`：非空小写标识符；`COMPONENTS`：六项固定顺序、三项关键；`ComponentProbeResult`：耗时非负 +「healthy 即有耗时且无失败类别」）与 `src/domain/ports/component_probe.py`（`@runtime_checkable` 的 `ComponentProbePort` + `DEFAULT_PROBE_TIMEOUT_SECONDS = 2.0` / `PROBE_INNER_TIMEOUT_RATIO = 0.8`——R5-02 消除 Task 4→Task 6 前向依赖） | M1 把 `rabbitmq` 改非关键 → 1 红；M2 去 healthy 耗时守卫 → 1 红；M3 去 healthy 的 detail 守卫 → 1 红；M4 去负耗时守卫 → 1 红；M5 组件名形态放宽 → 2 红；M6 交换清单顺序 → 1 红 | 绿阶段一处订正：`COMPONENTS` 初版写在类定义之前（NameError），移到文件尾；`ruff`/mypy 零错误；domain 零依赖守护（sqlalchemy 全文扫描等 8 例）通过；17 绿 |
+| Task 4 循环 B | `test_component_probes.py` 收集期 error（适配器模块不存在）；契约 `TestComponentHealthProbesPort` 红（端口未注册）；集成 `TestComponentProbesIntegration` 2 红 | 新增 `src/infrastructure/monitoring/component_probes.py`（`ConnectionManagerComponentProbe`：True → healthy、False → check_failed、异常原样上抛；`RabbitMQComponentProbe`：`aio_pika.connect` 独立短连接用毕即关、连接函数与内层超时可注入、`wait_for` 双层施加、`TimeoutError` → timeout；`MinioHttpHealthProbe`：HEAD `/minio/health/cluster`、2xx 健康、非 2xx → `http_<状态码>`、`httpx.TimeoutException` → timeout、连接异常原样上抛；`transport` 统一注入点）、工厂 `src/infrastructure/config/health_dashboard.py`（按 `COMPONENTS` 顺序装配六探测，两处内层超时统一取预算 × 0.8，连接参数与端点自配置提取原始值注入）；组合根注册 `component_health_probes`（interface 为内置类型 `tuple`） | M1 不关闭连接 → 1 红；M2/M3 RabbitMQ 与 MinIO 的缺省内层超时放大到外层预算 → 各 2 红；M4/M5 去掉两处超时映射 → 各 1 红；M6/M15 工厂漏装一个探测 → 契约红；M7 False 也判健康 → 2 红；M8 连接管理器异常被吞为 check_failed → 1 红；**M9 状态码下界 `200 <=` 去掉 → 首次存活**（非 2xx 样本只有 ≥300）→ 补 3xx / 2xx 全域样本后二做仍存活（差异只在 1xx）→ 按 AC-2「非 2xx 一律 `http_<状态码>`」再补 101 样本后三做 → 1 红；M10 端点改 `/minio/health/live` → 1 红；M11 HEAD 改 GET → 1 红；M12 连接被拒并入 timeout → 1 红；M13/M14 工厂把 RabbitMQ 连接超时 / MinIO 请求超时改成外层预算 → 契约各 1 红（为此补「工厂装配的内层超时统一取 0.8 倍」契约断言） | 绿阶段两处订正：测试辅助函数显式传 `connect=None` 覆盖了缺省值（改为缺省时不传）；`RabbitMQComponentProbe` 构造改 keyword-only。**实施期发现并收口第二处存量缺口**：`tests/environments.py` 的 `_sync_config_to_environ` 只把 Neo4j 的主机与端口同步进进程环境、未同步用户名/口令/库名——pytest 进程里组合根的 `Neo4jConfig.from_env()` 得空口令、驱动无法认证（存量 Neo4j 测试都手工自 `get_test_env()` 构造配置，未暴露；存量检索集成里 graph 通道降级告警即此）；补三键 `setdefault` 后六探测在真实服务上全部 healthy（MinIO 的 HEAD 健康端点实测可用）。`ruff`/mypy（11 文件）零错误；`lint-imports` 5 契约 KEPT；单测 27 绿、契约 10 绿、集成 2 绿；新增源码文件覆盖率 100%；回归 `tests/unit/infrastructure/monitoring` + `tests/unit/domain` + `tests/unit/architecture` + `tests/contracts` 7593 绿 / 29 红全部为本 Story 两份契约文件的预期红；Neo4j / 检索族集成 14 文件 83 绿 |
+| Task 5 循环 A | `test_redis_agent_repository.py` 追加 15 用例全红（`list_all` 不存在）；契约 `test_port_contract_agent_repository.py` 的 `REQUIRED_METHODS` 增 `list_all` 与版本 `v1.1.0` 断言红；集成 `TestAgentEnumerationIntegration` 1 红 | `AgentRepository` 追加 `list_all(*, limit=1000)`；`RedisAgentRepository.list_all`：`scan_iter(match=sisys:agent:*, count=1000)` → 单次 pipeline `hget` → 逐条重建，`hget` 得 None（键在扫描后过期）静默跳过，损坏条目跳过并记 WARNING（只含键与异常类名），`limit` 是**有效 Agent 数**上限（非 int/bool/越界抛 242），Redis 故障包装 103 带 cause；组合根 `agent_repository` 升 v1.1.0 + `compatibility=("v1.0.0",)` | M1 损坏条目改抛出 → 1 红；M2 去 limit 守卫 → 2 红；M3 版本改回 v1.0.0 → 契约 2 红；M4 去 `count=_SCAN_COUNT` → 1 红；M5 去 None 跳过 → 1 红；M6 键匹配改 `snapshot:*` → 红；M7 故障改裸上抛 → 红；M8 limit 改按扫描键计 → 1 红（**首次存活**——「有效数」与「扫描数」在只有有效键的样本下等价；补「损坏与过期键不占名额」用例后重做）；M9 WARNING 带原始值 → 1 红；M10 去 compatibility → 契约 2 红（M3/M10 首次因 spec 文件非法 JSON 与锚点随格式化偏移未施加，修正后以定向契约文件重做） | `ruff`/mypy 零错误；单测 53 绿（含契约 13）、集成 1 绿；Agent 族回归 1390 绿 |
+| Task 5 循环 B | `test_tracing_decorator.py` 追加 2 用例（3 个 span 名 + 20 个属性键的字面断言）全红（常量不存在） | `SpanAttributeKeys` 增 20 键（根 span 15 + 探测子 span 3 + 分段子 span 2）、`SpanNames` 增 `HEALTH_DASHBOARD` / `HEALTH_PROBE` / `HEALTH_SECTION_PREFIX`（只增不改既有键） | M1 根 span 名、M2 `events.exception_total`、M3 探测子 span 名、M4 分段前缀、M5 `token.month.cost_cny` 五处字面值突变 → 各 1 红 | `ruff`/mypy 零错误；12 绿；追踪族回归 77 绿 |
+| Task 5 循环 C | 新建 `test_outbox_backlog.py` 并在两个既有单测文件追加用例：22 红 / 26 绿（绿项为存量已满足的 `count_by_status` 语句形态、无工厂回退分支与端口尚未扩方法时的 `isinstance` 特征化）；契约 `test_port_contract_repositories.py` 1 红（`REQUIRED_METHODS` 缺两读方法）+ 本 Story 端口契约新增 `TestEventsSectionReadFaces` 3 红；集成 `TestEventsSectionReadFacesIntegration` 在迁移 `020` 应用前 4 红 + 1 teardown error（死信表不存在——清理如实报错），发件箱读面 4 绿（判别力由集成层变异实证背书） | `OutboxRepository` 追加 `count_by_status` / `oldest_pending_at`（PG 实现以 `_read_scope` 承载会话策略：注入了工厂走独立短只读会话、无工厂回退请求 session——与 `save` 的优先级相反；`oldest_pending_at` 取 `MIN(created_at) WHERE status='pending'` 只返回时间戳不算年龄）；`DeadLetterQueue` 追加 `count_pending`（PG 实现新增构造器 `__init__(session_factory=None)`，仅该方法工厂优先）；`ExceptionMetricsPort` 追加 `collect_as_dict`（适配器委托）；`InMemoryOutboxRepository` 两读方法与 `InMemoryDeadLetterQueue.count_pending`（async 签名）同步补齐；`DeadLetterQueueModel` 迁入共享模型包（`models/dead_letter_queue.py` + 具名 CHECK `ck_dead_letter_queue_status_values`，原模块 re-export）与迁移 `020_dead_letter_queue.py`；组合根升 `outbox_repo` / `exception_metrics` 至 v1.1.0 + compatibility、首次注册 `dead_letter_queue`（延迟加载的 PG 实现经构造器参数名自动注入 `session_factory`） | 单测与契约 28 条全红：PG 发件箱 8（读面改恒走请求 session 两种形态、去 pending 谓词、去 GROUP BY、两处去 `OSError` 捕获、None 补假时间、MIN 改 MAX、丢 cause）；内存发件箱 2；PG 死信 4（去 pending 谓词、两种会话分支破坏、去 `OSError`）；内存死信 3（同步签名、返回 0、删除方法——既有 `test_idempotency_retry.py::test_protocol_is_runtime_checkable` 联动点 4 红）；适配器 1；端口契约类自身 3（各删读方法声明）；组合根 6（两处版本回退、去 compatibility、owner 漂移、impl 类名错、整块未注册）。集成 8 条全红（读面改恒走请求 session → 「不并入请求事务」与哨兵用例红；死信两种会话分支与去 pending 谓词红；模型删 CHECK → `create_all` 兜底用例红；迁移的 CHECK 名 / 索引 / 列 / revision 链漂移 → 静态同源断言红）。**一处首次存活已处置**：owner 漂移因 `-k` 子集恰好排除守护它的 `test_owner_matches[dead_letter_queue]` 而存活，按正确维度重做 → 1 红。测试侧四处订正：内存发件箱用例起初把事件对象当 `event_id` 传入；独立会话替身未显式设置 `execute.return_value`；`create_all` 兜底用例整包建表撞上存量模型的固定名 RLS 策略（收窄为只建死信表）；清理协程未包成闭包 | `ruff`/mypy 零错误（mypy 仅余验收文件的 3 个预期中间态）；`lint-imports` 5 契约 KEPT；单测 28 绿、契约三端口维度全绿；集成 9 绿且自包含清理零残留。**迁移 `020` 往返留痕**（一次性临时库：`upgrade head` → 020，表、`ix_dead_letter_queue_event_id`、`ck_dead_letter_queue_status_values` 与主键在位 → `downgrade 019` 表被删 → `upgrade head` 回 020；`alembic check` 对本表零差异，报出的均为存量表的既有漂移；临时库已清理）后共享开发库 `019 -> 020 (head)`。回归：`tests/unit` 六目录 + `tests/contracts` 9193 绿 / 16 红全部为本 Story 两份契约文件的预期红（Task 6/7 的两个端口与两项运行时对账）；发件箱 / 死信 / 账本集成 5 文件 45 绿；死信模型迁移波及的验收 3 文件 51 绿；异常门禁与抑制注释 grep 零输出。**端口扩方法的联动面（实施期发现，不在原回归面清单）**：显式继承 `OutboxRepository` 的既有测试替身被 mypy 判为抽象类——`tests/integration/test_integration_layer_collaboration.py`（两处 `FailingOutboxRepository`）与 `tests/unit/domain/ports/test_outbox_repository.py`（`ConcreteOutboxRepository`）各补两个读方法（只追加方法、用例零改动）；循环 A 的 `_make_listing_repo` 形参改协变 `Mapping` 消除字典不变性告警 |
+| Task 6 循环 A | `tests/unit/application/ports/test_health_dashboard.py` 收集期 error（模块不存在） | 新增 `src/application/ports/health_dashboard.py`：`MIN_SAMPLES_FOR_TARGET = 20`、`UNCODED_KEY`、13 个 frozen dataclass（条目 `AgentHealth` / `LatencyStat` / `TokenTrendPoint` / `ModelTokenUsage`；六段 `ComponentsSection` / `AgentsSection` / `LatencySection` / `TokenUsageSection` / `CacheSection` / `EventsSection`；子源载荷 `OutboxBacklog` / `ExceptionCounts`；顶层 `HealthDashboard`）与 `@runtime_checkable` 的 `HealthDashboardPort`。构造守卫全部抛 242：计数非负、时间戳带时区、命中率闭区间、`max_sessions` 正整数（bool 排除）、`total == Σby_code`、段哨兵三条（不可用必降级 / 降级必带异常码 / 未降级不得带码）、组件段哨兵恒定、`within_target` 双向（无分位数或样本不足时必须为 None，否则必须给出结论）、顶层 healthy 不得带降级段 | 13 条全红：去「必须为 None」守卫 → 3 红；去样本下限分支 → 2 红；去「不可用必降级」守卫 → **首次存活**（样本带异常码，被「未降级不得带码」代为拦下）→ 补「不带异常码」形态后重做 → 5 红；去顶层守卫 → 6 红；去合计恒等式 / 去命中率守卫 / 样本下限常量改 19 / 去「降级必带异常码」/ 去组件段哨兵守卫 / 去 `max_sessions` 守卫 / 去时区守卫 / 去「样本充足必须给结论」/ 去 `server_errors` 上界 → 各 1~6 红 | `ruff`/mypy 零错误；87 绿；DTO 文件覆盖率 100% |
+| Task 6 循环 B | `tests/unit/application/services/test_health_dashboard_service.py` 收集期 error（模块不存在） | 新增 `src/application/services/health_dashboard_service.py` 的 `DashboardPolicy`（八字段，缺省值即规格）与模块级纯函数 `derive_system_health`（七条规则的单一短路链：关键组件不健康 → unhealthy 最先；采集降级 → degraded；非关键组件不健康；Agent 两条；任一检索操作 `within_target is False`；死信待处理或最老待发布年龄超过阈值；其余 healthy——不可用段跳过对应的数据型规则，由 `build_degraded` 兜底） | 18 条全红：交换 unhealthy 与采集降级两条规则的顺序 → 1 红；删采集降级规则 → 2 红；删非关键组件规则 → 4 红；死信规则条件恒假 → 1 红（首版变异体语法非法，被施加前 compile 校验拦下——改写后重做）；Agent 条件三处（去 failed / `>=` 改 `>` / `>= 0`）→ 1 / 1 / 10 红；删检索规则 → 3 红；积压阈值 `>` 改 `>=` → 1 红；去 events / agents / latency 三处 `available` 守卫 → 各 1 红（为此补「三段不可用且带触发数据：`build_degraded=False` → healthy、`=True` → degraded」的判别用例）；`is False` 改 `is not True` → 1 红；阈值写死 → 1 红；三个策略缺省值漂移 → 各 1 红 | `ruff`/mypy 零错误；29 绿 |
+| Task 6 循环 C | 服务单测追加编排用例后收集期 ImportError（`HealthDashboardService` 不存在） | `HealthDashboardService`（keyword-only 十三个构造参数）：六段以 `gather(return_exceptions=True)` 并发，统一的 `_traced_section` 通道承载段级容错与分段子 span；六探测并发 + `asyncio.wait_for` 超时权威 + 三类失败形态映射（超时 / 异常类名 / 适配器给出的失败结果）；agents 段「枚举 → 截断前计数 → 按更新时间降序截断 → 评估分数经只读通道有界并发读取（每次构建一个 `Semaphore(8)`）」；tokens 段一次聚合查询派生三窗口（时间锚先 `astimezone(UTC)` 再取日界与月初；`month`/`today`/`by_model` 由桶过滤后重算、不直取合计；趋势按槽对齐补零并合并同小时的多模型多路由桶）；events 段三子源顺序读取、子源级容错、年龄以单时间锚派生并钳位、异常键按首个冒号拆码、服务端错误数按注入码集求和；三处 `gather` 结果统一扫描，遇 `CancelledError` 等立即上抛 | 31 条全红：探测改串行（同时在途峰值断言）→ 1 红；去 `wait_for` → 1 红；段异常外溢 → 12 红；窗口脱离锚取本地当前时间 → 12 红、按本地时区日界 → 7 红（仅注入 `TZ` 的用例红——印证「不注入则变异体存活」）；年龄脱离单时间锚的两种形态 → 6 / 1 红；三子源改 `gather` 并发 → 1 红；去取消扫描 → 3 红；聚合拆两次 → 3 红；`month` 直取合计 → 2 红；趋势改取末 24 项 → **首次存活，判定为等价变异**（趋势按槽对齐取值，窗口外的桶不会被槽命中——实现里「先按趋势起点过滤」是冗余步骤）：删除该冗余过滤、把变异改施加到槽生成逻辑后重做 → 6 红；`server_errors` 全码求和 → 1 红；等于目标判不达标 → 1 红；去样本不足判据 → 1 红；活跃会话漏 waiting → 1 红；计数挪到截断之后 → 1 红；排序升序 → 2 红；异常键不拆码 → 3 红；多子源失败取最后一个 → 1 红；评估键无前缀 → 2 红；评估取最旧 → 1 红；评估无界并发 → 1 红；采集降级只看 events → 11 红；探测 `detail` 写异常消息 → 2 红；超时条目带耗时 → 1 红；`generated_at` 另取锚 → 1 红；三子源全失败仍可用 → 2 红；子源失败不置降级 → 6 红；今日 / 本月窗口不过滤 → 1 / 2 红 | 测试侧订正六处：属性型端口（缓存指标）的失败不能经 `MagicMock` 的 `side_effect` 注入（属性取值返回 mock 对象，被 DTO 守卫以 TypeError 拦下）→ 改为装配前注入失败替身；`AsyncMock` 的同步 `side_effect` 返回的协程不会被等待 → 改 `partial`；月初「今日」窗口期望值、趋势桶位置、成本合计三处期望算错。**一处契约口径的确认**：DTO 的样本下限守卫取常量，策略 `min_samples_for_target` 偏离常量会令延迟段因守卫而降级——用例改为锁定该行为（缺省同源）。`ruff`/mypy 零错误；99 绿 |
+| Task 6 循环 D | 服务单测追加 `TestSpanEmission` 10 用例：2 红（组件段缺 `health.section.components`——未包裹分段子 span；另一条为导入被自动清理）/ 8 绿（规格锁定——实现循环 C 时已含 span 发射，判别力由变异背书） | 组件段并入统一的 `_traced_section` 通道（六个分段 span 齐全）；顺带删除 `_build_sections` 里因此重复的 isinstance 兜底，以及重构期删除 `_build_components` 内不可达的「结果类型不符」兜底（单个探测已把一切异常映射为结果条目） | 12 条全红：去根 span 属性写入 → 4 红；去 None 判空 → 1 红（降级分支的「零 WARNING」断言——`None.set_attribute` 的 `AttributeError` 会被容错块吞掉，只比返回值的变异体会存活）；写入失败静默 → 1 红；属性写入不去 None → 2 红；去根 span 包裹 → 4 红；探测 span 名错 → 4 红；分段 span 漏 `degraded` → 2 红；`failed_components` 写死 0 → 1 红；探测 span 漏 `latency_ms` → 3 红；组件段不包 span → 1 红；分段 span 名写死 → 1 红；探测 span 多写一个键 → 2 红 | `ruff`/mypy 零错误；109 绿 |
+| Task 6 循环 E | 用例单测收集期 error（用例模块不存在）；端口契约新增 `TestHealthDashboardWiring` 红（两端口未注册）；异常处理器单测新增 `TestGetServerErrorCodes` 收集期 error（`get_server_error_codes` 不存在） | `GetHealthDashboardUseCase`（keyword-only 注入 `service`、无参 `execute` 透传、不包装端口异常）；`exception_handlers.py` 增 `_http_status_of(cls)`（以类为输入复刻同一规则：精确类型 → `issubclass` 回退 → 未映射按 500）与公开纯辅助 `get_server_error_codes()`，`_get_http_status` 改为委托它（规则单一真源）；组合根注册 `health_dashboard_service`（lambda 工厂按名解析十个端口并调用 `get_server_error_codes()` 注入码集；附 SINGLETON 捕获两个 SCOPED 依赖的声明注记）与 `health_dashboard_use_case`。**端口契约文件整文件转绿**（七个端口全部注册） | 23 条全红：逐依赖移除注入 11 条 → 各红（含码集与追踪）；去 `issubclass` 回退（未精确注册者一律 500）→ **首次存活，判定为对码集的等价变异**（探针实测：147 个类中未精确注册的仅 6 个——`AuditError` 回退得 500、5 个 Embedding 族回退得 502，都满足 ≥500）→ 改为「只认精确注册」形态重做 → 4 红，并补「经回退得 502 的码也计入」用例；「未映射按 500」改 400 → 1 红；去占位码过滤 → 2 红；按「无子类」过滤 → 4 红；去掉 ≥500 条件 → 3 红；≥500 改 ==500 → 2 红；去精确匹配优先 → 53 红；`__dict__.get` 改 `getattr` → 1 红；不递归子类 → 8 红；用例透传调两次 → 1 红；用例工厂解析错端口 → 2 红 | 测试侧订正一处：SCOPED 端口（`agent_repository` / `snapshot_repository`）跨上下文解析得到新实例——内省锚对这两项改断言同一实现类。`ruff check`/`format` 全量通过；mypy 全量仅余 1 个预期中间态（验收文件引用 Task 7 才交付的响应模型模块）；`lint-imports` 5 契约 KEPT；回归 `tests/unit/application` + `tests/unit/interfaces` + `tests/unit/architecture` + `tests/contracts` + `tests/unit/domain` 11288 绿 / 2 红全部为 API 契约的 Task 7 预期红；覆盖率：端口与 DTO 文件 100%、用例 100%、服务 99%（未覆盖两行是统一通道要求的兜底载荷）、`exception_handlers.py` 96%（未覆盖四行为存量分支） |
+| Task 7 循环 A | `tests/unit/interfaces/api/test_health_dashboard_routes.py` 收集期 error（模块不存在） | 新增 `src/interfaces/api/health_dashboard.py`：响应模型族 15 个（与 yaml 的 `…Response` 同名；公共基类声明 `from_attributes`；全部时间字段声明为 `datetime`；「本进程」字段的 description 标注）、模块级 `_require_admin`（7-3 对账检测器识别的写法）、`create_health_dashboard_router(dashboard_use_case=None, auth_service=None, get_current_user_override=None)`（三级 fallback 认证依赖 + `_lazy` 取用例；路由函数 `get_system_dashboard` 带 `Depends(get_current_user)`、不显式声明 `operation_id`；DTO 经 `model_validate(dto, from_attributes=True)` 一次映射） | 15 条中 13 红：去函数体内的 admin 判定 → 9 红、判定角色改 user → 9 红、判定取反 → 10 红；五处响应模型字段错位（`cache.hits` / `agents.max_sessions` / `latency.within_target` / `events.outbox` / `tokens.trend_start`）→ 各红；`_lazy` 忽略注入、override 分支失效、路径错、响应模型换错、`execute` 不 await → 各红。**两条等价变异**：去掉 `model_validate` 的 `from_attributes=True` 实参与去掉模型配置的 `from_attributes`——Pydantic 2 对 dataclass 实例原生按属性读取，对当前 DTO 形态不改变行为（保留显式声明——与验收调用一致） | 测试侧订正两处：用例替身起初按端口 Protocol 做规格（路由调用的是用例的 `execute`）；样本里四个段漏给 `available=True`（DTO 哨兵缺省不可用，构造即被守卫拦下）。`ruff`/mypy 零错误；15 绿；重构期补三级 fallback 中间级用例（`auth_service` 注入）；模块覆盖率 99%（未覆盖的 1 行是 fallback 依赖在合法令牌路径上的 `return`——需真实 JWT，归验收） |
+| Task 7 循环 B | `test_gateway_route_policy.py` 3 红（规则数仍 11、`system-dashboard` 规则缺失、位置断言）；`test_app.py` 认证矩阵 2 红（矩阵有而路由表无） | `gateway_route_policy.py` 增具名规则 `system-dashboard`（紧随 `metrics`：GET、精确路径、需认证、admin、`IP_AND_USER` 与 `STANDARD` 两档）并同步 docstring 的规则计数；`create_app()` 挂载 `create_health_dashboard_router()` | 10 条中 9 红：去 `required_role` → 2 红（含 admin 门双向对账）；去路由函数体判定 → 4 红；方法域放开 → 8 红；路径写错 → 2 红；限流档改 IP → 1 红；规则挪到 `docs` 之后 → 1 红；`create_app()` 不挂载 → 2 红（认证矩阵对账）；`access` 改 public → 2 红；请求体档改 UPLOAD → 1 红。**一条无效变异**：docstring 的规则计数文本改回「10 条」——非可执行行为，不在测试域内 | 路由策略 + 认证矩阵 + `test_arch_api_gateway.py` + `test_arch_rest_api.py`（后两者零改动）+ 路由单测 322 绿 |
+| Task 7 循环 C | Task 0 的 API 契约测试 2 项运行时对账红（路由未挂载） | 循环 A/B 落地后 28 项全绿——运行时与 yaml 零结构差异（探针核对：16 个对象节点两侧键集合完全一致；**yaml 零改动**）。运行时 `operationId` 由 FastAPI 自动生成、`security` 方案名为 `OAuth2PasswordBearer`、状态码只声明 200——按 AC-10 口径不入对账域 | 6 条全红：运行时侧删 `events.error_code`、组件段 `items` 改名 → 结构对账红；yaml 侧删 `build_degraded` 字段、`security` 改空、200 引用改指组件段 schema、删 `agents` 属性 → 结构对账与安全声明 / 响应引用断言红（yaml 变异按同等的「备份 → 施加 → 还原 → sha256 校验」纪律以脚本施加，还原校验一致、备份已清理） | `ruff check`/`format` 全量通过；mypy 全量零错误（1995 个文件——验收文件此前的 3 个预期中间态全部转绿）；`lint-imports` 5 契约 KEPT；回归 `tests/unit/interfaces` + `tests/unit/architecture` + `tests/contracts` + `tests/unit/domain` 8547 绿（**契约目录整目录转绿**）；7-2 的 `test_api_contract_rest_api.py` 33 绿零改动；接口层新增模块覆盖率 99%、`gateway_route_policy.py` 99%、`api_app.py` 100% |
+| Task 8 循环 A | `tests/unit/interfaces/cli/test_system_commands.py` 收集期 error（命令组模块不存在） | 新增 `src/interfaces/cli/controllers/system_controller.py`（`PORT_NAME`、`run_health`、`run_monitor`：JSON 载荷取响应模型的 `model_validate(dto, from_attributes=True).model_dump(mode="json")`——与 HTTP 面同形；`monitor` 的 table / pretty 给扁平摘要字典，键与 JSON 同源——段或子源不可用时数值取 None；`health` 的 table / pretty 给逐组件的扁平字典列表，键序显式构造）与 `src/interfaces/cli/commands/system_commands.py`（`build_app(resolve)`：两级形态的 `health` / `monitor` 两命令，共享 7-1 的参数注解与短路管线；查询命令退出码恒 0） | 18 条全红：`PORT_NAME` 改服务端口名 → dry-run 的 port 断言红；去摘要摊平 → 7 红；JSON 载荷改回直接序列化 DTO → 3 红（空格分隔的时间与被降维的嵌套对象）；组件行状态给枚举对象 → 1 红（**该变异暴露了一处真实呈现缺陷**——文本格式化器对 str 枚举的 f-string 呈现是 `HealthStatus.HEALTHY`，实现改为取枚举值）；组件行键序互换 → 4 红；health 的 json 改为完整快照 → 2 红、文本格式改为摘要 → 4 红；摘要五处取值（活跃会话去可用守卫 / 空子源冒充 0 / 降级段不带码 / 不健康组件恒空 / 死信数写死 0）→ 各 1~2 红；生成时刻改 `+00:00` → 1 红；命令层的端口名、命令名、`--dry-run` 与 `--mock` 开关丢弃、绕过短路管线 → 各 1~2 红 | 测试侧订正四处：延迟样本同时给了分位数与 `within_target=None`（被 DTO 守卫拦下）；装配起初经总应用调用（挂载归循环 B——改为直接对命令组工厂调用）；表格解析辅助未处理格式化器对空字符串值的行尾修剪（值为空的摘要行只剩键名——按表头列数补空单元格）；`pretty` 对列表是每条一个分组，断言由「行首恰为组件名」改为「六个分组、名称行后紧跟状态行」（验收只对 `table` 断言行首）。`ruff`/mypy 零错误；28 绿 |
+| Task 8 循环 B | 端口契约新增 `TestSystemCliConsumption`（两条命令-端口消费对的 dry-run 载荷断言）2 红；单测新增 `TestUnifiedAppMounting` 6 红（`system` 组未挂载） | `src/interfaces/cli/main.py` 挂载 `system` 组并同步帮助文本（模块 docstring、`_APP_HELP`、骨架注册表注记、工厂 docstring 四处「六模块」→ 七模块，注明 `system` 是两级形态、与三级结构自述并存） | 4 条全红：去掉挂载 → 红；挂到别名 `sys` → 红；两命令分别改名 → 各红（合计 12 项失败） | CLI 族全量 395 绿；7-1 的 `test_port_contract_unified_cli.py` 与 `test_cli_framework.py` 零改动全绿（76 绿）。**实施期发现一处存量测试隔离缺口（未收口，登记 `7-4-DF1`）**：入口层 `main_cli.main()` 的 `load_dotenv` 把含数据源 API Key 的 `.env` 载入进程环境且不还原，而 `test_port_contract_data_source.py` 按当前环境判定期望——同进程内先有测试调用真实入口，该契约即假红 18 项（逐文件二分确认存量四个 CLI 测试文件都会触发；此前并行回归未暴露）。处置：本 Story 新增的 CLI 单测不调用真实入口（入口层退出码映射是 7-1 既有契约，两条命令经真实入口的可达性由验收的进程内直调场景覆盖），二分确认其不触发该缺口。`ruff check`/`format` 全量通过；mypy 全量零错误（1998 个文件）；`lint-imports` 5 契约 KEPT；契约目录单跑 1996 绿；CLI 新增两文件覆盖率 100%、`main.py` 92% |
+| Task 9（规范验证） | 规范验证测试无红绿循环——落地即对前序 Task 的交付面断言：首次运行 68 绿 / 2 红（均由验证器自检与承载复核抓出，见变异列） | 新增 `tests/unit/architecture/test_arch_health_dashboard.py`（70 例）：分层守护（interfaces 新增三模块零 composition_root / infrastructure / entrypoints import；application 新增三模块零 infrastructure / interfaces / entrypoints import——含 DC-25 的码集派生；domain 新增八模块第三方 import 零命中与全文子串零命中；路由端点挂认证依赖且函数体直接调用本地 admin 门；服务与用例零 `AgentCheckpointPort` 名字引用与零 `"agent_checkpoint"` 端口解析，并正向断言只读通道名字）、查询面守护（四模块零事件发布依赖；服务与用例零写方法调用；聚合服务构造参数不含发布通道）、23 个交付模块的模块级 import 判环（含判环器与收集器自检）、链路接线断言承载文件复核（24 个文件-标识对，覆盖清单 13 行）；复用 7-2 的 `_iter_imports` 与认证依赖三写法检测器（7-3 先例）；七个验证器各配内存样本自检 | **自检先行抓出两处**：①事件依赖检测器首版只看模块名末段——`from … import EventPublisher`（按名导入）识别不出，自检样本红 → 改为「导入名 ∪ 模块路径末段 ∪ 名字与属性引用」并把按名导入、模块别名、`import … as EventPublisher` 三种形态钉进样本；②承载复核的一条标识与验收文件的实际函数名不符（`verify_zero_event_calls` → `verify_zero_event_publishing`）。**违规注入实证 16 条全红**：路由模块级 import infrastructure、服务函数体内延迟 import infrastructure、服务 import interfaces 的 HTTP 映射表、用例 import interfaces / infrastructure、控制器 import entrypoints → 分层守护红；domain 值对象 `import sqlalchemy`、docstring 写入「SQLAlchemy」字样 → domain 守护红；路由去认证依赖、去函数体 admin 判定 → 红；服务导入 `AgentCheckpointPort`、解析 `"agent_checkpoint"` → 只读通道红；服务调用 `record` / `publish`、控制器导入 `EventPublisher` → 查询面守护红；应用端口反向 import 服务（造环）→ 收集期即报循环导入（真实的环比架构测试更早炸掉应用）；首版 docstring 变异体不合法被施加前校验拦下，改写后重做 → 红 | `ruff`/mypy 零错误；架构目录全量 1340 绿；`lint-imports` 5 契约 KEPT（分层守护是它的 AST 白盒化） |
+| Task 10 | 集成文件追加 10 个用例（并发 20 路、P95、查询计数、三类断链、访问门 401/403/200）——落地即 10 绿（Task 6~8 的交付已满足全部断言，绿阶段无需修正实现）；验收仪表盘文件单跑 34 绿（Task 0 的 31 个红场景已全部转绿） | 无需修正实现。集成文件新增全量装配下的 HTTP 面辅助（真实用户行 + 真实签发服务签 admin / 非 admin 令牌、两层限流桶键清理、随机对端地址）；夹具收尾顺序调整为「还原环境变量 → 双清 → 登记的清理 → 再双清」（断链用例的清理须在可达配置下执行） | 8 条中 7 红：发件箱读面多一次冗余查询 / 聚合拆两次 → 「恰 4 次」红；PG 读面改回请求 session → 「不并入请求事务」红；网关规则去 admin → 403 用例红；events 段异常码恒取 UNCODED → PG 断链用例红；账本与发件箱两处去掉 `OSError` 捕获 → PG 断链的真实异常形态（裸穿 `ConnectionRefusedError`）不再被包装、异常码断言红。**一条集成层等价变异**：去掉路由函数体内的 admin 判定——网关规则已在外层拦下 403，纵深防御在这一层不可达（判别力在路由单测与 admin 门双向对账，前两个 Task 均已判红） | **四目录并行回归（`-n 6`）发现并修复两处问题**：①本 Story 自己的账本集成用例有隔离缺口——三条用例的聚合查询不带模型名过滤，全目录并行时把同一固定锚窗口内其他 worker 尚未清理的行并入结果（此前只单文件跑过未暴露）→ 补模型名过滤并同步文件头隔离说明，对应的集成侧变异（去小时截断 / 上界闭区间）重做仍红；②**本 Story 引入的 CLI 启动性能回归**——验收的框架开销门禁在并行下超预算（P95 620ms / 预算 500ms），隔离复跑虽通过，但按导入计时归因发现 Task 8A 的控制器在模块级导入了响应模型（连带 Web 框架）与应用层包，而 CLI 工厂在每次启动时装配全部命令组：`system_commands` 的导入成本 305ms（其余六组合计约 35ms），**每一次 CLI 启动**（含 `--help` / `--dry-run` 与其他命令）都为它多付——修复为模块级只留 typer 参数注解与格式化器、响应模型在真正执行命令时延迟导入、类型注解走 `TYPE_CHECKING`；实测启动开销中位数 433ms → 197ms、P95 441ms → 204ms；补守护用例「CLI 工厂装配后的导入面不含本 Story 的重模块」（子进程断言，两条变异各红），Task 8A 的三条关键变异重做仍红。**最终四目录回归**（`-n 6`，两段各带覆盖率）：单元 + 契约 15789 绿；集成 + 验收 2345 绿 / 9 跳过——合计 18134 通过 / 0 失败。门禁：`ruff check`/`format` 全量通过；mypy 全量零错误（1999 个文件）；`lint-imports` 5 契约 KEPT；异常门禁 1001 绿；覆盖率门禁脚本全绿（domain 97% / application 95% / infrastructure 91% / 整体 94%——本 Story 新增文件 99%~100%）；Bandit 对改动面零新增（唯一命中是 `litellm_llm_client.py` 的存量 try/except/pass）；密钥扫描与基线一致；异常红线与抑制注释自查零新增（命中的只有在册的存量项） |
+| Task 11 | feature 追加两个收尾场景（「源码完成清单逐项确认」「测试完成清单逐项确认」）与两条绑定：2 红（步骤未定义）；对账用例 33 → 35 即绿 | 步骤实现（7-3 收尾形态）：待创建的 23 个源码模块存在且可导入（子进程外逐模块 `importlib.import_module`）；待修改的 20 个源码文件 + 两条迁移 + `openapi.yaml` 的 28 项可断言标识（AST 身份断言与运行时身份——组合根七个新端口与三个升版端口、两检索工厂与 `llm_client` 工厂及聚合服务工厂的依赖名、应用工厂挂载、网关规则位置与角色、码集派生辅助、CLI 挂载、可选依赖参数、端口方法面、模型 re-export 的类身份、span 常量、迁移链）；文件清单中的测试文件全部存在 + 20 个新增测试文件逐个 `pytest --collect-only` 收集数 > 0（子进程以 `-o addopts=--strict-markers` 覆盖默认选项——不写覆盖率数据）。**清单常量与故事 File List 逐项对账**（单一事实源：待创建源码清单、可断言标识的文件集合、测试清单三向对账，另断言清单无重复条目） | **首次变异暴露收尾场景自身的缺口**：清单漏列一个源码模块时守护仍绿——守护只核对「清单内的项」，清单自身无人对账 → 补「清单常量与故事 File List 逐项对账」后重做 → 红。其余全红：新增测试清单漏列 → 红；删一条可断言标识 → 红；测试清单重复条目 → 红（补无重复断言后）；组合根聚合服务工厂漏注 `exception_metrics` → 红；CLI 不挂载 / 端口方法改名 → 各红（先前两条）；从故事 File List 删一条 → 红（对故事文件的变异按「备份 → 施加 → 还原 → sha256」手工施加——施加器只处理 Python 文件，还原校验一致） | 测试侧订正四处：带类型注解的模块常量是 `AnnAssign` 节点（首版只查 `Assign`）；死信模块里取到的是另一个类的 `__init__`（改为按类取方法）；插入步骤实现时切片误删相邻的 `_parameter_names` 辅助（NameError，当即补回）；一处类型注解应为 `ast.Module`。验收全文件 **36 绿**（33 功能与架构场景 + 2 收尾场景 + 对账 35 == 35）。`ruff`/mypy 零错误。**收尾同步**：`README.md` 的条件同步被触发（存在 CLI 命令清单）——CLI 段补 `system health` / `monitor` 两行示例，安装段的 `sisys system doctor`（存量漂移，恰属本 Story 交付的 `system` 组）订正为 `system health`；台账 27 条 7-4 条目（OD-1~25、DC-22、7-2-OD-9 协同结论）补「Story 7-4 收尾·已落档」注记。**收尾核对时补强一处验证证据**：AC-12 验证标准点名「连接被拒与 SQL 级错误两种失败形态下 HTTP 仍 200」——SQL 级错误此前只有仓储级证据（Task 5C 的空库用例），补 HTTP 级集成用例（应用指向空库模拟迁移未应用：200、tokens 段与 events 的发件箱 / 死信子源降级且异常码 `EXCEPTION_103`、异常计数子源与 PostgreSQL 组件不受影响），空库用后即删 |
 
 ### 文件清单 File List
 
-**创建的文件/Created Files:**
-- `_bmad-output/implementation-artifacts/stories/7-4-health-dashboard.md`
+**创建的文件/Created Files（逐文件勾选——全部由 dev-story 创建）:**
+- [x] `_bmad-output/implementation-artifacts/stories/7-4-health-dashboard.md`
+- [x] `tests/acceptance/test_acceptance_health_dashboard.feature`（Task 0）
+- [x] `tests/acceptance/test_acceptance_health_dashboard.py`（Task 0）
+- [x] `tests/contracts/test_port_contract_health_dashboard.py`（Task 0；Task 1B 起逐端口增量补运行态断言）
+- [x] `tests/contracts/test_api_contract_health_dashboard.py`（Task 0）
+- [x] `src/domain/value_objects/latency.py`（Task 1A）
+- [x] `src/domain/services/latency_percentiles.py`（Task 1A）
+- [x] `tests/unit/domain/value_objects/test_latency.py`（Task 1A）
+- [x] `tests/unit/domain/services/test_latency_percentiles.py`（Task 1A）
+- [x] `src/domain/ports/latency_metrics.py`（Task 1B）
+- [x] `src/infrastructure/monitoring/latency_metrics.py`（Task 1B）
+- [x] `src/infrastructure/config/latency_metrics.py`（Task 1B）
+- [x] `tests/unit/infrastructure/monitoring/test_latency_metrics.py`（Task 1B）
+- [x] `src/domain/value_objects/health_status.py`（Task 4A）
+- [x] `src/domain/value_objects/component_health.py`（Task 4A）
+- [x] `src/domain/ports/component_probe.py`（Task 4A）
+- [x] `src/domain/value_objects/token_usage.py`（Task 3A）
+- [x] `src/domain/ports/token_usage_ledger.py`（Task 3A）
+- [x] `src/application/ports/health_dashboard.py`（Task 6A）
+- [x] `src/application/services/health_dashboard_service.py`（Task 6B）
+- [x] `src/application/use_cases/get_health_dashboard.py`（Task 6E）
+- [x] `src/infrastructure/config/token_usage.py`（Task 3B）
+- [x] `src/infrastructure/config/health_dashboard.py`（Task 4B）
+- [x] `src/infrastructure/monitoring/llm_usage_recorder.py`（Task 3C）
+- [x] `src/infrastructure/monitoring/component_probes.py`（Task 4B）
+- [x] `src/infrastructure/storage/postgresql/models/token_usage.py`（Task 3B）
+- [x] `src/infrastructure/storage/postgresql/models/dead_letter_queue.py`（Task 5C——自独立 `Base` 迁入）
+- [x] `src/infrastructure/storage/postgresql/repository/token_usage_ledger_repository.py`（Task 3B）
+- [x] `src/interfaces/api/health_dashboard.py`（Task 7A）
+- [x] `src/interfaces/cli/commands/system_commands.py`（Task 8A）
+- [x] `src/interfaces/cli/controllers/system_controller.py`（Task 8A）
+- [x] `deploy/postgresql/alembic/versions/019_token_usage_log.py`（Task 3B）
+- [x] `deploy/postgresql/alembic/versions/020_dead_letter_queue.py`（Task 5C）
+- [x] `tests/unit/domain/value_objects/test_component_health.py`（Task 4A）
+- [x] `tests/unit/domain/value_objects/test_token_usage.py`（Task 3A）
+- [x] `tests/unit/infrastructure/monitoring/test_llm_usage_recorder.py`（Task 3C）
+- [x] `tests/unit/infrastructure/monitoring/test_component_probes.py`（Task 4B）
+- [x] `tests/unit/infrastructure/storage/test_token_usage_ledger_repository.py`（Task 3B）
+- [x] `tests/unit/infrastructure/messaging/test_outbox_backlog.py`（Task 5C）
+- [x] `tests/unit/application/ports/test_health_dashboard.py`（Task 6A）
+- [x] `tests/unit/application/services/test_health_dashboard_service.py`（Task 6C）
+- [x] `tests/unit/application/use_cases/test_get_health_dashboard.py`（Task 6E）
+- [x] `tests/unit/interfaces/api/test_health_dashboard_routes.py`（Task 7A）
+- [x] `tests/unit/interfaces/cli/test_system_commands.py`（Task 8A）
+- [x] `tests/unit/architecture/test_arch_health_dashboard.py`（Task 9）
+- [x] `tests/integration/test_integration_health_dashboard.py`（Task 2C 起创建——检索打点真实链；后续 Task 递增）
+- [x] `tests/integration/test_integration_token_usage.py`（Task 3B）
 
-**待创建的文件/To Be Created (Dev Story 实施):**
-
-源码（23 个）：
-- `src/domain/value_objects/health_status.py`、`component_health.py`、`latency.py`、`token_usage.py`（4）
-- `src/domain/ports/component_probe.py`、`latency_metrics.py`、`token_usage_ledger.py`（3）
-- `src/domain/services/latency_percentiles.py`（1）
-- `src/application/ports/health_dashboard.py`（1）
-- `src/application/services/health_dashboard_service.py`（1）
-- `src/application/use_cases/get_health_dashboard.py`（1）
-- `src/infrastructure/config/latency_metrics.py`、`token_usage.py`、`health_dashboard.py`（3）
-- `src/infrastructure/monitoring/latency_metrics.py`、`llm_usage_recorder.py`、`component_probes.py`（3）
-- `src/infrastructure/storage/postgresql/models/token_usage.py`、`models/dead_letter_queue.py`（自独立 `Base` 迁入）、`repository/token_usage_ledger_repository.py`（3）
-- `src/interfaces/api/health_dashboard.py`（1）
-- `src/interfaces/cli/commands/system_commands.py`、`controllers/system_controller.py`（2）
-
-迁移（2 个）：`deploy/postgresql/alembic/versions/019_token_usage_log.py`、`020_dead_letter_queue.py`
-
-测试（新增 21 个）：
-- `tests/acceptance/test_acceptance_health_dashboard.feature`、`test_acceptance_health_dashboard.py`
-- `tests/contracts/test_port_contract_health_dashboard.py`、`test_api_contract_health_dashboard.py`
-- `tests/unit/domain/value_objects/test_component_health.py`、`test_latency.py`、`test_token_usage.py`
-- `tests/unit/domain/services/test_latency_percentiles.py`
-- `tests/unit/infrastructure/monitoring/test_latency_metrics.py`、`test_llm_usage_recorder.py`、`test_component_probes.py`
-- `tests/unit/infrastructure/storage/test_token_usage_ledger_repository.py`
-- `tests/unit/infrastructure/messaging/test_outbox_backlog.py`
-- `tests/unit/application/ports/test_health_dashboard.py`、`tests/unit/application/services/test_health_dashboard_service.py`、`tests/unit/application/use_cases/test_get_health_dashboard.py`
-- `tests/unit/interfaces/api/test_health_dashboard_routes.py`、`tests/unit/interfaces/cli/test_system_commands.py`
-- `tests/unit/architecture/test_arch_health_dashboard.py`
-- `tests/integration/test_integration_health_dashboard.py`、`test_integration_token_usage.py`
-
-修改的既有文件（源码 20 个 + 文档 3 个 + 测试 12 个 + 台账 1 个）：
-- 源码：`src/composition_root.py`、`src/interfaces/api/exception_handlers.py`（新增公开辅助 `get_server_error_codes`——DC-25）、`src/domain/ports/agent_repository.py`、`src/domain/ports/outbox.py`、`src/domain/ports/dead_letter_queue.py`、`src/domain/services/gateway_route_policy.py`、`src/application/ports/agent_tracing.py`、`src/application/ports/exception_metrics_port.py`、`src/application/services/hybrid_search_service.py`、`src/application/services/layered_retrieval_service.py`、`src/infrastructure/storage/redis/redis_agent_repository.py`、`src/infrastructure/external_services/llm/litellm_llm_client.py`、`src/infrastructure/storage/postgresql/models/__init__.py`、`src/infrastructure/messaging/outbox/outbox_repository.py`、`src/infrastructure/messaging/outbox/inmemory_outbox.py`、`src/infrastructure/messaging/outbox/postgres_dead_letter_queue.py`、`src/infrastructure/messaging/inmemory_dead_letter_queue.py`、`src/infrastructure/monitoring/exception_metrics_adapter.py`、`src/interfaces/cli/main.py`、`src/entrypoints/api_app.py`
-- 文档：`docs/api/openapi.yaml`、`docs/architecture/architecture.md`、`docs/architecture/interface-design.md`
-- 测试（增量）：`tests/unit/interfaces/api/test_app.py`、`tests/unit/domain/services/test_gateway_route_policy.py`、`tests/contracts/test_port_contract_agent_repository.py`、`tests/contracts/test_port_contract_repositories.py`、`tests/unit/application/test_hybrid_search_service.py`、`tests/unit/application/services/test_layered_retrieval_service.py`、`tests/unit/infrastructure/external_services/llm/test_litellm_llm_client.py`、`tests/unit/infrastructure/storage/redis/test_redis_agent_repository.py`、`tests/unit/infrastructure/messaging/test_postgres_dead_letter_queue.py`、`tests/unit/infrastructure/monitoring/test_exception_metrics_adapter.py`、`tests/unit/interfaces/api/test_exception_handlers.py`（`get_server_error_codes` 的单测）、`tests/unit/application/test_tracing_decorator.py`
-- 台账：`_bmad-output/implementation-artifacts/deferred-work.md`
+**修改的既有文件（逐文件勾选）:**
+- [x] `docs/api/openapi.yaml`（Task 0——`/system/dashboard` 与 15 个响应 schema）
+- [x] `docs/architecture/architecture.md`（Task 0——九处）
+- [x] `docs/architecture/interface-design.md`（Task 0——五处）
+- [x] `_bmad-output/implementation-artifacts/deferred-work.md`（Task 0——六条处置注记 + 7-4 前置落档区段）
+- [x] `_bmad-output/implementation-artifacts/sprint-status.yaml`（状态同步）
+- [x] `src/composition_root.py`（Task 1B 注册 `latency_metrics`；Task 2C 两处检索服务工厂增注 `latency`；Task 3 注册 `token_usage_ledger`/`llm_usage_recorder` 并在 `llm_client` 工厂增注 `usage_recorder`；Task 4 注册 `component_health_probes`；Task 5 把 `agent_repository` / `outbox_repo` / `exception_metrics` 升 v1.1.0 并写 compatibility、首次注册 `dead_letter_queue`；Task 6 注册 `health_dashboard_service` 与 `health_dashboard_use_case`；后续 Task 递增）
+- [x] `src/domain/ports/agent_repository.py`（Task 5A——追加 `list_all`）
+- [x] `src/domain/ports/outbox.py`（Task 5C——追加两个读方法）
+- [x] `src/domain/ports/dead_letter_queue.py`（Task 5C——追加 `count_pending`）
+- [x] `src/domain/services/gateway_route_policy.py`（Task 7B——增具名规则）
+- [x] `src/application/ports/agent_tracing.py`（Task 5B——增键）
+- [x] `src/application/ports/exception_metrics_port.py`（Task 5C——追加 `collect_as_dict`）
+- [x] `src/application/services/hybrid_search_service.py`（Task 2A——可选依赖与计时）
+- [x] `src/application/services/layered_retrieval_service.py`（Task 2B——可选依赖与计时）
+- [x] `src/interfaces/api/exception_handlers.py`（Task 6E——`get_server_error_codes`）
+- [x] `src/infrastructure/storage/redis/redis_agent_repository.py`（Task 5A——`list_all`）
+- [x] `src/infrastructure/external_services/llm/litellm_llm_client.py`（Task 3D——`usage_recorder`）
+- [x] `src/infrastructure/storage/postgresql/models/__init__.py`（Task 3B / 5C——导出两个新模型）
+- [x] `src/infrastructure/messaging/outbox/outbox_repository.py`（Task 5C——`oldest_pending_at` 与独立会话分支）
+- [x] `src/infrastructure/messaging/outbox/inmemory_outbox.py`（Task 5C——补两读方法）
+- [x] `src/infrastructure/messaging/outbox/postgres_dead_letter_queue.py`（Task 5C——构造器与 `count_pending` 独立会话；模型迁出后 re-export）
+- [x] `src/infrastructure/messaging/inmemory_dead_letter_queue.py`（Task 5C——`count_pending`）
+- [x] `src/infrastructure/monitoring/exception_metrics_adapter.py`（Task 5C——`collect_as_dict` 委托）
+- [x] `src/interfaces/cli/main.py`（Task 8B——挂载 `system` 组）
+- [x] `src/entrypoints/api_app.py`（Task 7B——挂载仪表盘路由）
+- [x] `tests/environments.py`（Task 4B——**实施期发现的存量缺口**：`_sync_config_to_environ` 未同步 Neo4j 用户名/口令/库名，pytest 进程内组合根 Neo4j 驱动无法认证；补三键 `setdefault`。不在原 File List 内——直接决定「六探测健康」验证是否真实，按最小改动收口）
+- [x] `tests/integration/conftest.py`（Task 3B——**实施期发现的存量缺口**：迁移夹具子进程 `cwd` 算成 `<repo>/deploy`，alembic 必然失败、集成侧迁移保障从未生效；修正为仓库根。不在原 File List 内——直接决定本 Story「迁移 019 在 head 链上」的验证是否真实，按最小改动收口）
+- [x] `tests/integration/test_integration_layer_collaboration.py`（Task 5C——**实施期发现的联动面**：显式继承 `OutboxRepository` 的两处测试替身 `FailingOutboxRepository` 在端口追加两个读方法后被 mypy 判为抽象类；各补 `count_by_status` / `oldest_pending_at`，用例零改动。不在原 File List 内）
+- [x] `tests/unit/domain/ports/test_outbox_repository.py`（Task 5C——同上联动面：`ConcreteOutboxRepository` 同步补两个读方法，用例零改动。不在原 File List 内）
+- [x] `tests/unit/interfaces/api/test_app.py`（Task 7B——认证矩阵增一行）
+- [x] `tests/unit/domain/services/test_gateway_route_policy.py`（Task 7B——规则总数 11 → 12）
+- [x] `tests/contracts/test_port_contract_agent_repository.py`（Task 5A）
+- [x] `tests/contracts/test_port_contract_repositories.py`（Task 5C——`REQUIRED_METHODS` 增两读方法）
+- [x] `tests/unit/application/test_hybrid_search_service.py`（Task 2A——只追加用例）
+- [x] `tests/unit/application/services/test_layered_retrieval_service.py`（Task 2B——只追加用例）
+- [x] `tests/unit/infrastructure/external_services/llm/test_litellm_llm_client.py`（Task 3D——只追加用例）
+- [x] `tests/unit/infrastructure/storage/redis/test_redis_agent_repository.py`（Task 5A——只追加用例）
+- [x] `tests/unit/infrastructure/messaging/test_postgres_dead_letter_queue.py`（Task 5C——只追加用例）
+- [x] `tests/unit/infrastructure/monitoring/test_exception_metrics_adapter.py`（Task 5C——只追加用例）
+- [x] `tests/unit/interfaces/api/test_exception_handlers.py`（Task 6E——只追加用例）
+- [x] `tests/unit/application/test_tracing_decorator.py`（Task 5B——新增键字面断言）
+- [x] `README.md`（收尾——条件同步被触发：CLI 段补 `system health` / `monitor` 两行示例；安装段的 `sisys system doctor` 存量漂移订正为 `system health`。只动命令示例，不写开发过程内容）
 
 > 零改动确认：`.env.example`（不新增环境变量）、`configs/event_channels.yaml`、`src/domain/events/`、`src/domain/exceptions/`、`.importlinter`、部署面（`deploy/kubernetes/`、`delivery/`、`scripts/`）。
 
@@ -2022,7 +2154,7 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 - [x] 文档审查 Round 4（2026-12-08）完成——纯验证轮，9 项订正见「文档审查修复」
 - [x] 文档审查 Round 5（2026-12-08）完成——独立取证终审 + dev 冷启动走查，17 项清偿与五轮收敛评估见「文档审查修复」
 - [x] 用户复核与裁定确认（2026-12-08）——确认六项立项裁定（含两项改判）、裁定 DC-22 死信表迁移纳入本 Story 执行、同意 `sprint-status.yaml` 同步（零未决治理阻塞）
-- [ ] 运行 `dev-story` 开始实施
+- [x] 运行 `dev-story` 开始实施（2026-12-10 开工，2026-12-11 完成 Task 0–11；逐 Task 的 TDD 循环、变异实证与回归结论见「Dev Story 实施记录」）
 - [ ] 运行 `code-review` 进行代码审查
 - [ ] 运行 `/bmad:tea:automate` 生成测试（可选）
 
@@ -2032,6 +2164,7 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 **创建日期/Created:** 2026-12-08
 **最后更新/Last Updated:** 2026-12-08
 **更新说明/Description:**
+- v1.6.0: dev-story 实施完成（2026-12-10 ~ 2026-12-11）——Task 0~11 全部交付：七个新注册端口与三个既有端口的方法扩展、迁移 `019` / `020`、聚合服务（六段编排 + 状态推导 + span 发射）、REST 端点与网关准入、CLI `system` 命令组、架构验证测试与开发结束验收测试。每个 Task 走「红 → 绿 → 变异 → 重构」并留痕（首次存活的变异逐条处置：补判别用例、识别等价或无效变异、删除冗余实现）。四目录回归 18134 通过 / 0 失败；覆盖率门禁全绿（整体 94%）。实施期发现并处理：三处存量缺口（集成迁移夹具 `cwd`、测试环境未同步 Neo4j 凭据、CLI 入口 `load_dotenv` 的进程级副作用——前两处收口、第三处登记 `7-4-DF1`）、两处本 Story 自身问题（账本集成用例的查询未带模型名过滤、CLI 控制器模块级重导入使每次启动多付约 300ms）均已修复并补守护。`README.md` 同步两条命令示例；台账 27 条收尾注记。Status：`in-progress` → `review`
 - v1.5.1: 用户治理裁定落档（2026-12-08）——用户明确裁定：①DC-22 死信表首次入迁移链纳入本 Story 执行（解除「审查新增·未追认」标注）；②复核确认同意六项立项裁定（含 Token 账本逐次明细与 `events` 段纳入两项改判）；③同意 `sprint-status.yaml` 按 HEAD 恢复与同步。全故事零未决治理阻塞，Status 保持 `ready-for-dev`，可直接进入 `dev-story` 实施
 - v1.5.0: 文档审查 Round 5（2026-12-08——独立取证终审 + dev 视角 Task 0~11 冷启动走查，17 项清偿：P0×1 + P1×6 + P2×5 + P3×5，附五轮收敛评估）。P0：OpenAPI `/system/dashboard` 的 401/403 改为内联 response + `$ref: '#/components/schemas/DomainErrorResponse'`，禁止操作级 `#/components/responses/`（7-3 `test_api_contract_api_gateway.py:135-140` 强制全文件零引用，并补录回归面）。六项 P1：探测默认超时常量下沉至 `src/domain/ports/component_probe.py` 消除 Task 4→Task 6 前向依赖；统一三类探测适配器异常归属（确定性失败转结果、内层超时 `latency_ms=None`、其余连接/传输异常一律原样上抛交聚合服务）与 MinIO `transport` 单一注入点；DTO 与响应模型全部时间字段明示 UTC `datetime`（显式区别于 6-8 的 `str`，满足 Pydantic 2 `Z` 结尾断言）并补全 `AgentHealth` 字段类型；Subtask 0.1 补延迟 `importlib.import_module` 指引并理清与 Task 1~8 契约分工；Subtask 0.4/0.9 对齐为 Task 0 写 33 场景、Task 11 追加 2 收尾场景；Task 8A/8B 修复 `PORT_NAME` 变异与 `create_cli_app --help` 落位破口。联动：四新增 Protocol 标注 `@runtime_checkable`、五处关键签名/常量名/故障隔离用例定稿、SQL 聚合单测兼容 `literal_binds` 与表前缀、CLI 摘要逗号串摊平与降级 `None` 口径、验收 11 依赖装配表与空串/空窗边界、两集成文件 `pytestmark`/`xdist_group` 分层、`before_cursor_execute` 挂 `engine.sync_engine`、以及 R5-A 的 4 项 P3 微瑕订正。未改动 Status（仍为 `ready-for-dev`）
 - v1.4.1: 文档审查 Round 4（2026-12-08——纯验证轮：全量锚点核验（357 个唯一锚点，25 个实质性失实）+ 三轮台账逐条取证，9 项订正：P2×6 + P3×3）。25 个锚点的行号与断言订正（范围截断、定性错、锚位指错、越界）；三处全称断言收窄为「`src/` 内」；两处先例锚位补全；Round 3 的 7 处传播漏网与 4 处计数微瑕对齐；`trend` 的槽数与起点声明由 `DashboardPolicy.token_trend_hours` 派生；结构树、回归面与测试分类表补行。未改动 Status（仍为 `ready-for-dev`）

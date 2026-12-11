@@ -101,6 +101,26 @@ class TestDefaultTableRules:
         assert rule.rate_limit_tier is RateLimitTier.EXEMPT
         assert rule.body_limit_tier is BodyLimitTier.EXEMPT
 
+    def test_dashboard_requires_admin_on_standard_tiers(self) -> None:
+        """健康度仪表盘（Story 7-4）：需认证、admin 角色、标准限流档与标准请求体档——与两条既有 admin 规则同档."""
+        rule = _resolve("GET", "/api/v1/system/dashboard")
+        assert rule.rule_id == "system-dashboard"
+        assert rule.access is AccessLevel.AUTHENTICATED
+        assert rule.required_role == "admin"
+        assert rule.rate_limit_tier is RateLimitTier.IP_AND_USER
+        assert rule.body_limit_tier is BodyLimitTier.STANDARD
+        assert rule.exempt is False
+
+    def test_dashboard_rule_sits_right_after_metrics(self) -> None:
+        """规则位置：紧随 metrics 规则之后（同属 system 族，顺序即阅读序）."""
+        ids = [rule.rule_id for rule in _default_table().rules]
+        assert ids.index("system-dashboard") == ids.index("metrics") + 1
+
+    @pytest.mark.parametrize("method", [method for method in _ALL_METHODS if method != "GET"])
+    def test_dashboard_rule_only_covers_get(self, method: str) -> None:
+        """仪表盘规则的方法域只有 GET：其他方法落入缺省规则（仅认证）."""
+        assert _resolve(method, "/api/v1/system/dashboard").rule_id == "default"
+
     @pytest.mark.parametrize("method", _ALL_METHODS)
     @pytest.mark.parametrize("path", ["/api/v1/audit", "/api/v1/audit/logs", "/api/v1/audit/logs/123"])
     def test_audit_family_requires_admin_on_all_methods(self, method: str, path: str) -> None:
@@ -199,12 +219,12 @@ class TestDefaultTableRules:
         assert rule.rate_limit_tier is RateLimitTier.IP_AND_USER
         assert rule.body_limit_tier is BodyLimitTier.STANDARD
 
-    def test_default_table_has_eleven_rules(self) -> None:
-        """缺省路由表恰含 10 条具名规则与 1 条缺省规则，ID 唯一."""
+    def test_default_table_has_twelve_rules(self) -> None:
+        """缺省路由表恰含 11 条具名规则与 1 条缺省规则，ID 唯一."""
         table = _default_table()
         ids = [rule.rule_id for rule in table.rules]
-        assert len(ids) == 11
-        assert len(set(ids)) == 11
+        assert len(ids) == 12
+        assert len(set(ids)) == 12
         assert table.default_rule.rule_id == "default"
 
 

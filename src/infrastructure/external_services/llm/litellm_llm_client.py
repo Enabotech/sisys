@@ -11,6 +11,9 @@
 架构参考: architecture.md §4.3 LLM 模型配置
 异常规范: sisys-uni-exception-design.md — 使用统一异常层次结构
 依赖: litellm, tenacity
+
+用量捕获（Story 7-4）：generate 与 structured_generate 在响应解析成功后把真实 usage 交给
+可选依赖 LLMUsageRecorder（metrics 计数器 + 逐次调用明细账本）；未注入时零行为变化。
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from typing import Any
 
 import litellm
@@ -53,6 +57,7 @@ from src.infrastructure.external_services.embedding.circuit_breaker import (
     CircuitBreaker,
     CircuitBreakerOpenError,
 )
+from src.infrastructure.monitoring.llm_usage_recorder import LLMUsageRecorder
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +66,10 @@ _RETRYABLE_STATUS_CODES = {500, 502, 503, 504}
 
 # 非重试的客户端错误
 _NON_RETRYABLE_STATUS_CODES = {400, 401, 403, 404, 429}
+
+# 用量入账的等待上限（秒）：LLM 主链内联等待账本写入——PG 池耗尽时每次返回最长多等 pool_timeout；
+# 进程内的 metrics 转发在前（同步零 IO），1 秒预算实际归账本（Story 7-4 DC-20）
+USAGE_LEDGER_TIMEOUT_SECONDS: float = 1.0
 
 
 def _is_retryable_llm_error(exception: BaseException) -> bool:
@@ -196,6 +205,8 @@ class LitellmLLMClient(LLMClientPort):
         retry_max_attempts: int = 3,
         retry_min_wait: float = 1.0,
         retry_max_wait: float = 4.0,
+        *,
+        usage_recorder: LLMUsageRecorder | None = None,
     ) -> None:
         """初始化 LiteLLM 客户端
 
@@ -205,9 +216,11 @@ class LitellmLLMClient(LLMClientPort):
             retry_max_attempts: 最大重试次数（含首次，默认 3）
             retry_min_wait: 最小重试等待秒数（默认 1.0）
             retry_max_wait: 最大重试等待秒数（默认 4.0）
+            usage_recorder: 用量记录器（可选，keyword-only——未注入时不捕获用量）
         """
         self._config = config or LLMConfig.from_env()
         self._closed = False
+        self._usage_recorder = usage_recorder
         self._circuit_breaker = circuit_breaker or CircuitBreaker(
             failure_threshold=5,
             recovery_timeout=30.0,
@@ -477,6 +490,31 @@ class LitellmLLMClient(LLMClientPort):
             return None
         return None
 
+    async def _record_usage(self, llm_response: LLMResponse, config: LLMConfig, *, call_kind: str, started: float) -> None:
+        """把本次调用的真实用量交给记录器（捕获点唯一——记录器自身不吞异常）.
+
+        整个记录器调用（metrics 转发在内）以 asyncio.wait_for 设等待上限；超时与任何异常同等处理：
+        记一条 WARNING，不影响 LLM 调用的返回值与异常。只捕获 Exception——外层任务的取消
+        （CancelledError）原样穿透。
+
+        Args:
+            llm_response: 解析后的响应（usage 为空时不调用）
+            config: 合并后的生效配置
+            call_kind: 调用类型（由所在路径给出）
+            started: 重试块的计时起点（time.perf_counter 口径）
+        """
+        if self._usage_recorder is None or not llm_response.usage:
+            return
+        try:
+            await asyncio.wait_for(
+                self._usage_recorder.record(
+                    llm_response, config, call_kind=call_kind, duration_seconds=time.perf_counter() - started
+                ),
+                timeout=USAGE_LEDGER_TIMEOUT_SECONDS,
+            )
+        except Exception as error:
+            logger.warning("LLM 用量入账失败（不影响 LLM 调用结果）: %s: %s", type(error).__name__, error)
+
     def _parse_llm_response(self, response: Any, config: LLMConfig) -> LLMResponse:
         """解析 LiteLLM 响应为 LLMResponse
 
@@ -576,7 +614,8 @@ class LitellmLLMClient(LLMClientPort):
         # 第 2 步：构建 litellm 调用参数
         kwargs = self._build_acompletion_kwargs(prompt, cfg, system_prompt=system_prompt)
 
-        # 第 3 步：指数退避重试
+        # 第 3 步：指数退避重试（计时围绕整个重试块——含重试与退避的端到端耗时）
+        started = time.perf_counter()
         try:
             async for attempt in AsyncRetrying(
                 stop=stop_after_attempt(self._retry_max_attempts),
@@ -610,6 +649,9 @@ class LitellmLLMClient(LLMClientPort):
                 model=cfg.model,
                 response_summary=str(response)[:200],
             ) from e
+
+        # 用量捕获：解析成功后入账（入账失败不影响返回值）
+        await self._record_usage(llm_response, cfg, call_kind="generate", started=started)
 
         # 成功 → 通知熔断器
         self._circuit_breaker.on_success()
@@ -697,7 +739,8 @@ class LitellmLLMClient(LLMClientPort):
         else:
             kwargs["response_format"] = {"type": "json_object"}
 
-        # 第 3 步：指数退避重试
+        # 第 3 步：指数退避重试（计时围绕整个重试块——含重试与退避的端到端耗时）
+        started = time.perf_counter()
         try:
             async for attempt in AsyncRetrying(
                 stop=stop_after_attempt(self._retry_max_attempts),
@@ -744,6 +787,9 @@ class LitellmLLMClient(LLMClientPort):
                 usage=llm_response.usage,
                 model=llm_response.model,
             )
+
+        # 用量捕获：tool_json 重建之后、Schema 转换之前——用量已实际发生，入账不依赖 Schema 校验结果
+        await self._record_usage(llm_response, cfg, call_kind="structured_generate", started=started)
 
         # API 响应解析成功 → 通知熔断器（与 generate() 第 466 行一致）
         # Schema 转换失败是独立的业务逻辑错误，不应回滚 API 调用的成功记录

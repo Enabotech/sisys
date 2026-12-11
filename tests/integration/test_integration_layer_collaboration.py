@@ -10,6 +10,7 @@ CLI/API integration deferred to Story 7.x.
 
 from __future__ import annotations
 
+from datetime import datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -95,6 +96,12 @@ class TestErrorPropagation:
             async def cleanup_old_published_records(self, older_than_days: int = 30) -> int:
                 return 0
 
+            async def count_by_status(self) -> dict[str, int]:
+                return {}
+
+            async def oldest_pending_at(self) -> datetime | None:
+                return None
+
         failing_repo = FailingOutboxRepository()
         use_case = DocumentProcessingUseCase(outbox_repo=failing_repo)
 
@@ -127,6 +134,12 @@ class TestErrorPropagation:
 
             async def cleanup_old_published_records(self, older_than_days: int = 30) -> int:
                 return 0
+
+            async def count_by_status(self) -> dict[str, int]:
+                return {}
+
+            async def oldest_pending_at(self) -> datetime | None:
+                return None
 
         failing_repo = FailingOutboxRepository()
         use_case = DocumentProcessingUseCase(outbox_repo=failing_repo)

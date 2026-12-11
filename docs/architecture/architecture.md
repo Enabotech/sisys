@@ -209,7 +209,7 @@ completedAt: '2026-02-26'
 | 规则 | 描述 | 示例 |
 |------|------|------|
 | **规则 1** | CLI→用例→领域服务→领域事件完整链路 | `sisys tool run pestel` → CLI 解析 → StrategicAnalysisUseCase → Skill 加载 → ToolService.execute → Tool 聚合根状态变更 → ToolExecuted 事件 |
-| **规则 2** | CLI 命令到应用层用例的精确映射 | `sisys document`→DocumentProcessingUseCase / `sisys tool`→StrategicAnalysisUseCase / `sisys agent`→AgentCollaborationUseCase / `sisys plan`→PlanningGenerationUseCase / `sisys system`→SystemOperationsUseCase |
+| **规则 2** | CLI 命令到应用层用例的精确映射 | `sisys document`→DocumentProcessingUseCase / `sisys tool`→StrategicAnalysisUseCase / `sisys agent`→AgentCollaborationUseCase / `sisys plan`→PlanningGenerationUseCase / `sisys system`→SystemOperationsUseCase（Story 7-4 OD-16 注记：`SystemOperationsUseCase` 为规划态命名、全仓零命中；`sisys system health` 与 `monitor` 实际消费 `GetHealthDashboardUseCase`（`health_dashboard_use_case` 端口），其余 system 命令扩展时按实际用例落位） |
 | **规则 3** | Skills 在 DDD 架构中的精确位置（Anthropic 渐进披露） | L1 TOOLS.md（应用层元数据清单，YAML frontmatter 聚合，Agent 启动时全量预加载到系统提示）→ L2 SKILL.md × 23（应用层操作手册，Hub-and-Spoke 结构，LLM 基于 description 触发后按需加载）→ L3 scripts/references/assets（基础设施层资源，Hub-and-Spoke 末梢按场景链式读取） |
 | **规则 4** | CLI 同步响应与事件异步处理协调 | CLI 响应不阻塞下游事件处理；`--wait-for-events` 参数可选等待特定事件完成（超时默认 30 秒，V1 可选增强，MVP 不实现） |
 | **规则 5** | 系统公理一与 CLI 的关系 | CLI 是"点火开关"（外部触发器），领域事件是"引擎血液"（内部触发器），auto-trigger→auto-route→auto-execute 是"引擎运转逻辑" |
@@ -1823,7 +1823,11 @@ src/domain/
 │   ├── gateway_request.py                                 # 网关准入判定输入 ⭐（Story 7-3——含客户端地址两个归一函数：地址形态不做前缀聚合，限流键形态在其上折叠 /64）
 │   ├── gateway_decision.py                                # 网关准入决策结果 ⭐（Story 7-3）
 │   ├── rate_limit_policy.py                               # 令牌桶策略（补充速率 + 容量）⭐（Story 7-3）
-│   └── api_security_result.py                             # API 安全结果值对象（Story 7-3——InjectionDetectionResult 增 rule、证据以命中起点为锚）
+│   ├── api_security_result.py                             # API 安全结果值对象（Story 7-3——InjectionDetectionResult 增 rule、证据以命中起点为锚）
+│   ├── health_status.py                                   # 健康状态枚举 ⭐（Story 7-4——healthy/degraded/unhealthy 三值）
+│   ├── component_health.py                                # 组件健康值对象 ⭐（Story 7-4——ComponentSpec / COMPONENTS 六组件清单单一真源 / ComponentProbeResult）
+│   ├── latency.py                                         # 延迟窗口与快照值对象 ⭐（Story 7-4——LatencyWindow / LatencySnapshot）
+│   └── token_usage.py                                     # Token 用量值对象族 ⭐（Story 7-4——TokenUsageRecord / TokenUsageBucket / TokenUsageTotals / TokenUsageSummary）
 │
 ├── services/                                              # 领域服务接口
 │   ├── __init__.py
@@ -1836,12 +1840,13 @@ src/domain/
 │   ├── isolation_service.py                               # EIP 隔离服务接口 ⭐（MVP 落位注记 Story 5.4: 实际落位 application/ports/isolation_management.py——隔离管理需编排仓储读写与事件发布属应用编排关注点，纯策略表已留 domain/value_objects/isolation_policy.py——偏离声明 D-2；Story 5.5 三重隔离守卫落位 application/ports/isolation_guard.py——IsolationGuardPort 三方法守卫[PEP]，判定消费 domain 纯函数矩阵）
 │   ├── evaluation_service.py                              # 评估服务接口
 │   ├── visualization_service.py                           # 可视化服务接口
-│   └── gateway_route_policy.py                            # 网关路由策略表 ⭐（Story 7-3——声明式规则、默认拒绝；前缀优先级按路径实际命中的前缀长度）
+│   ├── gateway_route_policy.py                            # 网关路由策略表 ⭐（Story 7-3——声明式规则、默认拒绝；前缀优先级按路径实际命中的前缀长度；Story 7-4 增具名规则 system-dashboard——admin + 标准限流档）
+│   └── latency_percentiles.py                             # nearest-rank 分位数纯函数 ⭐（Story 7-4——分位点闭集 0.5/0.95/0.99）
 │
 ├── ports/                                                 # 领域层端口（需要由基础设施实现的抽象）
 │   ├── __init__.py
 │   ├── document_repository.py                             # 文档仓储接口
-│   ├── agent_repository.py                                # Agent 仓储接口
+│   ├── agent_repository.py                                # Agent 仓储接口（Story 7-4 追加 list_all 枚举，v1.1.0）
 │   ├── tool_repository.py                                 # 工具仓储接口
 │   ├── plan_repository.py                                 # 规划仓储接口
 │   ├── checkpoint_repository.py                           # Checkpoint 仓储接口
@@ -1851,7 +1856,10 @@ src/domain/
 │   ├── archive_repository.py                              # 档案仓储接口
 │   ├── rate_limiter.py                                   # 令牌桶限流基础端口 ⭐（Story 7-3）
 │   ├── injection_detector.py                             # 高置信注入特征检测基础端口 ⭐（Story 7-3）
-│   └── api_security_service.py                           # 网关准入决策应用端口 ⭐（Story 7-3 改写为 v2.0.0 单一 evaluate 入口）
+│   ├── api_security_service.py                           # 网关准入决策应用端口 ⭐（Story 7-3 改写为 v2.0.0 单一 evaluate 入口）
+│   ├── component_probe.py                                 # 组件探测基础端口 ⭐（Story 7-4——ComponentProbePort + 默认探测超时常量）
+│   ├── latency_metrics.py                                 # 延迟度量基础端口 + 操作名常量 ⭐（Story 7-4——LatencyMetricsPort / LatencyOperations）
+│   └── token_usage_ledger.py                              # Token 用量账本基础端口 + 查询对象 ⭐（Story 7-4——TokenUsageLedgerPort / TokenUsageQuery）
 │
 ├── events/                                                # 领域事件定义
 │   ├── __init__.py
@@ -2006,6 +2014,9 @@ src/infrastructure/
 │   ├── minio/                                             # L4 对象存储
 │   ├── neo4j/                                             # L5 图存储
 │   ├── postgresql/                                        # L2 关系存储
+│   │   ├── models/token_usage.py                          # Token 用量明细账本 ORM 模型 ⭐（Story 7-4——token_usage_log 一次 LLM 调用一行，迁移 019）
+│   │   ├── models/dead_letter_queue.py                    # 死信队列表 ORM 模型 ⭐（Story 7-4——自独立 Base 迁入共享模型包，首次入迁移链，迁移 020）
+│   │   └── repository/token_usage_ledger_repository.py    # Token 用量账本仓储 ⭐（Story 7-4——纯 INSERT + 单条 SQL 小时聚合）
 │   ├── qdrant/                                            # L3 向量存储
 │   └── redis/                                             # L1 缓存
 │
@@ -2019,7 +2030,7 @@ src/infrastructure/
 │   ├── event_bus_config_loader.py                         # 事件总线 YAML 配置加载
 │   ├── outbox/                                            # 事务发件箱（PostgreSQL + RabbitMQ）
 │   │   ├── outbox_entity.py                               # Outbox 实体（状态机）
-│   │   ├── outbox_repository.py                           # SQLAlchemy 实现
+│   │   ├── outbox_repository.py                           # SQLAlchemy 实现（Story 7-4 追加 count_by_status / oldest_pending_at 运维读面，端口 v1.1.0）
 │   │   └── async_outbox_poller.py                         # 异步轮询发布器
 │   ├── retry/                                             # 重试策略（指数退避 + 抖动）
 │   ├── unit_of_work/                                      # 工作单元
@@ -2027,7 +2038,7 @@ src/infrastructure/
 │   │   └── audit_unit_of_work.py                          # 审计 UoW（SERIALIZABLE 隔离）
 │   ├── inmemory_event_bus.py                              # 内存事件总线（测试用）
 │   ├── inmemory_event_store.py                            # 内存事件存储（测试用）
-│   ├── inmemory_dead_letter_queue.py                      # 内存死信队列（测试用）
+│   ├── inmemory_dead_letter_queue.py                      # 内存死信队列（测试用；Story 7-4 追加 count_pending——runtime_checkable 联动点）
 │   ├── rabbitmq_event_bus.py                              # RabbitMQ 事件总线
 │   ├── rabbitmq_consumer.py                               # RabbitMQ 消费者
 │   ├── rabbitmq_publisher.py                              # RabbitMQ 发布者
@@ -2075,7 +2086,10 @@ src/infrastructure/
 │
 ├── config/                                                # 配置管理（已实现）
 │   ├── settings.py                                        # Pydantic Settings + 环境变量
-│   └── gateway.py                                         # API 网关配置 `GATEWAY_*`（Story 7-3——解析期拒绝非法 CIDR，含 IPv4 映射形态）
+│   ├── gateway.py                                         # API 网关配置 `GATEWAY_*`（Story 7-3——解析期拒绝非法 CIDR，含 IPv4 映射形态）
+│   ├── latency_metrics.py                                 # 延迟度量工厂 `build_latency_metrics`（Story 7-4——模块级实例缓存对齐 Prometheus 注册表生命周期）
+│   ├── token_usage.py                                     # 用量账本与记录器工厂 `build_token_usage_ledger` / `build_llm_usage_recorder`（Story 7-4）
+│   └── health_dashboard.py                                # 组件探测工厂 `build_component_probes`（Story 7-4——六个探测适配器）
 │
 ├── security/                                              # 安全服务（已实现）
 │   ├── audit_service_impl.py                              # 审计服务实现
@@ -2094,7 +2108,10 @@ src/infrastructure/
 │   ├── otel_config.py                                     # OpenTelemetry 配置
 │   ├── metrics.py                                         # Prometheus 指标
 │   ├── business_metrics.py                                # 业务指标
-│   └── phoenix_tracer.py                                  # Phoenix 全链路追踪（Story 5.7——OTel SDK 实现）
+│   ├── phoenix_tracer.py                                  # Phoenix 全链路追踪（Story 5.7——OTel SDK 实现）
+│   ├── latency_metrics.py                                 # 滑动窗口延迟度量 SlidingWindowLatencyMetrics（Story 7-4——进程内窗口 + Prometheus 直方图 sisys_operation_duration_seconds）
+│   ├── llm_usage_recorder.py                              # LLM 用量记录器 LLMUsageRecorder（Story 7-4——成本计算 → 指标计数器 → 逐次调用明细账本）
+│   └── component_probes.py                                # 组件探测适配器（Story 7-4——连接管理器包装 / RabbitMQ 短连接 / MinIO HTTP 健康端点三类）
 │
 ├── routing/                                               # 路由服务（已实现）
 │   ├── hash_router_impl.py                                # FNV-1a 一致性哈希路由
@@ -2137,7 +2154,7 @@ src/interfaces/
 │   │   ├── planning_commands.py                           # sisys plan generate/export/review
 │   │   ├── checkpoint_commands.py                         # sisys checkpoint recover/list/show
 │   │   ├── archive_commands.py                            # sisys archive query/diff/timeline
-│   │   ├── system_commands.py                             # sisys system auth/monitor/route
+│   │   ├── system_commands.py                             # sisys system auth/monitor/route（Story 7-4 交付：health 与 monitor 两命令——health 输出组件健康、monitor 输出仪表盘快照；auth/route 归 7-1-DF2 顺延）
 │   │   └── config_commands.py                             # sisys config env/route/isolation
 │   ├── controllers/                                       # CLI 控制器
 │   │   ├── __init__.py
@@ -2147,7 +2164,7 @@ src/interfaces/
 │   │   ├── planning_controller.py
 │   │   ├── checkpoint_controller.py
 │   │   ├── archive_controller.py
-│   │   ├── system_controller.py
+│   │   ├── system_controller.py                           # Story 7-4 交付：run_health / run_monitor（PORT_NAME=health_dashboard_use_case）
 │   │   └── config_controller.py
 │   └── formatters/                                        # 输出格式化器
 │       ├── __init__.py
@@ -2171,7 +2188,8 @@ src/interfaces/
 │   │   │   ├── financial_routes.py                        # POST /financial/analyze, POST /financial/sensitivity
 │   │   │   ├── report_routes.py                           # POST /reports/whitelabel, POST /reports/regulatory
 │   │   │   ├── risk_routes.py                             # GET /risk/heatmap
-│   │   │   └── system_routes.py                           # POST /auth/login, GET /system/health
+│   │   │   ├── system_routes.py                           # POST /auth/login, GET /system/health
+│   │   │   └── health_dashboard.py                        # GET /system/dashboard 健康度仪表盘 ⭐（Story 7-4——实际落位 src/interfaces/api/health_dashboard.py 平铺，7-2 OD-4；响应模型族与 admin 门同文件）
 │   │   ├── controllers/                                   # API 控制器
 │   │   │   ├── __init__.py
 │   │   │   ├── document_controller.py
@@ -2734,6 +2752,22 @@ buckets/
 > （固定种子确定性——真实历史回测 V2）；实现裁定（OD-3 冻结基线/OD-4 单指标
 > overall_score/OD-5 确认复位/OD-6 人工介入单通道/OD-7 单方法原子化）见
 > sisys-core-domain-design §17.3.8 实现注记与 5-9 故事文件。
+>
+> **Story 7.4 交付注记（FR-CP-03 承载面——系统运行状态可观测）**：健康度仪表盘已落地——
+> `GET /api/v1/system/dashboard`（仅 admin；网关具名规则 `system-dashboard` + 路由级
+> 判定双向对账）与 `sisys system health` / `monitor` 两命令同源消费
+> `GetHealthDashboardUseCase`。六段聚合由 `HealthDashboardService` 编排（段级容错：
+> 数据源失败只把该段标 degraded、响应仍 200）：基础设施组件健康（六探测并发、2 秒
+> 超时权威）、Agent 健康度（枚举 + 评估分数只读通道）、检索延迟（进程内滑动窗口
+> 10 分钟/2048 样本的 nearest-rank 分位数 + Prometheus 直方图
+> `sisys_operation_duration_seconds`）、真实 Token 与成本（`LitellmLLMClient` 解析后
+> 逐次调用明细账本 `token_usage_log`，窗口经一次 SQL 小时聚合派生，UTC 日界）、语义
+> 缓存命中率、事件积压与异常计数（发件箱各状态行数与最老待发布年龄、待处理死信数、
+> 进程启动以来的异常计数）。span 通道复用 5.7 的 `AgentTracingPort`：根 span
+> `health_dashboard` + 每组件一个 `health.probe` + 每段一个 `health.section.<段名>`，
+> 键登记 `SpanNames`/`SpanAttributeKeys`。延迟窗口、缓存计数与异常计数是处理请求的
+> 进程的本地状态（多副本下各副本数字不同）；浏览器页面与 Grafana 看板不在本 Story
+> （归 Epic 21/22 与部署专项）。
 
 ---
 

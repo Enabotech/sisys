@@ -15,17 +15,20 @@
 - GraphSearchService（可选，第三路信号）
 - fuse 可调用对象（from src.domain.services.rrf_fusion import fuse）
 - RerankerPort（可选，重排序）
+- LatencyMetricsPort（可选，Story 7-4——检索耗时打点；未注入时零行为变化）
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Callable
 
 from src.domain.exceptions import HybridSearchError, ValidationError
 from src.domain.ports.hybrid_search import HybridSearchPort
 from src.domain.ports.l3_vector import SearchResult
+from src.domain.ports.latency_metrics import LatencyMetricsPort, LatencyOperations
 from src.domain.ports.reranker import RerankerPort
 from src.domain.ports.search_service import DenseSearchPort, GraphSearchPort, SparseSearchPort
 
@@ -50,6 +53,8 @@ class HybridSearchService(HybridSearchPort):
         graph_search: GraphSearchPort | None = None,
         weights: list[float] | None = None,
         reranker: RerankerPort | None = None,
+        *,
+        latency: LatencyMetricsPort | None = None,
     ) -> None:
         """初始化混合检索服务
 
@@ -60,6 +65,7 @@ class HybridSearchService(HybridSearchPort):
             graph_search: Graph 检索服务（可选，第三路信号）
             weights: 三路权重 [dense, sparse, graph]，默认 [1.0, 1.0, 0.5]
             reranker: 重排序器（可选，对 RRF 融合结果进行精排）
+            latency: 延迟度量端口（可选，keyword-only——未注入时不打点）
         """
         self._dense = dense_search
         self._sparse = sparse_search
@@ -67,6 +73,7 @@ class HybridSearchService(HybridSearchPort):
         self._fuse = fuse
         self._weights = list(weights) if weights is not None else list(_DEFAULT_WEIGHTS)
         self._reranker = reranker
+        self._latency = latency
 
     async def search(
         self,
@@ -104,6 +111,38 @@ class HybridSearchService(HybridSearchPort):
         if limit < 1:
             raise ValidationError(message=f"limit 必须为正整数，当前值: {limit}")
 
+        # 延迟打点：计时起点在入参校验之后（校验失败的瞬时拒绝不计样本）；成功与异常出口都计样本
+        started = time.perf_counter()
+        try:
+            return await self._search_channels(collection, query_text, limit, tenant_id, filter_payload, weights)
+        finally:
+            self._record_latency(started)
+
+    async def _search_channels(
+        self,
+        collection: str,
+        query_text: str,
+        limit: int,
+        tenant_id: str | None,
+        filter_payload: dict | None,
+        weights: list[float] | None,
+    ) -> list[SearchResult]:
+        """执行三路并行检索与融合（入参已校验）.
+
+        Args:
+            collection: Collection 名称
+            query_text: 查询文本
+            limit: 返回结果数量限制
+            tenant_id: 租户 ID（自动注入到 filter）
+            filter_payload: Payload 过滤条件
+            weights: 单次查询权重覆盖（可选，覆盖构造参数）
+
+        Returns:
+            RRF 融合后的统一排序结果列表
+
+        Raises:
+            HybridSearchError: 三路检索通道均失败时
+        """
         # 并行执行三路检索
         tasks = [
             asyncio.create_task(self._safe_dense_search(collection, query_text, limit, tenant_id, filter_payload)),
@@ -174,6 +213,19 @@ class HybridSearchService(HybridSearchPort):
 
         # 按 limit 截断
         return fused[:limit]
+
+    def _record_latency(self, started: float) -> None:
+        """记录一次检索耗时样本（毫秒由度量端口换算；度量组件自身故障不得外溢到检索调用方）.
+
+        Args:
+            started: 计时起点（time.perf_counter 口径）
+        """
+        if self._latency is None:
+            return
+        try:
+            self._latency.record(LatencyOperations.HYBRID_RETRIEVAL, time.perf_counter() - started)
+        except Exception as error:
+            logger.warning("检索延迟打点失败（度量自身故障不影响检索）: %s: %s", type(error).__name__, error)
 
     async def _safe_dense_search(
         self,

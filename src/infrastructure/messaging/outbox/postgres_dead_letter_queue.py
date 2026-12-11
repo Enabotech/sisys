@@ -4,63 +4,30 @@
 状态管理（pending/processed）和人工干预
 
 Session 通过 ContextVar 由 middleware 或 test fixture 提供，
-无需构造器注入 session 参数
+无需构造器注入 session 参数。例外是运维读面 count_pending（Story 7-4）：
+注入了 session_factory 时经它走独立短只读会话，不并入请求事务。
 """
 
 from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, Integer, String, func, select
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from src.domain.events.base import DomainEvent
+from src.domain.exceptions import StorageError
 from src.domain.ports.dead_letter_queue import DeadLetterQueue
-from src.infrastructure.storage.postgresql.session_context import get_session
+
+# Story 7-4：ORM 模型迁入共享模型包（dead_letter_queue 表首次入迁移链）——此处 re-export 保持既有 import 零改动
+from src.infrastructure.storage.postgresql.models import DeadLetterQueueModel
+from src.infrastructure.storage.postgresql.session_context import get_session, session_context
 
 logger = logging.getLogger(__name__)
-
-
-class Base(DeclarativeBase):
-    """PostgreSQL 模型基类"""
-
-    pass
-
-
-class DeadLetterQueueModel(Base):
-    """死信队列表的 SQLAlchemy 模型
-
-    Attributes:
-        id: 主键（UUID）
-        event_id: 事件唯一标识
-        event_type: 事件类型名称
-        payload: 事件负载（JSONB）
-        error_message: 错误信息
-        retry_count: 重试次数
-        context: 额外上下文信息（JSONB）
-        created_at: 创建时间
-        status: 条目状态（pending/processed/error——error 为毒 payload 终态，D11-a）
-        processed_at: 处理时间
-        action_taken: 人工处理动作描述
-    """
-
-    __tablename__ = "dead_letter_queue"
-
-    id: Mapped[UUID] = mapped_column(primary_key=True)
-    event_id: Mapped[UUID] = mapped_column(nullable=False, index=True)
-    event_type: Mapped[str] = mapped_column(String(100), nullable=False)
-    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
-    error_message: Mapped[str | None] = mapped_column(String(1000), nullable=True)
-    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    context: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC))
-    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
-    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    action_taken: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
 
 class DeadLetterQueueEntry:
@@ -130,7 +97,20 @@ class PostgresDeadLetterQueue(DeadLetterQueue):
     - 出队（FIFO，支持状态更新）
     - 状态查询
     - 人工干预
+
+    Attributes:
+        _session_factory: 独立会话工厂（可选）——仅运维读面 count_pending 使用；
+            未注入时该方法回退请求 session（写侧与其余读方法恒取请求 session）
     """
+
+    def __init__(self, session_factory: Any = None) -> None:
+        """初始化可选的独立会话工厂.
+
+        Args:
+            session_factory: 独立会话工厂（async_sessionmaker 形态——session_context
+                类型契约）；None 时 count_pending 回退请求 session
+        """
+        self._session_factory = session_factory
 
     @property
     def _session(self) -> AsyncSession:
@@ -256,15 +236,25 @@ class PostgresDeadLetterQueue(DeadLetterQueue):
             model.status = "processed"
 
     async def count_pending(self) -> int:
-        """统计 pending 条目数量
+        """统计 pending 条目数量（运维读面——工厂优先独立短只读会话，无工厂回退请求 session）
 
         Returns:
             pending 状态条目数量
+
+        Raises:
+            StorageError: 数据库访问失败
         """
-        result = await self._session.execute(
-            select(func.count()).select_from(DeadLetterQueueModel).where(DeadLetterQueueModel.status == "pending")
-        )
-        return result.scalar() or 0
+        statement = select(func.count()).select_from(DeadLetterQueueModel).where(DeadLetterQueueModel.status == "pending")
+        try:
+            if self._session_factory is None:
+                result = await self._session.execute(statement)
+            else:
+                async with session_context(self._session_factory):
+                    result = await get_session().execute(statement)
+            return result.scalar() or 0
+        except (SQLAlchemyError, OSError) as exc:
+            logger.error("死信待处理数读取失败: error=%s", exc)
+            raise StorageError(f"Failed to count pending dead letters: {exc}", cause=exc) from exc
 
     def _model_to_entry(self, model: DeadLetterQueueModel) -> DeadLetterQueueEntry:
         """将 SQLAlchemy 模型转换为 DeadLetterQueueEntry 数据类

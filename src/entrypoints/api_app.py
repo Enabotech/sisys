@@ -155,11 +155,13 @@ def create_app() -> FastAPI:
     from src.interfaces.api.archive_query import create_archive_query_router
     from src.interfaces.api.checkpoints import create_checkpoints_router
     from src.interfaces.api.documents import create_documents_router
+    from src.interfaces.api.health_dashboard import create_health_dashboard_router
     from src.interfaces.api.plans import create_plans_router
     from src.interfaces.api.system import create_system_router
     from src.interfaces.api.tool_execution import create_tool_execution_router
 
     app.include_router(create_system_router())
+    app.include_router(create_health_dashboard_router())
     app.include_router(create_documents_router())
     app.include_router(create_tool_execution_router())
     app.include_router(create_agents_router())

@@ -47,5 +47,11 @@ class TestOutboxRepositoryInterface:
             def mark_failed(self, event_id, error):
                 pass
 
+            def count_by_status(self):
+                return {}
+
+            def oldest_pending_at(self):
+                return None
+
         repo = ConcreteOutboxRepository()
         assert repo is not None

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from fastapi import FastAPI, Request, status
@@ -341,6 +342,24 @@ EXCEPTION_HTTP_MAP: dict[type[DomainError], int] = {
 }
 
 
+def _http_status_of(exc_type: type[DomainError]) -> int:
+    """取领域异常类对应的 HTTP 状态码（精确类型 → issubclass 回退 → 未映射按 500）.
+
+    Args:
+        exc_type: 领域异常类
+
+    Returns:
+        对应的 HTTP 状态码
+    """
+    exact = EXCEPTION_HTTP_MAP.get(exc_type)
+    if exact is not None:
+        return exact
+    for mapped_type, http_status in EXCEPTION_HTTP_MAP.items():
+        if issubclass(exc_type, mapped_type):
+            return http_status
+    return status.HTTP_500_INTERNAL_SERVER_ERROR
+
+
 def _get_http_status(exc: DomainError) -> int:
     """获取异常对应的 HTTP 状态码，优先使用具体异常映射
 
@@ -350,13 +369,39 @@ def _get_http_status(exc: DomainError) -> int:
     Returns:
         对应的 HTTP 状态码
     """
-    for exc_type, http_status in EXCEPTION_HTTP_MAP.items():
-        if type(exc) is exc_type:
-            return http_status
-    for exc_type, http_status in EXCEPTION_HTTP_MAP.items():
-        if isinstance(exc, exc_type):
-            return http_status
-    return status.HTTP_500_INTERNAL_SERVER_ERROR
+    return _http_status_of(type(exc))
+
+
+#: 领域异常码的纯数字形态（占位码 EXCEPTION_000 / 1XX / 2XX / 3XX 不匹配）
+_SERVER_ERROR_CODE_PATTERN = re.compile(r"EXCEPTION_\d+")
+
+
+def get_server_error_codes() -> frozenset[str]:
+    """派生映射到服务端错误（5xx）的领域异常码集合.
+
+    供组合根在装配健康度仪表盘时注入（application 层不得 import 本模块的映射表——层序契约）。
+    判定规则与 ``_get_http_status`` 单一真源：精确类型 → ``issubclass`` 回退 → 未映射按 500。
+
+    只纳入在类自身定义了纯数字码的类——排除根类与三个分层基类的占位码，以及跨层未覆写 ``code``
+    的子类（其码随 import 顺序漂移）；不按「无子类」过滤（带真实数字码的具体中间基类本身可抛）。
+    遍历面是已导入的异常模块——本模块的导入清单即全量。
+
+    Returns:
+        映射到 5xx 的领域异常码集合
+    """
+    codes: set[str] = set()
+    seen: set[type] = set()
+    pending: list[type[DomainError]] = list(DomainError.__subclasses__())
+    while pending:
+        cls = pending.pop()
+        if cls in seen:
+            continue
+        seen.add(cls)
+        pending.extend(cls.__subclasses__())
+        code = cls.__dict__.get("code")
+        if isinstance(code, str) and _SERVER_ERROR_CODE_PATTERN.fullmatch(code) and _http_status_of(cls) >= 500:
+            codes.add(code)
+    return frozenset(codes)
 
 
 def build_domain_error_response(

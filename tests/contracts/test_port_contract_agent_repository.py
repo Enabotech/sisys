@@ -50,7 +50,7 @@ class TestAgentRepositoryPortContract:
     MODULE_PATH = "src.infrastructure.storage.redis.redis_agent_repository"
     EXPECTED_TAGS = ("redis", "agent")
     EXPECTED_OWNER = "platform"
-    REQUIRED_METHODS = ["save", "get_by_id", "delete", "exists"]
+    REQUIRED_METHODS = ["save", "get_by_id", "delete", "exists", "list_all"]
 
     def _spec(self) -> Any:
         from src.domain.ports.registry import _global_registry
@@ -67,7 +67,12 @@ class TestAgentRepositoryPortContract:
 
     # 维度 3: 端口版本
     def test_dimension_3_port_version(self) -> None:
-        assert self._spec().version == "v1.0.0"
+        # Story 7-4：追加 list_all（兼容变更）——v1.0.0 → v1.1.0
+        assert self._spec().version == "v1.1.0"
+
+    def test_dimension_3b_compatibility_declares_previous_version(self) -> None:
+        # Story 7-4：兼容升版须声明对 v1.0.0 的兼容
+        assert "v1.0.0" in self._spec().compatibility
 
     # 维度 4: interface 是 Protocol
     def test_dimension_4_port_interface_type(self) -> None:

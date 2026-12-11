@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.domain.events import DocumentProcessed
 from src.domain.events.base import DomainEvent
+from src.domain.exceptions import StorageError
 from src.infrastructure.messaging.outbox.postgres_dead_letter_queue import (
     DeadLetterQueueEntry,
     DeadLetterQueueModel,
@@ -315,3 +316,39 @@ class TestPostgresDeadLetterQueue:
             assert count == 5
         finally:
             reset_session(token)
+
+
+# ============================================================================
+# Story 7-4: count_pending 读面（会话双分支与故障包装——只追加用例）
+# ============================================================================
+
+
+class TestCountPendingReadFace:
+    """PostgresDeadLetterQueue.count_pending：工厂优先独立会话 / 无工厂回退请求 session / StorageError 包装。"""
+
+    async def test_count_pending_uses_independent_session_when_factory_injected(self, mock_session) -> None:
+        """注入了 session_factory：请求 session（mock_session）零调用，读取经独立会话."""
+        from unittest import mock as mock_module
+
+        token = set_session(mock_session)
+        independent = mock_module.AsyncMock(spec=AsyncSession)
+        independent.execute.return_value = mock_module.MagicMock()
+        independent.execute.return_value.scalar.return_value = 7
+        queue = PostgresDeadLetterQueue(session_factory=mock_module.MagicMock(return_value=independent))
+        try:
+            assert await queue.count_pending() == 7
+        finally:
+            reset_session(token)
+        mock_session.execute.assert_not_called()
+        independent.execute.assert_called_once()
+
+    async def test_count_pending_bare_connection_refused_is_wrapped(self) -> None:
+        """建连阶段裸穿的 ConnectionRefusedError → StorageError（103）且 cause 保留."""
+        from unittest.mock import MagicMock
+
+        refused = ConnectionRefusedError("refused")
+        queue = PostgresDeadLetterQueue(session_factory=MagicMock(side_effect=refused))
+        with pytest.raises(StorageError) as exc_info:
+            await queue.count_pending()
+        assert exc_info.value.code == "EXCEPTION_103"
+        assert exc_info.value.cause is refused

@@ -524,7 +524,8 @@ def ensure_alembic_migration(pg_config):
         try:
             result = subprocess.run(
                 ["poetry", "run", "alembic", "-c", str(alembic_ini), "upgrade", "head"],
-                cwd=str(alembic_ini.parents[2]),
+                # cwd 须是仓库根：script_location 是相对路径，alembic 按当前工作目录解析
+                cwd=str(alembic_ini.parents[3]),
                 env={**os.environ, **env},
                 capture_output=True,
                 text=True,

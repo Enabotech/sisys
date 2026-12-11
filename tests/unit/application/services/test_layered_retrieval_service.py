@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -22,6 +24,7 @@ from src.domain.exceptions.layered_retrieval_exceptions import (
 from src.domain.exceptions.system_exceptions import StorageError
 from src.domain.ports.embedding_service import EmbeddingServicePort
 from src.domain.ports.l3_vector import L3VectorPort, SearchResult
+from src.domain.ports.latency_metrics import LatencyOperations
 
 
 def _make_hybrid_search(
@@ -796,3 +799,140 @@ class TestRetrieveUnifiedEntry:
         await service.retrieve(query="市场分析", top_k=15, tenant_id="tenant-1")
         if captured.get("filter_payload"):
             assert captured["filter_payload"].get("tenant_id") == "tenant-1"
+
+
+# ===================================================================
+# Story 7-4: 检索延迟打点（可选依赖 latency——未注入时零行为变化）
+# ===================================================================
+
+
+def _make_latency_metrics() -> MagicMock:
+    """构造 LatencyMetricsPort 替身（同步端口——record 是同步方法）."""
+    from src.domain.ports.latency_metrics import LatencyMetricsPort
+
+    return MagicMock(spec=LatencyMetricsPort)
+
+
+def _make_slow_hybrid_search(delay: float = 0.02) -> AsyncMock:
+    """构造带内层延迟的 HybridSearchService 替身（返回空结果）."""
+    mock = AsyncMock()
+
+    async def _search(*args: Any, **kwargs: Any) -> list[SearchResult]:
+        await asyncio.sleep(delay)
+        return []
+
+    mock.search.side_effect = _search
+    return mock
+
+
+def _make_timed_service(
+    latency: MagicMock | None,
+    *,
+    hybrid_search: AsyncMock | None = None,
+) -> LayeredRetrievalService:
+    """构造注入延迟度量端口的 LayeredRetrievalService."""
+    return LayeredRetrievalService(
+        hybrid_search=hybrid_search or _make_hybrid_search(),
+        l3_vector=_make_l3_vector(),
+        embedding_service=_make_embedding_service(),
+        latency=latency,
+    )
+
+
+class TestLayeredRetrievalLatencyRecording:
+    """分层检索的延迟打点（Story 7-4 AC-5）."""
+
+    async def test_search_top_down_records_exactly_one_sample(self) -> None:
+        """search_top_down 一次调用：record 恰一次，操作名 retrieval.layered，耗时不小于内层延迟."""
+        latency = _make_latency_metrics()
+        service = _make_timed_service(latency, hybrid_search=_make_slow_hybrid_search())
+
+        await service.search_top_down(query_text="测试查询", target_level="L3", collection="test_collection")
+
+        latency.record.assert_called_once()
+        operation, duration_seconds = latency.record.call_args.args
+        assert operation == LatencyOperations.LAYERED_RETRIEVAL
+        assert 0.02 <= duration_seconds < 1.0
+
+    async def test_search_bottom_up_records_exactly_one_sample(self) -> None:
+        """search_bottom_up 一次调用：record 恰一次且操作名为 retrieval.layered."""
+        latency = _make_latency_metrics()
+        service = _make_timed_service(latency)
+
+        await service.search_bottom_up(query_text="测试查询", target_level="L3", collection="test_collection")
+
+        latency.record.assert_called_once()
+        assert latency.record.call_args.args[0] == LatencyOperations.LAYERED_RETRIEVAL
+
+    async def test_retrieve_entry_records_exactly_once(self) -> None:
+        """retrieve 委托 search_top_down：一次调用只记一次（不得双计）."""
+        latency = _make_latency_metrics()
+        service = _make_timed_service(latency)
+
+        await service.retrieve(query="市场分析")
+
+        latency.record.assert_called_once()
+
+    @pytest.mark.parametrize("entry", ["search_top_down", "search_bottom_up"])
+    async def test_failed_search_records_sample_and_reraises(self, entry: str) -> None:
+        """下游检索失败：两个入口都在异常出口计样本，异常原样上抛（包装为 LayeredRetrievalError）."""
+        latency = _make_latency_metrics()
+        service = _make_timed_service(latency, hybrid_search=_make_hybrid_search(search_side_effect=RuntimeError("下游不可用")))
+
+        with pytest.raises(LayeredRetrievalError):
+            await getattr(service, entry)(query_text="测试查询", target_level="L3", collection="test_collection")
+
+        latency.record.assert_called_once()
+
+    @pytest.mark.parametrize("entry", ["search_top_down", "search_bottom_up"])
+    @pytest.mark.parametrize(
+        ("query_text", "target_level", "limit"),
+        [("", "L3", 10), ("测试查询", "L9", 10), ("测试查询", "L3", 0)],
+        ids=["empty-query", "invalid-level", "invalid-limit"],
+    )
+    async def test_validation_failure_records_nothing(self, entry: str, query_text: str, target_level: str, limit: int) -> None:
+        """两步入参校验（ValidationError / LevelTransitionError）是瞬时拒绝：record 零调用."""
+        latency = _make_latency_metrics()
+        service = _make_timed_service(latency)
+
+        with pytest.raises((ValidationError, LevelTransitionError)):
+            await getattr(service, entry)(
+                query_text=query_text, target_level=target_level, collection="test_collection", limit=limit
+            )
+
+        latency.record.assert_not_called()
+
+    async def test_latency_port_failure_does_not_leak(self, caplog: pytest.LogCaptureFixture) -> None:
+        """度量端口自身抛错：检索返回值不变，只记一条 WARNING."""
+        latency = _make_latency_metrics()
+        latency.record.side_effect = RuntimeError("度量不可用")
+        service = _make_timed_service(latency)
+
+        with caplog.at_level(logging.WARNING, logger="src.application.services.layered_retrieval_service"):
+            results = await service.search_top_down(query_text="测试查询", target_level="L3")
+
+        assert isinstance(results, list)
+        warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+        assert len(warnings) == 1, [record.getMessage() for record in warnings]
+
+    async def test_without_latency_port_behaviour_is_unchanged(self, caplog: pytest.LogCaptureFixture) -> None:
+        """未注入端口：检索照常返回且零 WARNING 日志（缺省 None 使存量构造零影响）."""
+        service = _make_timed_service(None)
+
+        with caplog.at_level(logging.WARNING, logger="src.application.services.layered_retrieval_service"):
+            results = await service.search_top_down(query_text="测试查询", target_level="L3")
+
+        assert isinstance(results, list)
+        assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+    def test_latency_dependency_is_keyword_only(self) -> None:
+        """可选依赖是 keyword-only：第 4 个位置实参被拒（既有三个位置参数的构造形态不受影响）."""
+        positional_arguments: list[Any] = [
+            _make_hybrid_search(),
+            _make_l3_vector(),
+            _make_embedding_service(),
+            _make_latency_metrics(),
+        ]
+
+        with pytest.raises(TypeError):
+            LayeredRetrievalService(*positional_arguments)

@@ -23,3 +23,10 @@ class ExceptionMetricsPort(Protocol):
             exception_type: 异常类型名称（如 "ValidationError"）
             code: 可选的错误码
         """
+
+    def collect_as_dict(self) -> dict[str, int]:
+        """收集全部异常计数（运维读面——异常速率的原始值）
+
+        Returns:
+            异常计数字典：键为「异常类型」或「异常类型:错误码」，值为进程生命周期内的累计次数
+        """
