@@ -11,6 +11,7 @@ http_<状态码>、内层超时 → timeout（latency_ms=None）；其余连接/
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Callable
 from typing import Any
@@ -22,6 +23,8 @@ from src.domain.ports.component_probe import DEFAULT_PROBE_TIMEOUT_SECONDS, PROB
 from src.domain.ports.connection_manager import ConnectionManager
 from src.domain.value_objects.component_health import COMPONENTS, ComponentProbeResult, ComponentSpec
 from src.domain.value_objects.health_status import HealthStatus
+
+logger = logging.getLogger(__name__)
 
 _MILLISECONDS_PER_SECOND = 1000
 
@@ -36,16 +39,35 @@ def _spec(name: str) -> ComponentSpec:
     return next(spec for spec in COMPONENTS if spec.name == name)
 
 
+def _log_abandoned_close_failure(task: asyncio.Task[None]) -> None:
+    """外层已放弃等待的关闭任务失败时留痕并取回异常.
+
+    未取回的异常会在任务析构时经事件循环异常处理器输出「Task exception was never retrieved」
+    （带堆栈的 ERROR 级噪声）；留痕只含异常类名。
+    """
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        logger.warning("组件探测连接的关闭任务失败（外层已放弃等待）: error=%s", type(error).__name__)
+
+
 async def _close_shielded(connection: Any) -> None:
     """关闭连接并屏蔽取消：外层预算在关闭阶段触发时，关闭仍作为后台任务跑完（常驻进程）.
 
     关闭任务先登记进模块级集合再等待——登记的强引用让它在 ``shield`` 的外层结束后依然存活。
-    一次性进程（CLI 的 ``asyncio.run``）由 ``asyncio.runners`` 在循环结束时取消剩余任务，连接随进程回收。
+    外层放弃等待后关闭任务的成败不再有调用方接收：失败由完成回调取回并留痕（正常路径的失败仍由
+    调用方处理）。一次性进程（CLI 的 ``asyncio.run``）由 ``asyncio.runners`` 在循环结束时取消剩余任务，
+    连接随进程回收。
     """
     task = asyncio.ensure_future(connection.close())
     _PENDING_CLOSE_TASKS.add(task)
     task.add_done_callback(_PENDING_CLOSE_TASKS.discard)
-    await asyncio.shield(task)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        task.add_done_callback(_log_abandoned_close_failure)
+        raise
 
 
 class ConnectionManagerComponentProbe:

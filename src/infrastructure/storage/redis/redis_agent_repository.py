@@ -156,8 +156,8 @@ class RedisAgentRepository(AgentRepository):
             limit: 返回的有效 Agent 数上限（1..1000 的整数，bool 排除）
 
         Returns:
-            Agent 实体列表（顺序不约定）；单条损坏跳过并记警告（日志只含键与异常类名，
-            不含原始 JSON），``hget`` 得 None 视为键已过期、静默跳过
+            Agent 实体列表（顺序不约定）；单条损坏跳过并记警告（损坏含反序列化抛错与自由文本字段
+            类型漂移；日志只含键与异常类名，不含原始 JSON），``hget`` 得 None 视为键已过期、静默跳过
 
         Raises:
             EntityValidationError: limit 越界（EXCEPTION_242）
@@ -195,11 +195,35 @@ class RedisAgentRepository(AgentRepository):
                 break
             if raw is None:
                 continue  # 键在扫描后过期（Redis 惰性删除，SCAN 可返回已逻辑过期的键）
-            try:
-                agents.append(self._hash_to_agent(json_loads(raw)))
-            except Exception as exc:
-                logger.warning("Agent 状态损坏，枚举跳过: key=%s error=%s", key, type(exc).__name__)
+            agent = self._decode_agent_state(key, raw)
+            if agent is not None:
+                agents.append(agent)
         return agents
+
+    @classmethod
+    def _decode_agent_state(cls, key: str, raw: str | bytes) -> Agent | None:
+        """Hash 原始值 → 实体；损坏条目留痕并返回 None（枚举跳过——不因一条坏数据让整段失败）.
+
+        损坏含两类：反序列化抛错（JSON 不可解析、UUID / 枚举 / 时刻非法），以及自由文本字段类型漂移
+        （``name`` / ``description`` / ``failure_reason`` 非 str——``Agent`` 不校验这三个字段的类型，
+        漂移条目会以违约实体穿出，消费方要到序列化边界才失败）。日志只含键与异常类名。
+
+        Args:
+            key: Redis 键（留痕用）
+            raw: ``hget`` 读到的原始值（非 None）
+
+        Returns:
+            Agent 实体；损坏时为 None
+        """
+        try:
+            agent = cls._hash_to_agent(json_loads(raw))
+        except Exception as exc:
+            logger.warning("Agent 状态损坏，枚举跳过: key=%s error=%s", key, type(exc).__name__)
+            return None
+        if not all(isinstance(text, str) for text in (agent.name, agent.description, agent.failure_reason)):
+            logger.warning("Agent 状态损坏，枚举跳过: key=%s error=%s", key, "TypeError")
+            return None
+        return agent
 
     @staticmethod
     def _agent_to_hash(agent: Agent) -> dict[str, str]:

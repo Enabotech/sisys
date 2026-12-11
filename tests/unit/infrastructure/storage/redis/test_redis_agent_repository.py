@@ -580,6 +580,38 @@ class TestListAll:
         assert "JSONDecodeError" in warnings[0].getMessage()
         assert "SECRET-PAYLOAD-MARKER" not in warnings[0].getMessage()
 
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [("name", None), ("description", 123), ("failure_reason", None)],
+        ids=["name-null", "description-int", "failure_reason-null"],
+    )
+    async def test_entry_with_type_drifted_text_field_is_skipped_as_damaged(
+        self, field: str, value: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """自由文本字段类型漂移（name / description / failure_reason 非 str）按损坏跳过，且不占 limit 名额.
+
+        ``Agent`` 实体不校验这三个字段的类型——漂移条目若穿出，要到响应模型的字符串校验处才令整个仪表盘
+        422（违背「不因一条坏数据让整段失败」）。日志只含键与异常类名。
+        """
+        from src.infrastructure.utils import json_dumps, json_loads
+
+        drifted_key = build_key("agent", str(uuid.uuid4()))
+        healthy = _make_agent()
+        drifted = json_loads(_stored(healthy))
+        drifted["agent_id"] = str(uuid.uuid4())
+        drifted[field] = value
+        values = {drifted_key: json_dumps(drifted), build_key("agent", str(healthy.agent_id)): _stored(healthy)}
+        repo, _, _ = _make_listing_repo(values)
+
+        with caplog.at_level(logging.WARNING, logger="src.infrastructure.storage.redis.redis_agent_repository"):
+            listed = await repo.list_all(limit=1)
+
+        assert [str(agent.agent_id) for agent in listed] == [str(healthy.agent_id)], "漂移条目跳过且不占 limit 名额"
+        warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert drifted_key in warnings[0].getMessage()
+        assert "TypeError" in warnings[0].getMessage()
+
     async def test_expired_key_is_skipped_silently(self, caplog: pytest.LogCaptureFixture) -> None:
         """hget 得 None（键在扫描后过期）静默跳过、不计损坏、不记日志."""
         healthy = _make_agent()

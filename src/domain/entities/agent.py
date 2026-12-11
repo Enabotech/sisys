@@ -130,7 +130,8 @@ class Agent:
         """将智能体转换为 FAILED 状态
 
         Args:
-            reason: 可选的失败原因，用于诊断
+            reason: 可选的失败原因，用于诊断——只写稳定类别名或脱敏后的摘要：该字段经健康度仪表盘
+                （REST / CLI）原样输出，不得写入原始异常文本（可含内部主机、上游地址或用户内容）
 
         Raises:
             EntityStateTransitionError: 智能体已处于 FAILED 状态时抛出

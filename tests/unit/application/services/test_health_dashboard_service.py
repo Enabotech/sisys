@@ -777,13 +777,17 @@ def _hang(stubs: _Stubs, name: str, tracker: _Concurrency) -> None:
 
 
 async def _contended_builds(
-    *, held: threading.Event | None = None, stall: threading.Event | None = None
+    *,
+    held: threading.Event | None = None,
+    stall: threading.Event | None = None,
+    policy: DashboardPolicy | None = None,
 ) -> list[HealthDashboard]:
     """足以令评估读取并发闸发生争用的两路并发构建（Agent 数取闸值的两倍——闸只在争用时绑定事件循环）.
 
     评估读取返回该 Agent 的评估快照（分数 0.9）——闸不可用时读取会在取许可处抛错、分数落为 None，
     「四个分数逐值在位」因此是「读取真的跑过」的判据。传入 ``stall`` 时读取挂起到它被置位
     （传入 ``held`` 则在首次读取时报告「已持闸」）——持闸挂起的一方放行后同样返回快照。
+    ``policy`` 供需要放大段预算的一侧注入（挂起时长不由自己控制的持闸一侧）。
     """
     agents = [
         _agent(updated_at=_NOW - timedelta(seconds=index)) for index in range(service_module._EVALUATION_LOAD_CONCURRENCY * 2)
@@ -800,7 +804,7 @@ async def _contended_builds(
             await asyncio.sleep(0.01)
         return snapshots[session_id]
 
-    service, stubs = _make_stubs()
+    service, stubs = _make_stubs(policy=policy)
     stubs.agent_repository.list_all.return_value = agents
     stubs.snapshot_repository.load.side_effect = _load
     return list(await asyncio.gather(service.build_dashboard(), service.build_dashboard()))
@@ -1277,7 +1281,7 @@ class TestSectionTimeBudget:
     async def test_read_is_not_started_when_remaining_budget_is_within_clock_resolution(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """余量不超过时钟分辨率时读不发起（协程被显式关闭），以 TimeoutError 返回.
+        """余量不超过时钟分辨率时读不发起（协程以已关闭态结束），以 TimeoutError 返回.
 
         事件循环的定时器可提前至多一个时钟分辨率触发——粗时钟平台（Windows 约 15.6ms）上预算耗尽后的余量
         是 0 ~ 15.6ms 的正数，``wait_for`` 会先启动读再取消。Linux 的分辨率是 1 纳秒、自然构造不出这样的
@@ -1297,9 +1301,7 @@ class TestSectionTimeBudget:
             await HealthDashboardService._before(loop.time() + 0.01, read)
 
         assert started == [], "余量不超过分辨率时读不应发起"
-        assert inspect.getcoroutinestate(read) == inspect.CORO_CLOSED, (
-            "未发起的协程应被显式关闭（否则析构时发 never-awaited 告警）"
-        )
+        assert inspect.getcoroutinestate(read) == inspect.CORO_CLOSED, "未发起的协程应已关闭（否则析构时发 never-awaited 告警）"
 
     @pytest.mark.parametrize("offset", [0.0, -1.0], ids=["exactly-exhausted", "past-deadline"])
     async def test_read_is_not_started_when_budget_is_exhausted(self, offset: float) -> None:
@@ -1315,7 +1317,7 @@ class TestSectionTimeBudget:
             await HealthDashboardService._before(loop.time() + offset, read)
 
         assert started == []
-        assert inspect.getcoroutinestate(read) == inspect.CORO_CLOSED, "未发起的协程应被显式关闭"
+        assert inspect.getcoroutinestate(read) == inspect.CORO_CLOSED, "未发起的协程应已关闭"
 
 
 # ===================================================================
@@ -1563,7 +1565,10 @@ class TestAgentsSection:
         def _run(key: str, *, is_holder: bool) -> None:
             try:
                 if is_holder:
-                    dashboards[key] = asyncio.run(_contended_builds(held=held, stall=release))
+                    # 持闸一侧挂起多久取决于争用一侧的耗时——段预算显式放大，慢 CI 上不先于放行超时
+                    dashboards[key] = asyncio.run(
+                        _contended_builds(held=held, stall=release, policy=DashboardPolicy(section_timeout_seconds=30.0))
+                    )
                 else:
                     dashboards[key] = asyncio.run(_contended_builds())
             except BaseException as error:

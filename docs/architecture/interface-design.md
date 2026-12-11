@@ -1900,7 +1900,7 @@ async def execute_tool(tool_id: str, input_data: Dict):
 | 数据段 | 内容 | 数据源与口径 |
 |--------|------|-------------|
 | `components` | PostgreSQL、Redis、Qdrant、MinIO、Neo4j、RabbitMQ 六组件的实时健康、探测耗时与失败类别 | 六探测并发执行（2 秒超时权威）；RabbitMQ 用独立短连接、MinIO 访问免认证的 `/minio/health/cluster`、其余调用各连接管理器的 `health_check()` |
-| `agents` | 各 Agent 的生命周期状态、健康、失败原因与最近一次评估分数；活跃会话数与并发上限（MVP 10） | Redis 枚举（至多 200 条）；评估分数经快照只读通道 |
+| `agents` | 各 Agent 的生命周期状态、健康、失败原因与最近一次评估分数；活跃会话数与并发上限（MVP 10） | Redis 枚举（扫描上限 1000，展示至多 200 条）；评估分数经快照只读通道 |
 | `latency` | `retrieval.hybrid` 与 `retrieval.layered` 的 P50/P95/P99/最大耗时与达标标志（目标 P95 800ms） | 进程内滑动窗口（10 分钟、至多 2048 样本）的 nearest-rank 分位数；同步观测 Prometheus 直方图 `sisys_operation_duration_seconds{operation}` |
 | `tokens` | 今日与本月合计、最近 24 个小时桶趋势、按模型与路由类型拆分的 Token 与成本 | 逐次调用明细账本（PostgreSQL `token_usage_log`，一次 LLM 调用一行）经一次 SQL 小时聚合派生；日界与小时截断按 UTC |
 | `cache` | 语义缓存命中率、命中/未命中次数与估算节省 Token | 语义缓存指标端口 |

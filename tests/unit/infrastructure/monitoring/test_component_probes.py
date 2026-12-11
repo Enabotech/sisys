@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import logging
 import time
 import weakref
 from typing import Any
@@ -178,7 +179,7 @@ class TestRabbitMQProbe:
 
 
 class TestRabbitMQProbeCloseShielding:
-    """连接关闭加屏蔽并显式保活：外层预算在关闭阶段触发时，关闭仍作为后台任务跑完."""
+    """连接关闭加屏蔽并显式保活：外层预算在关闭阶段触发时，关闭仍作为后台任务跑完（常驻进程）."""
 
     @staticmethod
     def _probe(connect: Any) -> RabbitMQComponentProbe:
@@ -247,6 +248,44 @@ class TestRabbitMQProbeCloseShielding:
                 break
             await asyncio.sleep(0.01)
         assert outcome == {"closed": True}
+        assert not component_probes_module._PENDING_CLOSE_TASKS
+
+    async def test_abandoned_close_failure_is_retrieved_and_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        """被外层预算遗弃的关闭任务随后抛错：异常被取回并留一条只含类名的 WARNING.
+
+        未取回的异常会在任务析构时经事件循环异常处理器输出「Task exception was never retrieved」
+        （带堆栈的 ERROR 级噪声——故障期每次探测一条）。以 WARNING 的有无判定，不依赖 GC 时机。
+        """
+        release = asyncio.Event()
+        handler_messages: list[str] = []
+        loop = asyncio.get_running_loop()
+        original_handler = loop.get_exception_handler()
+        loop.set_exception_handler(lambda _loop, context: handler_messages.append(str(context.get("message"))))
+
+        class _FailingCloseConnection:
+            async def close(self) -> None:
+                await release.wait()
+                raise RuntimeError("raw close detail")
+
+        try:
+            probe = self._probe(AsyncMock(return_value=_FailingCloseConnection()))
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(probe.probe(), timeout=0.02)
+
+            with caplog.at_level(logging.WARNING, logger="src.infrastructure.monitoring.component_probes"):
+                release.set()
+                for _ in range(200):
+                    if not component_probes_module._PENDING_CLOSE_TASKS:
+                        break
+                    await asyncio.sleep(0.01)
+        finally:
+            loop.set_exception_handler(original_handler)
+
+        warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+        assert len(warnings) == 1, "被遗弃的关闭任务失败应恰留一条 WARNING"
+        assert "RuntimeError" in warnings[0].getMessage()
+        assert "raw close detail" not in warnings[0].getMessage(), "留痕只含类名，不含异常消息"
+        assert handler_messages == [], "异常应已被取回——循环异常处理器不应收到「Task exception was never retrieved」"
         assert not component_probes_module._PENDING_CLOSE_TASKS
 
 

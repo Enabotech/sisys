@@ -1470,7 +1470,7 @@ def _expected_root_attributes(body: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in candidates if value is not None}
 
 
-@then("根片段属性与响应体的非空指标逐值一致而对空指标不写入")
+@then("根片段属性与响应体中可用段的指标逐值一致而对空指标与不可用段不写入")
 def verify_root_span_attributes(context: dict[str, Any]) -> None:
     """根片段属性集恰等于规格期望集（逐值相等；null 指标与不可用段的键不在属性中）.
 

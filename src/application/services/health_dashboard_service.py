@@ -14,7 +14,7 @@
 网络黑洞）按不可用降级（``error_code`` 为 ``UNCODED:TimeoutError``），快照在预算内返回；组件段豁免
 （逐探测已有超时权威），``events`` 段按子源计（两个 PostgreSQL 子源读共享同一截止时刻，进程内的异常
 计数子源不占预算——三子源各自容错）。
-评估读取的并发闸按事件循环分（同一循环内在途的构建共享一个——跨请求合计不超过 8 路）。
+评估读取的并发闸按事件循环分（同一循环内在途的构建共享一个——跨请求合计不超过 ``_EVALUATION_LOAD_CONCURRENCY`` 路）。
 查询面零副作用：不写业务存储、不发布事件、不代写 Gauge。
 
 端口版本：(v1.0.0)
@@ -89,7 +89,7 @@ _CLOCK_RESOLUTION = time.get_clock_info("monotonic").resolution
 #:      （模板池 20 下 N ≤ 2、代码缺省池 100 下 N ≤ 42）；
 #:   ② 调用方的时延预算——排队时延下界 ≈ 构建数 × 读取数 × RTT ÷ 闸（实测 make-span 高约两成）：
 #:      20 路并发 × 200 Agent × RTT 5ms 时约 1.56 秒，在 2 秒段预算内（闸 8 约 3.1 秒——约 35% 请求的
-#:      agents 段超时降级；RTT 超过约 6ms 时开始降级，形态可见、非静默）。
+#:      agents 段超时降级；RTT 超过约 6ms 时开始降级——公式保守值，实测起点在 RTT 7~8ms，形态可见、非静默）。
 #: 守护：单测的字面锁、两级连接预算不变量与时延侧算术不变量（闸值上调须重标实测放大系数）
 _EVALUATION_LOAD_CONCURRENCY = 16
 
@@ -464,15 +464,13 @@ class HealthDashboardService(HealthDashboardPort):
 
     @staticmethod
     async def _before(deadline: float, read: Coroutine[Any, Any, _T]) -> _T:
-        """在共享截止时刻之前完成一个读取（预算已耗尽则读不发起，直接超时）.
+        """在共享截止时刻之前完成一个读取（余量不超过一个时钟分辨率即读不发起、直接超时）.
 
-        余量不超过一个时钟分辨率即视为耗尽：事件循环的定时器可提前至多一个分辨率触发，粗时钟平台
-        （Windows 约 15.6ms）上「预算耗尽」后的余量是 0 ~ 15.6ms 的正数，交给 ``wait_for`` 会先启动读再取消。
+        余量先扣一个时钟分辨率再钳 0 交给 ``wait_for``：事件循环的定时器可提前至多一个分辨率触发，
+        粗时钟平台（Windows 约 15.6ms）上「预算耗尽」后的余量是 0 ~ 15.6ms 的正数，原样交给 ``wait_for``
+        会先启动读再取消；``timeout <= 0`` 分支不启动内层协程（协程以已关闭态结束）并抛 ``TimeoutError``。
         """
-        remaining = deadline - asyncio.get_running_loop().time()
-        if remaining <= _CLOCK_RESOLUTION:
-            read.close()  # 未启动的协程显式关闭——免得「never awaited」告警
-            raise TimeoutError
+        remaining = max(0.0, deadline - asyncio.get_running_loop().time() - _CLOCK_RESOLUTION)
         return await asyncio.wait_for(read, remaining)
 
     def _assemble(

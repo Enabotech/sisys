@@ -222,7 +222,7 @@ def _degraded(section: Any, **fields: Any) -> Any:
 class TestPortContract:
     """端口与常量."""
 
-    def test_min_samples_for_target_is_twenty(self) -> None:
+    def test_sample_threshold_constant_is_twenty(self) -> None:
         """样本下限字面锁：20（nearest-rank 的 P95 在 n ≤ 19 时恒等于最大值）."""
         assert MIN_SAMPLES_FOR_TARGET == 20
 

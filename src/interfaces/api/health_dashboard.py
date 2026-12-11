@@ -49,9 +49,7 @@ class ComponentsSectionResponse(_DtoResponse):
     items: list[ComponentProbeResultResponse] = Field(description="组件探测结果（全量装配下恒含六个条目，顺序固定）")
     available: bool = Field(description="段可用哨兵（本段恒为 true）")
     degraded: bool = Field(description="段降级哨兵（本段恒为 false）")
-    error_code: str | None = Field(
-        description="段降级时的异常码（领域异常写其码，其余写 UNCODED:<异常类名>——如数据段读取超时；未降级为 null）"
-    )
+    error_code: str | None = Field(description="段降级时的异常码（本段恒为 null——探测失败已转化为条目结果，该段不降级）")
 
 
 class AgentHealthResponse(_DtoResponse):

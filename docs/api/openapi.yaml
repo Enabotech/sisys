@@ -3341,7 +3341,7 @@ components:
           type:
             - string
             - "null"
-          description: 段降级时的异常码（领域异常写其码，其余写 UNCODED:<异常类名>——如数据段读取超时；未降级为 null）
+          description: 段降级时的异常码（本段恒为 null——探测失败已转化为条目结果，该段不降级）
     ComponentProbeResultResponse:
       type: object
       description: 单个基础设施组件的探测结果

@@ -169,7 +169,11 @@ _WIRING_CHECKLIST: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ),
     (
         "评估快照只读通道",
-        ((_SERVICE_UNIT, "def test_evaluation_scores_come_from_the_read_only_channel"),),
+        (
+            (_CONTRACT, "def test_resolved_service_holds_the_registered_port"),
+            (_SERVICE_UNIT, "def test_evaluation_scores_come_from_the_read_only_channel"),
+            (_ACCEPTANCE, "def verify_evaluated_agent_scores"),
+        ),
     ),
     (
         "health_dashboard_service / health_dashboard_use_case",
@@ -194,7 +198,7 @@ _WIRING_CHECKLIST: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
         "span 键注册",
         (
-            ("tests/unit/application/test_tracing_decorator.py", "HEALTH_DASHBOARD"),
+            ("tests/unit/application/test_tracing_decorator.py", "def test_health_dashboard_span_names_literal"),
             (_ACCEPTANCE, "def verify_child_span_attributes"),
         ),
     ),
