@@ -14,6 +14,8 @@
   可空 `anyOf`（取非 null 分支）与 `array.items` 后，对所有含 `properties` 的 object 节点逐层比较键集合
   （跳过 `additionalProperties` 字典与枚举 `$ref`）；响应码集合与 `security` 方案名不入对账域
   （运行时只声明 200 与 422——7-2 口径）
+- yaml ↔ 运行时的字段说明对账：响应 schema 族的属性位 `description` 两侧逐字一致（按属性位比较、不解引用；
+  schema 级说明与枚举组件定义不入对账域）
 - 运行时 `/api/v1/system` 族的端点必须有 yaml 契约（`/system/metrics` 无契约是 7-2-DF7 既有归宿）
 - 401/403 的错误体实例对 `DomainErrorResponse` 的 jsonschema 校验
 
@@ -197,6 +199,27 @@ def _dashboard_field_diffs(yaml_spec: dict[str, Any], runtime_spec: dict[str, An
     return diffs
 
 
+def _field_description_diffs(yaml_spec: dict[str, Any], runtime_spec: dict[str, Any]) -> list[str]:
+    """响应 schema 族的属性位 description 差集（yaml ↔ 运行时；空列表=一致）.
+
+    对账域限 `_RESPONSE_SCHEMA_NAMES` 的属性位——按属性位比较、不解引用（引用位的说明挂在被引用 schema 上，
+    由 Pydantic 自类 docstring 生成、带句末句号；枚举组件定义仅运行时有——都不入对账域）。族外 schema 不入
+    对账域（yaml 手写更全，两侧本就不同）。
+    """
+    diffs: list[str] = []
+    yaml_schemas = yaml_spec["components"]["schemas"]
+    runtime_schemas = runtime_spec["components"]["schemas"]
+    for name in _RESPONSE_SCHEMA_NAMES:
+        yaml_properties = yaml_schemas.get(name, {}).get("properties", {})
+        runtime_properties = runtime_schemas.get(name, {}).get("properties", {})
+        for field in sorted(set(yaml_properties) | set(runtime_properties)):
+            yaml_description = str(yaml_properties.get(field, {}).get("description", ""))
+            runtime_description = str(runtime_properties.get(field, {}).get("description", ""))
+            if yaml_description != runtime_description:
+                diffs.append(f"{name}.{field}: yaml={yaml_description!r} 运行时={runtime_description!r}")
+    return diffs
+
+
 class TestDashboardOpenApiSpec:
     """yaml 维度：规范有效、路径与响应引用、响应模型族、既有系统条目零改动."""
 
@@ -353,6 +376,46 @@ class TestDashboardRuntimeReconciliation:
         """`/system/dashboard`：方法集与 `200` 响应 schema 的字段名集合（递归）与运行时一致."""
         diffs = _dashboard_field_diffs(_spec(), runtime_spec)
         assert not diffs, f"/system/dashboard 文档↔实现结构漂移: {diffs}"
+
+    def test_description_reconciler_discriminates_one_sided_edit(self) -> None:
+        """对账器自检：只改一侧的属性位说明即被抓出；schema 级说明的句末句号与引用位（两侧都无说明）不入对账域."""
+        base: dict[str, Any] = {
+            "components": {
+                "schemas": {
+                    "HealthDashboardResponse": {
+                        "type": "object",
+                        "properties": {"status": {"$ref": "#/components/schemas/HealthStatus", "description": "结论"}},
+                    },
+                    "AgentsSectionResponse": {
+                        "type": "object",
+                        "description": "Agent 段",
+                        "properties": {"failed_count": {"type": "integer", "description": "failed 数"}},
+                    },
+                }
+            }
+        }
+
+        def _runtime() -> dict[str, Any]:
+            sample = copy.deepcopy(base)
+            # schema 级说明差一个句末句号（Pydantic 自类 docstring 生成）；引用位的引用名两侧不同
+            sample["components"]["schemas"]["AgentsSectionResponse"]["description"] = "Agent 段."
+            sample["components"]["schemas"]["HealthDashboardResponse"]["properties"]["status"]["$ref"] = (
+                "#/components/schemas/HealthStatusRuntime"
+            )
+            return sample
+
+        assert _field_description_diffs(base, _runtime()) == []
+
+        one_sided = _runtime()
+        one_sided["components"]["schemas"]["AgentsSectionResponse"]["properties"]["failed_count"]["description"] = "失败数"
+        assert _field_description_diffs(base, one_sided) == [
+            "AgentsSectionResponse.failed_count: yaml='failed 数' 运行时='失败数'"
+        ]
+
+    def test_field_descriptions_match_runtime(self, runtime_spec: dict[str, Any]) -> None:
+        """`/system/dashboard` 响应 schema 族的属性位 description 在 yaml 与运行时两侧逐字一致（防手改一侧）."""
+        diffs = _field_description_diffs(_spec(), runtime_spec)
+        assert not diffs, f"/system/dashboard 文档↔实现字段说明漂移: {diffs}"
 
     def test_runtime_system_family_only_gains_dashboard(self, runtime_spec: dict[str, Any]) -> None:
         """运行时 `/api/v1/system` 族的路径集合只多出 dashboard；族内端点必须有 yaml 契约

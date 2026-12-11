@@ -156,8 +156,8 @@ class RedisAgentRepository(AgentRepository):
             limit: 返回的有效 Agent 数上限（1..1000 的整数，bool 排除）
 
         Returns:
-            Agent 实体列表（顺序不约定）；单条损坏跳过并记警告（损坏含反序列化抛错与自由文本字段
-            类型漂移；日志只含键与异常类名，不含原始 JSON），``hget`` 得 None 视为键已过期、静默跳过
+            Agent 实体列表（顺序不约定）；单条损坏跳过并记警告（损坏含反序列化抛错、自由文本字段
+            类型漂移与无时区时间戳；日志只含键与异常类名，不含原始 JSON），``hget`` 得 None 视为键已过期、静默跳过
 
         Raises:
             EntityValidationError: limit 越界（EXCEPTION_242）
@@ -204,9 +204,10 @@ class RedisAgentRepository(AgentRepository):
     def _decode_agent_state(cls, key: str, raw: str | bytes) -> Agent | None:
         """Hash 原始值 → 实体；损坏条目留痕并返回 None（枚举跳过——不因一条坏数据让整段失败）.
 
-        损坏含两类：反序列化抛错（JSON 不可解析、UUID / 枚举 / 时刻非法），以及自由文本字段类型漂移
-        （``name`` / ``description`` / ``failure_reason`` 非 str——``Agent`` 不校验这三个字段的类型，
-        漂移条目会以违约实体穿出，消费方要到序列化边界才失败）。日志只含键与异常类名。
+        损坏含两类：反序列化抛错（JSON 不可解析、UUID / 枚举 / 时刻非法），以及类型漂移——自由文本字段
+        非 str（``name`` / ``description`` / ``failure_reason``）或时间戳无时区（``created_at`` / ``updated_at``；
+        写入口径是带时区时刻的 ``isoformat()``）。``Agent`` 不校验这些字段：``name`` 非 str 的条目要到读侧
+        模型的字符串校验处才令整个响应失败，无时区时间戳与正常条目混排时排序键不可比。日志只含键与异常类名。
 
         Args:
             key: Redis 键（留痕用）
@@ -220,7 +221,8 @@ class RedisAgentRepository(AgentRepository):
         except Exception as exc:
             logger.warning("Agent 状态损坏，枚举跳过: key=%s error=%s", key, type(exc).__name__)
             return None
-        if not all(isinstance(text, str) for text in (agent.name, agent.description, agent.failure_reason)):
+        text_drifted = not all(isinstance(text, str) for text in (agent.name, agent.description, agent.failure_reason))
+        if text_drifted or agent.created_at.tzinfo is None or agent.updated_at.tzinfo is None:
             logger.warning("Agent 状态损坏，枚举跳过: key=%s error=%s", key, "TypeError")
             return None
         return agent

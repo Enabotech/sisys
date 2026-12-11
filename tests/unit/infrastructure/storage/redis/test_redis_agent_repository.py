@@ -582,16 +582,23 @@ class TestListAll:
 
     @pytest.mark.parametrize(
         ("field", "value"),
-        [("name", None), ("description", 123), ("failure_reason", None)],
-        ids=["name-null", "description-int", "failure_reason-null"],
+        [
+            ("name", None),
+            ("description", 123),
+            ("failure_reason", None),
+            ("updated_at", "2026-12-10T09:30:00"),
+            ("created_at", "2026-12-10T09:30:00"),
+        ],
+        ids=["name-null", "description-int", "failure_reason-null", "updated_at-naive", "created_at-naive"],
     )
-    async def test_entry_with_type_drifted_text_field_is_skipped_as_damaged(
+    async def test_entry_with_type_drifted_field_is_skipped_as_damaged(
         self, field: str, value: Any, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """自由文本字段类型漂移（name / description / failure_reason 非 str）按损坏跳过，且不占 limit 名额.
+        """类型漂移（自由文本字段非 str、时间戳无时区）按损坏跳过，且不占 limit 名额.
 
-        ``Agent`` 实体不校验这三个字段的类型——漂移条目若穿出，要到响应模型的字符串校验处才令整个仪表盘
-        422（违背「不因一条坏数据让整段失败」）。日志只含键与异常类名。
+        ``Agent`` 实体不校验这些字段——漂移条目若穿出：``name`` 非 str 要到响应模型的字符串校验处才令整个
+        仪表盘 422；无时区时间戳与正常条目混排时排序键不可比、单条时 DTO 的带时区守卫抛 242——都令
+        ``agents`` 整段降级（违背「不因一条坏数据让整段失败」）。日志只含键与异常类名。
         """
         from src.infrastructure.utils import json_dumps, json_loads
 

@@ -37,6 +37,9 @@ _SECTION_NAMES: tuple[str, ...] = ("components", "agents", "latency", "tokens", 
 
 _JSON_FORMAT = OutputFormat.JSON.value
 
+#: 摘要里空列表的占位——可见单元格（取值域是组件名与「段名=码」，不可能等于它）
+_EMPTY_LIST = "-"
+
 
 def run_health(*, fmt: str, resolve: Callable[[str], Any]) -> int:
     """执行系统健康命令（六组件的实时健康）.
@@ -98,20 +101,28 @@ def _component_row(item: ComponentProbeResult) -> dict[str, Any]:
 
 
 def _summary(snapshot: dict[str, Any]) -> dict[str, Any]:
-    """快照的 JSON 形态 → 扁平摘要字典（键与 JSON 同源；段或子源不可用时数值取 None，不冒充 0）."""
+    """快照的 JSON 形态 → 扁平摘要字典（键与 JSON 同源）.
+
+    空列表以 ``-`` 占位（表格格式化器会剪掉空串值的分隔符——行上只剩键名，形似截断）；段或子源不可用时
+    数值取 None，不冒充 0。``agents_failed`` 是「存在 failed Agent → degraded」规则的输入——摘要据此可判读。
+    """
     outbox = snapshot["events"]["outbox"]
     tokens = snapshot["tokens"]
+    agents_usable = snapshot["agents"]["available"]
     return {
         "status": snapshot["status"],
         "generated_at": snapshot["generated_at"],
         "build_degraded": snapshot["build_degraded"],
         "degraded_sections": ",".join(
             f"{name}={snapshot[name]['error_code']}" for name in _SECTION_NAMES if snapshot[name]["degraded"]
-        ),
+        )
+        or _EMPTY_LIST,
         "unhealthy_components": ",".join(
             item["name"] for item in snapshot["components"]["items"] if item["status"] != "healthy"
-        ),
-        "active_sessions": snapshot["agents"]["active_sessions"] if snapshot["agents"]["available"] else None,
+        )
+        or _EMPTY_LIST,
+        "active_sessions": snapshot["agents"]["active_sessions"] if agents_usable else None,
+        "agents_failed": snapshot["agents"]["failed_count"] if agents_usable else None,
         "today_total_tokens": tokens["today"]["total_tokens"] if tokens["available"] else None,
         "today_cost_cny": tokens["today"]["cost_cny"] if tokens["available"] else None,
         "outbox_pending": None if outbox is None else outbox["counts_by_status"].get("pending", 0),

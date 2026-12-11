@@ -4,8 +4,9 @@
 - ``system health``：``table`` 与 ``pretty`` 输出六组件行（首列为组件名）；``json`` 载荷为快照的 ``components`` 段
   且可被响应模型的该字段反向校验
 - ``system monitor``：三种格式各退出 0；``json`` 是完整快照——与 HTTP 面**解析后深度相等**（响应模型的
-  ``model_dump(mode="json")``）；``table`` 与 ``pretty`` 输出扁平摘要行（11 个冻结键）
-- 摘要取值：降级段与空子源取 ``None``（不冒充 0）；降级段与不健康组件以逗号分隔字符串给出
+  ``model_dump(mode="json")``）；``table`` 与 ``pretty`` 输出扁平摘要行（12 个冻结键）
+- 摘要取值：降级段与空子源取 ``None``（不冒充 0）；降级段与不健康组件以逗号分隔字符串给出，空列表占位 ``-``
+  （表格格式化器会剪掉空串值的分隔符——行上只剩键名）；``agents_failed`` 给出「存在 failed Agent」规则的输入
 - 7-1 短路契约：``--dry-run`` 声明消费 ``health_dashboard_use_case``、``--mock`` 带 ``"mock": true``，
   二者 stub 解析器零调用；``--format`` 非法值退出码 2；查询命令退出码恒 0；领域异常向上传播
 
@@ -55,6 +56,7 @@ _SUMMARY_KEYS = (
     "degraded_sections",
     "unhealthy_components",
     "active_sessions",
+    "agents_failed",
     "today_total_tokens",
     "today_cost_cny",
     "outbox_pending",
@@ -181,7 +183,8 @@ def _http_payload(dashboard: HealthDashboard) -> dict[str, Any]:
 def _table_rows(output: str) -> list[list[str]]:
     """表格输出的单元格矩阵（按 `` | `` 切分并去首尾空白；跳过空行）.
 
-    表格格式化器会修剪行尾空白与悬挂分隔符——值为空字符串的行只剩键名，按表头列数补空单元格。
+    表格格式化器会修剪行尾空白与悬挂分隔符——值为空字符串的行只剩键名，按表头列数补空单元格
+    （摘要的空列表占位已改为 ``-``，不再落进这条补偿）。
     """
     lines = [line for line in output.splitlines() if line.strip()]
     if not lines:
@@ -343,7 +346,7 @@ class TestSystemMonitorCommand:
             assert absent not in result.stdout, f"摘要不应含进程本地指标 {absent!r}: {result.output}"
 
     def test_summary_values_on_a_healthy_snapshot(self) -> None:
-        """摘要取值：状态、生成时刻、降级段与不健康组件为空串、活跃会话、今日用量、发件箱积压."""
+        """摘要取值：状态、生成时刻、降级段与不健康组件为 ``-``（空列表）、活跃会话与 failed 数、今日用量、发件箱积压."""
         app, _ = _build_app(_StubUseCase(_snapshot()))
 
         result = runner.invoke(app, ["monitor", "--format", "json"])
@@ -355,14 +358,35 @@ class TestSystemMonitorCommand:
         assert summary["status"] == "degraded"
         assert summary["generated_at"] == "2026-12-10T09:30:00Z"
         assert summary["build_degraded"] == "False"
-        assert summary["degraded_sections"] == ""
-        assert summary["unhealthy_components"] == ""
+        assert summary["degraded_sections"] == "-"
+        assert summary["unhealthy_components"] == "-"
         assert summary["active_sessions"] == "2"
+        assert summary["agents_failed"] == "0"
         assert summary["today_total_tokens"] == "150"
         assert summary["today_cost_cny"] == "0.5"
         assert summary["outbox_pending"] == "127"
         assert summary["outbox_oldest_pending_age_seconds"] == "4321.5"
         assert summary["dead_letters_pending"] == "3"
+
+    def test_empty_lists_render_as_a_dash_cell(self) -> None:
+        """空列表占位 ``-`` 在表格里是可见单元格：行以 ``| -`` 结尾（空串占位会被格式化器剪成只剩键名）."""
+        app, _ = _build_app(_StubUseCase(_snapshot()))
+
+        output = runner.invoke(app, ["monitor", "--format", "table"]).stdout
+
+        for key in ("degraded_sections", "unhealthy_components"):
+            line = next(row for row in output.splitlines() if row.startswith(key))
+            assert line.rstrip().endswith("| -"), f"{key} 行应以可见的 `-` 单元格结尾: {line!r}"
+
+    def test_summary_reports_failed_agents(self) -> None:
+        """``agents_failed`` 给出 failed Agent 数（「存在 failed Agent → degraded」规则的输入）."""
+        snapshot = _snapshot()
+        object.__setattr__(snapshot.agents, "failed_count", 3)
+        app, _ = _build_app(_StubUseCase(snapshot))
+
+        summary = {row[0]: row[1] for row in _table_rows(runner.invoke(app, ["monitor", "--format", "table"]).stdout)[1:]}
+
+        assert summary["agents_failed"] == "3"
 
     def test_summary_values_on_a_degraded_snapshot(self) -> None:
         """降级快照：降级段形如「段名=码」、不健康组件以逗号分隔、段或子源不可用时数值取 None（不冒充 0）."""
@@ -376,6 +400,7 @@ class TestSystemMonitorCommand:
         assert summary["degraded_sections"] == "agents=EXCEPTION_103,events=EXCEPTION_103"
         assert summary["unhealthy_components"] == "rabbitmq"
         assert summary["active_sessions"] == "None"
+        assert summary["agents_failed"] == "None"
         assert summary["outbox_pending"] == "None"
         assert summary["outbox_oldest_pending_age_seconds"] == "None"
         assert summary["dead_letters_pending"] == "3"

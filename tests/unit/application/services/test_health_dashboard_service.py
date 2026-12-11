@@ -1319,6 +1319,22 @@ class TestSectionTimeBudget:
         assert started == []
         assert inspect.getcoroutinestate(read) == inspect.CORO_CLOSED, "未发起的协程应已关闭"
 
+    def test_remaining_budget_keeps_the_full_margin_above_one_clock_resolution(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """余量大于一个时钟分辨率时取满余量（不减一个分辨率）；不超过则取 0.
+
+        事件循环的定时器可提前至多一个分辨率触发——减掉一个分辨率后落在 (0, RES) 的正超时仍会抢在读任务
+        首步之前触发，粗时钟平台上「先启动再取消」的窗口由 (RES, RES+δ) 扩成 (RES, 2×RES)。
+        """
+        monkeypatch.setattr(service_module, "_CLOCK_RESOLUTION", 0.05)
+
+        budget = HealthDashboardService._remaining_budget(deadline=1000.08, now=1000.0)
+
+        assert budget > service_module._CLOCK_RESOLUTION, "余量 0.08（介于一个与两个分辨率之间）应取满"
+        assert budget == pytest.approx(0.08)
+        assert HealthDashboardService._remaining_budget(deadline=1000.05, now=1000.0) == 0.0
+        assert HealthDashboardService._remaining_budget(deadline=1000.0, now=1000.0) == 0.0
+        assert HealthDashboardService._remaining_budget(deadline=999.0, now=1000.0) == 0.0
+
 
 # ===================================================================
 # Task 6C：Agent 段

@@ -3462,22 +3462,22 @@ components:
           type:
             - number
             - "null"
-          description: 最近一次评估的综合分数（无评估记录时为 null）
+          description: 最近一次评估的综合分数（无评估记录、或该 Agent 的评估快照读取失败 / 损坏时为 null）
         hallucination_score:
           type:
             - number
             - "null"
-          description: 最近一次评估的幻觉分数（无评估记录时为 null）
+          description: 最近一次评估的幻觉分数（无评估记录、或该 Agent 的评估快照读取失败 / 损坏时为 null）
         context_relevance:
           type:
             - number
             - "null"
-          description: 最近一次评估的上下文相关性（无评估记录时为 null）
+          description: 最近一次评估的上下文相关性（无评估记录、或该 Agent 的评估快照读取失败 / 损坏时为 null）
         confidence_accuracy:
           type:
             - number
             - "null"
-          description: 最近一次评估的置信度校准（无评估记录时为 null）
+          description: 最近一次评估的置信度校准（无评估记录、或该 Agent 的评估快照读取失败 / 损坏时为 null）
     LatencySectionResponse:
       type: object
       description: 检索延迟段（进程内滑动窗口——本进程状态）
@@ -3571,11 +3571,13 @@ components:
       properties:
         today:
           $ref: '#/components/schemas/TokenUsageTotalsResponse'
+          description: 今日窗口合计（段不可用时为空态零值占位、不是观测量）
         month:
           $ref: '#/components/schemas/TokenUsageTotalsResponse'
+          description: 本月窗口合计（段不可用时为空态零值占位、不是观测量）
         trend:
           type: array
-          description: 最近 24 个小时桶的 Token 消耗趋势（按小时升序，无数据的小时补 0）
+          description: 最近 24 个小时桶的 Token 消耗趋势（按小时升序，无数据的小时补 0；段不可用时为 24 个零桶占位、不是观测量）
           items:
             $ref: '#/components/schemas/TokenTrendPointResponse'
         by_model:
@@ -3597,7 +3599,7 @@ components:
           description: 趋势窗口起点（最近 24 个小时桶的首桶起点，UTC）
         available:
           type: boolean
-          description: 段可用哨兵
+          description: 段可用哨兵（为 false 时本段数值均为空态零值占位、不是观测量）
         degraded:
           type: boolean
           description: 段降级哨兵
@@ -3699,19 +3701,19 @@ components:
       properties:
         hit_rate:
           type: number
-          description: 缓存命中率（0.0~1.0，本进程）
+          description: 缓存命中率（0.0~1.0，本进程；段不可用时为 0.0 占位）
         hits:
           type: integer
-          description: 缓存命中次数（本进程）
+          description: 缓存命中次数（本进程；段不可用时为 0 占位）
         misses:
           type: integer
-          description: 缓存未命中次数（本进程）
+          description: 缓存未命中次数（本进程；段不可用时为 0 占位）
         estimated_tokens_saved:
           type: integer
-          description: 估算节省的 Token 数（本进程；定义即估算的派生值）
+          description: 估算节省的 Token 数（本进程；定义即估算的派生值；段不可用时为 0 占位）
         available:
           type: boolean
-          description: 段可用哨兵
+          description: 段可用哨兵（为 false 时本段数值均为空态零值占位、不是观测量）
         degraded:
           type: boolean
           description: 段降级哨兵
@@ -3766,14 +3768,14 @@ components:
       properties:
         counts_by_status:
           type: object
-          description: 发件箱各状态的行数（只含实际出现的状态键——取值用缺省 0）
+          description: 发件箱各状态的行数（只含实际出现的状态键——取值用缺省 0）；降级推导只看 pending 的最老年龄——failed / archived 展示计数但不设降级规则
           additionalProperties:
             type: integer
         oldest_pending_age_seconds:
           type:
             - number
             - "null"
-          description: 最老待发布行的年龄（秒）；无待发布行时为 null
+          description: 最老待发布行的年龄（秒）；无待发布行时为 null；超过 outbox_stale_seconds（缺省 300 秒）即令系统状态降级
     ExceptionCountsResponse:
       type: object
       description: 进程启动以来的异常计数（本进程）
@@ -3787,7 +3789,7 @@ components:
           description: 已记录的异常总数（本进程；含 401/403/404/429 等客户端拒绝类）
         server_errors:
           type: integer
-          description: 服务端错误码集合内的异常之和（本进程；5xx 口径——判读以此为准）
+          description: 属于服务端错误码集合的领域异常之和（本进程）——未编码的未预期异常与框架请求校验异常归入 UNCODED、不计入；判读以此为准
         by_code:
           type: object
           description: 按领域异常码聚合的计数（本进程；无异常码的归入 UNCODED）

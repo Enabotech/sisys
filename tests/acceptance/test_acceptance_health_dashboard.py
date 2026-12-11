@@ -100,6 +100,7 @@ _CLI_SUMMARY_KEYS: tuple[str, ...] = (
     "degraded_sections",
     "unhealthy_components",
     "active_sessions",
+    "agents_failed",
     "today_total_tokens",
     "today_cost_cny",
     "outbox_pending",

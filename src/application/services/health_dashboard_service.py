@@ -27,12 +27,12 @@ import logging
 import math
 import time
 import weakref
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
-from src.application.ports.agent_checkpoint import EVALUATION_SESSION_PREFIX, CheckpointWithEvaluation
+from src.application.ports.agent_checkpoint import EVALUATION_SESSION_PREFIX, CheckpointWithEvaluation, EvaluationCheckpoint
 from src.application.ports.agent_tracing import AgentTracingPort, SpanAttributeKeys, SpanAttributeValue, SpanNames
 from src.application.ports.cache_metrics_port import CacheMetricsPort
 from src.application.ports.exception_metrics_port import ExceptionMetricsPort
@@ -86,7 +86,8 @@ _CLOCK_RESOLUTION = time.get_clock_info("monotonic").resolution
 #:   ① 被保护资源的预算——Redis 连接池非阻塞、超限即抛，评估读超限会被快照存储吞成 None 分数（段仍可用）：
 #:      单次构建 = 闸 + 组件探测 PING 1 + Agent 枚举 SCAN 1，须落在仓内部署模板的池上限内
 #:      （``deploy/redis/.env.example`` 的 20）——16 + 2 = 18；N 路并发满载须 ``2N + 闸 ≤ 池上限``
-#:      （模板池 20 下 N ≤ 2、代码缺省池 100 下 N ≤ 42）；
+#:      （模板池 20 下 N ≤ 2、代码缺省池 100 下 N ≤ 42；该模板当前未被任何 compose 引用——不变量锚的是
+#:      仓内文档化的最保守池口径，应用的实际池上限以运行环境为准）；
 #:   ② 调用方的时延预算——排队时延下界 ≈ 构建数 × 读取数 × RTT ÷ 闸（实测 make-span 高约两成）：
 #:      20 路并发 × 200 Agent × RTT 5ms 时约 1.56 秒，在 2 秒段预算内（闸 8 约 3.1 秒——约 35% 请求的
 #:      agents 段超时降级；RTT 超过约 6ms 时开始降级——公式保守值，实测起点在 RTT 7~8ms，形态可见、非静默）。
@@ -463,15 +464,26 @@ class HealthDashboardService(HealthDashboardPort):
         return await asyncio.wait_for(read, timeout)
 
     @staticmethod
-    async def _before(deadline: float, read: Coroutine[Any, Any, _T]) -> _T:
+    def _remaining_budget(deadline: float, now: float) -> float:
+        """共享截止时刻的剩余预算：余量不超过一个时钟分辨率取 0（读不发起），否则取满余量.
+
+        事件循环的定时器可提前至多一个时钟分辨率触发——若把余量减去一个分辨率再交给 ``wait_for``，落在
+        (0, RES) 的正超时仍会抢在读任务首步之前触发，粗时钟平台（Windows 约 15.6ms）上「先启动再取消」的
+        窗口反而由 (RES, RES+δ) 扩成 (RES, 2×RES)；按阈值钳 0 则「不发起读」的判据恰是「余量不超过一个
+        分辨率」，大于阈值时读至少跑满「余量 − 一个分辨率」。
+        """
+        remaining = deadline - now
+        return remaining if remaining > _CLOCK_RESOLUTION else 0.0
+
+    @staticmethod
+    async def _before(deadline: float, read: Awaitable[_T]) -> _T:
         """在共享截止时刻之前完成一个读取（余量不超过一个时钟分辨率即读不发起、直接超时）.
 
-        余量先扣一个时钟分辨率再钳 0 交给 ``wait_for``：事件循环的定时器可提前至多一个分辨率触发，
-        粗时钟平台（Windows 约 15.6ms）上「预算耗尽」后的余量是 0 ~ 15.6ms 的正数，原样交给 ``wait_for``
-        会先启动读再取消；``timeout <= 0`` 分支不启动内层协程（协程以已关闭态结束）并抛 ``TimeoutError``。
+        ``timeout <= 0`` 分支不启动内层协程（协程以已关闭态结束）并抛 ``TimeoutError``——超时由 asyncio
+        发出，口径与预算内超时同为 ``UNCODED:TimeoutError``。取值规则见 ``_remaining_budget``。
         """
-        remaining = max(0.0, deadline - asyncio.get_running_loop().time() - _CLOCK_RESOLUTION)
-        return await asyncio.wait_for(read, remaining)
+        now = asyncio.get_running_loop().time()
+        return await asyncio.wait_for(read, HealthDashboardService._remaining_budget(deadline, now))
 
     def _assemble(
         self,
@@ -598,7 +610,7 @@ class HealthDashboardService(HealthDashboardPort):
             error_code=None,
         )
 
-    def _agent_health(self, agent: Agent, latest: Any) -> AgentHealth:
+    def _agent_health(self, agent: Agent, latest: EvaluationCheckpoint | None) -> AgentHealth:
         """实体 → 条目（failed 判 unhealthy；四个评估分数取最近一次评估）."""
         return AgentHealth(
             agent_id=str(agent.agent_id),
@@ -614,7 +626,7 @@ class HealthDashboardService(HealthDashboardPort):
             confidence_accuracy=latest.confidence_accuracy if latest is not None else None,
         )
 
-    async def _load_latest_evaluations(self, agents: Sequence[Agent]) -> list[Any]:
+    async def _load_latest_evaluations(self, agents: Sequence[Agent]) -> list[EvaluationCheckpoint | None]:
         """有界并发读取各 Agent 的最近一次评估记录（单 Agent 失败或快照损坏按无评估处理）.
 
         并发闸按事件循环分（进程级）——同循环内并发构建的评估读取合计不超过 ``_EVALUATION_LOAD_CONCURRENCY`` 路；
@@ -625,9 +637,10 @@ class HealthDashboardService(HealthDashboardPort):
             *(self._load_latest_evaluation(agent, gate) for agent in agents), return_exceptions=True
         )
         _raise_if_base_exception(results)
-        return list(results)
+        # gather 的返回注解是 list[Any]：扫描后列表里只有成功值与按无评估处理的 None
+        return cast(list[EvaluationCheckpoint | None], results)
 
-    async def _load_latest_evaluation(self, agent: Agent, gate: asyncio.Semaphore) -> Any:
+    async def _load_latest_evaluation(self, agent: Agent, gate: asyncio.Semaphore) -> EvaluationCheckpoint | None:
         """读取一个 Agent 的最近一次评估（只读通道：load + from_snapshot，不调用恢复式接口）."""
         try:
             async with gate:

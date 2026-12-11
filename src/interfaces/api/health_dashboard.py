@@ -62,10 +62,18 @@ class AgentHealthResponse(_DtoResponse):
     health: HealthStatus = Field(description="Agent 健康状态——failed 为 unhealthy，其余为 healthy")
     failure_reason: str = Field(description="失败原因（无失败原因为空串）")
     updated_at: datetime = Field(description="Agent 状态最近更新时刻（UTC，ISO 8601）")
-    overall_score: float | None = Field(description="最近一次评估的综合分数（无评估记录时为 null）")
-    hallucination_score: float | None = Field(description="最近一次评估的幻觉分数（无评估记录时为 null）")
-    context_relevance: float | None = Field(description="最近一次评估的上下文相关性（无评估记录时为 null）")
-    confidence_accuracy: float | None = Field(description="最近一次评估的置信度校准（无评估记录时为 null）")
+    overall_score: float | None = Field(
+        description="最近一次评估的综合分数（无评估记录、或该 Agent 的评估快照读取失败 / 损坏时为 null）"
+    )
+    hallucination_score: float | None = Field(
+        description="最近一次评估的幻觉分数（无评估记录、或该 Agent 的评估快照读取失败 / 损坏时为 null）"
+    )
+    context_relevance: float | None = Field(
+        description="最近一次评估的上下文相关性（无评估记录、或该 Agent 的评估快照读取失败 / 损坏时为 null）"
+    )
+    confidence_accuracy: float | None = Field(
+        description="最近一次评估的置信度校准（无评估记录、或该 Agent 的评估快照读取失败 / 损坏时为 null）"
+    )
 
 
 class AgentsSectionResponse(_DtoResponse):
@@ -144,16 +152,16 @@ class ModelTokenUsageResponse(_DtoResponse):
 class TokenUsageSectionResponse(_DtoResponse):
     """Token 消耗与成本段（逐次调用明细账本经 SQL 聚合派生；日界与小时截断按 UTC）."""
 
-    today: TokenUsageTotalsResponse
-    month: TokenUsageTotalsResponse
+    today: TokenUsageTotalsResponse = Field(description="今日窗口合计（段不可用时为空态零值占位、不是观测量）")
+    month: TokenUsageTotalsResponse = Field(description="本月窗口合计（段不可用时为空态零值占位、不是观测量）")
     trend: list[TokenTrendPointResponse] = Field(
-        description="最近 24 个小时桶的 Token 消耗趋势（按小时升序，无数据的小时补 0）"
+        description="最近 24 个小时桶的 Token 消耗趋势（按小时升序，无数据的小时补 0；段不可用时为 24 个零桶占位、不是观测量）"
     )
     by_model: list[ModelTokenUsageResponse] = Field(description="本月窗口按模型与路由类型拆分的用量（段降级时为空数组）")
     today_start: datetime = Field(description="今日窗口起点（UTC 日界）")
     month_start: datetime = Field(description="本月窗口起点（UTC 日界）")
     trend_start: datetime = Field(description="趋势窗口起点（最近 24 个小时桶的首桶起点，UTC）")
-    available: bool = Field(description="段可用哨兵")
+    available: bool = Field(description="段可用哨兵（为 false 时本段数值均为空态零值占位、不是观测量）")
     degraded: bool = Field(description="段降级哨兵")
     error_code: str | None = Field(
         description="段降级时的异常码（领域异常写其码，其余写 UNCODED:<异常类名>——如数据段读取超时；未降级为 null）"
@@ -163,11 +171,11 @@ class TokenUsageSectionResponse(_DtoResponse):
 class CacheSectionResponse(_DtoResponse):
     """语义缓存段（本进程状态）."""
 
-    hit_rate: float = Field(description="缓存命中率（0.0~1.0，本进程）")
-    hits: int = Field(description="缓存命中次数（本进程）")
-    misses: int = Field(description="缓存未命中次数（本进程）")
-    estimated_tokens_saved: int = Field(description="估算节省的 Token 数（本进程；定义即估算的派生值）")
-    available: bool = Field(description="段可用哨兵")
+    hit_rate: float = Field(description="缓存命中率（0.0~1.0，本进程；段不可用时为 0.0 占位）")
+    hits: int = Field(description="缓存命中次数（本进程；段不可用时为 0 占位）")
+    misses: int = Field(description="缓存未命中次数（本进程；段不可用时为 0 占位）")
+    estimated_tokens_saved: int = Field(description="估算节省的 Token 数（本进程；定义即估算的派生值；段不可用时为 0 占位）")
+    available: bool = Field(description="段可用哨兵（为 false 时本段数值均为空态零值占位、不是观测量）")
     degraded: bool = Field(description="段降级哨兵")
     error_code: str | None = Field(
         description="段降级时的异常码（领域异常写其码，其余写 UNCODED:<异常类名>——如数据段读取超时；未降级为 null）"
@@ -177,15 +185,27 @@ class CacheSectionResponse(_DtoResponse):
 class OutboxBacklogResponse(_DtoResponse):
     """发件箱积压."""
 
-    counts_by_status: dict[str, int] = Field(description="发件箱各状态的行数（只含实际出现的状态键——取值用缺省 0）")
-    oldest_pending_age_seconds: float | None = Field(description="最老待发布行的年龄（秒）；无待发布行时为 null")
+    counts_by_status: dict[str, int] = Field(
+        description=(
+            "发件箱各状态的行数（只含实际出现的状态键——取值用缺省 0）；"
+            "降级推导只看 pending 的最老年龄——failed / archived 展示计数但不设降级规则"
+        )
+    )
+    oldest_pending_age_seconds: float | None = Field(
+        description="最老待发布行的年龄（秒）；无待发布行时为 null；超过 outbox_stale_seconds（缺省 300 秒）即令系统状态降级"
+    )
 
 
 class ExceptionCountsResponse(_DtoResponse):
     """进程启动以来的异常计数（本进程）."""
 
     total: int = Field(description="已记录的异常总数（本进程；含 401/403/404/429 等客户端拒绝类）")
-    server_errors: int = Field(description="服务端错误码集合内的异常之和（本进程；5xx 口径——判读以此为准）")
+    server_errors: int = Field(
+        description=(
+            "属于服务端错误码集合的领域异常之和（本进程）——"
+            "未编码的未预期异常与框架请求校验异常归入 UNCODED、不计入；判读以此为准"
+        )
+    )
     by_code: dict[str, int] = Field(description="按领域异常码聚合的计数（本进程；无异常码的归入 UNCODED）")
 
 
