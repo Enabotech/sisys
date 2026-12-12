@@ -28,7 +28,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-03-11
-last_updated: 2026-12-11  # Story 7-4 代码审查五轮收敛（76 项修复落码、CI 7/7 绿；Status 保持 review，待用户裁定 D1 / D2 后转 done）
+last_updated: 2026-12-12  # Story 7-4 代码审查五轮收敛后用户裁定 D1 维持 / D2 追认，Status 转 done
 project: sisys
 project_key: NOKEY
 tracking_system: file-system
@@ -196,7 +196,7 @@ development_status:
   7-1-cli-command-interface: done
   7-2-rest-api-interface: done
   7-3-api-gateway-unified-entry: done  # API Gateway 统一入口（2026-12-08 代码审查五轮收敛：42 条修复落码；AC-12 实机验收已通过）
-  7-4-health-dashboard: in-progress  # 健康度仪表盘（2026-12-11 dev-story 实施完成；代码审查五轮收敛——76 项修复落码、CI 7/7 绿、dev 镜像 cb2b5273；故事 Status=review：待用户裁定 D1（archived 是否参与降级推导，台账 7-4-DF6）与 D2（追认 Round 4 的审查新增）后转 done）
+  7-4-health-dashboard: done  # 健康度仪表盘（2026-12-12 代码审查五轮收敛后用户裁定 D1 维持 / D2 追认，Status=done：76 项修复落码、CI 7/7 绿、dev 镜像 cb2b5273）
   7-5-accessibility-design-wcag: backlog
   7-6-api-contract-testing-openapi: backlog
   7-7-api-e2e-testing: backlog
@@ -438,7 +438,7 @@ development_status:
 #     - Optional: 19
 #
 # Next Steps:
-#   1. Story 7-4 健康度仪表盘——代码审查五轮收敛（2026-12-11；76 项修复落码、CI 7/7 绿、dev 镜像 cb2b5273，见 7-4-health-dashboard.md「代码审查发现」与「五轮收敛声明」）；Status=review——待用户裁定 D1（archived 是否参与降级推导）/ D2（追认 Round 4 的审查新增）后转 done（7-1~7-3 已 done）
+#   1. Story 7-4 健康度仪表盘——已 done（2026-12-12：代码审查五轮收敛、76 项修复落码、CI 7/7 绿，用户裁定 D1 维持 / D2 追认，见 7-4-health-dashboard.md「五轮收敛声明」；7-1~7-4 已 done，7-5 起待排）
 #   2. Option: Complete Epic 0 Iteration 1 remaining stories (0-17 / 0-18 / 0-30)
 #   3. Option: uspto/GCP 数据源 Key——锚位改锚待定夺（Epic 7 零专利数据源消费，见 epic-6-retro-2026-11-09.md 行动项 3）
 # =============================================================================

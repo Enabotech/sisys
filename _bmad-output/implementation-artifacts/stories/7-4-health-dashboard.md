@@ -1,6 +1,6 @@
 # Story 7.4: 健康度仪表盘（基础设施组件健康·Agent 健康度·真实 Token 消耗与成本·检索延迟·OpenTelemetry Trace 输出）
 
-**Status:** `review`
+**Status:** `done`
 
 > **Note:** 本 Story 严格遵循 **SDD 规范驱动 + TDD 测试驱动** 融合模式。
 > 每个 Task 必须独立完成完整的 TDD 红→绿→重构循环，禁止将测试编写与代码实现分离。
@@ -217,7 +217,7 @@
 
 **Given** `sisys system` 命令组已挂载，含 `health` 与 `monitor` 两个命令（两级形态——service + action，interface-design §4.3 既有口径）
 **When** 执行 `sisys system health [--format json|table|pretty]` 或 `sisys system monitor [--format …]`
-**Then** 命令直接经端口解析器调用仪表盘用例（不走 HTTP）：`health` 的 `table` 与 `pretty` 输出六组件行（控制器显式按 `name`、`status`、`latency_ms`、`critical`、`detail` 键序构造字典，不沿用 `ComponentProbeResult` 的字段序），`json` 输出快照的 `components` 段；`monitor` 的 `json` 输出完整快照（与 HTTP 面**解析后深度相等**——复用响应模型的 `model_dump(mode="json")`，DC-23；不是逐字节：CLI 格式化器用 JSON 缺省分隔符、HTTP 用紧凑分隔符），`table` 与 `pretty` 输出摘要行，扁平字典的键与 JSON 同源（snake_case 英文键，冻结如下）：`status`、`generated_at`、`build_degraded`、`degraded_sections`（逗号分隔字符串，元素形如 `段名=码`，无降级段时为 `"-"`）、`unhealthy_components`（逗号分隔字符串，无不健康组件时为 `"-"`；避免表格格式化器对 `list` 做 `str()` 展平——占位取 `"-"` 而非 `""`：格式化器会剪掉空串值的分隔符、行上只剩键名，`-` 是可见单元格）、`active_sessions`、`agents_failed`（`agents` 段不可用时与 `active_sessions` 同为 `None`——「存在 failed Agent → degraded」规则的输入；代码审查 Round 4，审查新增·未追认）、`today_total_tokens`、`today_cost_cny`、`outbox_pending`、`outbox_oldest_pending_age_seconds`、`dead_letters_pending`；两种空值形态有别——`-` 是空列表，`None` 是段或子源不可用；检索延迟、缓存命中与异常计数三项是进程本地状态，在独立进程的 CLI 面恒为空态值（样本 0、分位数 null、计数 0），不进摘要；段降级（`available=False`）或 `events` 子源为 `None` 时对应摘要数值键取 `None`（不冒充 `0`）
+**Then** 命令直接经端口解析器调用仪表盘用例（不走 HTTP）：`health` 的 `table` 与 `pretty` 输出六组件行（控制器显式按 `name`、`status`、`latency_ms`、`critical`、`detail` 键序构造字典，不沿用 `ComponentProbeResult` 的字段序），`json` 输出快照的 `components` 段；`monitor` 的 `json` 输出完整快照（与 HTTP 面**解析后深度相等**——复用响应模型的 `model_dump(mode="json")`，DC-23；不是逐字节：CLI 格式化器用 JSON 缺省分隔符、HTTP 用紧凑分隔符），`table` 与 `pretty` 输出摘要行，扁平字典的键与 JSON 同源（snake_case 英文键，冻结如下）：`status`、`generated_at`、`build_degraded`、`degraded_sections`（逗号分隔字符串，元素形如 `段名=码`，无降级段时为 `"-"`）、`unhealthy_components`（逗号分隔字符串，无不健康组件时为 `"-"`；避免表格格式化器对 `list` 做 `str()` 展平——占位取 `"-"` 而非 `""`：格式化器会剪掉空串值的分隔符、行上只剩键名，`-` 是可见单元格）、`active_sessions`、`agents_failed`（`agents` 段不可用时与 `active_sessions` 同为 `None`——「存在 failed Agent → degraded」规则的输入；代码审查 Round 4，审查新增——用户 2026-12-12 已追认）、`today_total_tokens`、`today_cost_cny`、`outbox_pending`、`outbox_oldest_pending_age_seconds`、`dead_letters_pending`；两种空值形态有别——`-` 是空列表，`None` 是段或子源不可用；检索延迟、缓存命中与异常计数三项是进程本地状态，在独立进程的 CLI 面恒为空态值（样本 0、分位数 null、计数 0），不进摘要；段降级（`available=False`）或 `events` 子源为 `None` 时对应摘要数值键取 `None`（不冒充 `0`）
 **And** 两条命令是查询命令，退出码恒 0（系统状态经输出表达——探针语义归 7-3-OD-13 的独立就绪探针；脚本判定解析 `--format json` 的 `status`；`monitor` 的 `--help` 写明退出码口径、进程本地段恒为空态值与最老待发布年龄的降级阈值（缺省 300 秒）——代码审查 Round 4 / Round 5）；`--yes`/`--dry-run`/`--mock` 遵守 7-1 的既有短路契约（`--dry-run` 不装配不执行，`--mock` 返回 mock 载荷）；`--format` 非法值退出码 2；`sisys system --help` 与两条命令的 `--help` 退出码 0
 **And** CLI 面不经网关、无角色门——信任边界是主机账号与 `.env` 读权限（7-1 既定口径，OD-20）
 
@@ -1383,7 +1383,7 @@
 - **DC-13 聚合策略是代码常量**：`DashboardPolicy` 缺省值即规格，不新增环境变量（PRD 与 architecture.md 对探测超时、窗口长度、积压阈值零定义——预设可配置项属臆测，7-3 OD-4 同款论证）
 - **DC-14 新基础端口落 domain 层**：按设计规则 R1 与 7-3 的 `RateLimiterPort`/`InjectionDetectorPort` 先例；既有 `MetricsPort` 族留在 application/ports（迁层不在本 Story，OD-13）
 - **DC-15 `events` 段纳入（立项裁定改判，原推荐项为不纳入）**：运维看板的最小完备集是 RED 三信号加黄金信号的饱和度——错误与队列积压是事件驱动系统的核心信号（来源见「最新技术要点」）；SISYS 的发件箱读面早有半成品（事实 27），台账也记着「靠 SQL 巡检 pending」的运维痛点（`deferred-work.md:170`）。实现上不新建同义端口：`OutboxRepository` 与 `DeadLetterQueue` 各加读方法、`ExceptionMetricsPort` 加读方法，`dead_letter_queue` 为既有 Protocol 首次注册
-- **DC-16 积压的降级口径**：`dead_letters_pending > 0` 即降级（死信需人工处置，系统内没有自动出队者——处置入口归事件消费基建专项，见 OD-6）；最老待发布行年龄超过 `outbox_stale_seconds`（300 秒——轮询间隔 1 秒的三百倍）即降级（发布链路停滞——业界把「最老未发布行的年龄」视为比计数更可操作的指标）。年龄只看 `pending`：`failed` 是轮询器下一轮即恢复重试或归档的瞬态，`archived` 是重试耗尽的终态（按 91-2 语义保留、经 `requeue` 显式重放——纳入降级会让状态在重放或清理前长期停留在 degraded），两者展示计数、不设规则（`archived` 是否转为降级规则——口径复核见代码审查 Round 4 的需决策 D1：代理意见是「与处置出口同批」改判，未裁定前沿用本条）。阈值是 Story 自定口径（OD-10）；告警与更细的阈值归定时探测专项（OD-7）。测试环境的共享库恒有超期待发布行（事实 34）——该规则端到端恒触发，判别力由规则表单测承载
+- **DC-16 积压的降级口径**：`dead_letters_pending > 0` 即降级（死信需人工处置，系统内没有自动出队者——处置入口归事件消费基建专项，见 OD-6）；最老待发布行年龄超过 `outbox_stale_seconds`（300 秒——轮询间隔 1 秒的三百倍）即降级（发布链路停滞——业界把「最老未发布行的年龄」视为比计数更可操作的指标）。年龄只看 `pending`：`failed` 是轮询器下一轮即恢复重试或归档的瞬态，`archived` 是重试耗尽的终态（按 91-2 语义保留、经 `requeue` 显式重放——纳入降级会让状态在重放或清理前长期停留在 degraded），两者展示计数、不设规则（`archived` 是否转为降级规则——口径复核见代码审查 Round 4 的需决策 D1：用户 2026-12-12 裁定维持本条）。阈值是 Story 自定口径（OD-10）；告警与更细的阈值归定时探测专项（OD-7）。测试环境的共享库恒有超期待发布行（事实 34）——该规则端到端恒触发，判别力由规则表单测承载
 - **DC-17 异常计数只做累计、不做窗口**：`ExceptionMetricsImpl` 的计数是进程生命周期的累计值（重启归零），本 Story 如实呈现并在响应字段 description 上标注口径（含计数源只有 REST 入口链——判读以 `server_errors` 为准）；窗口化的错误率归可观测性专项（7-3-OD-11 关联）
 - **DC-18 `error_code` 单值口径**：段级 `error_code` 只有一个字符串字段——领域异常写 `exc.code`（如 `EXCEPTION_103`），非领域异常写 `UNCODED:<异常类名>`（与 `exceptions.by_code` 的 `UNCODED` 口径一致）；`events` 段多子源失败时取第一个失败子源的码，其余只进日志；不另设独立的异常类型字段，原始异常消息与堆栈不进响应（非领域异常的类名以 `UNCODED:<类名>` 形态进入 `error_code` 是刻意的——否则无法区分故障类别）
 - **DC-19 MinIO 探测走官方健康检查端点**：`MinioManager.health_check()` 是经 `list_buckets()` 的同步调用——minio-py 客户端缺省超时 5 分钟（`from_config` 不应用配置里的超时），放进线程又不可取消：MinIO 成黑洞时每次构建都会留下一个挂 5 分钟的线程，占用的是与文档对象存储 I/O、OCR 共享的默认执行器。MinIO 官方暴露免认证的健康检查端点（`/minio/health/live` 存活、`/minio/health/cluster` 写 quorum——200/503，来源见「最新技术要点」）；探测对 `/minio/health/cluster` 发 HEAD 请求（`live` 永不返回 503，`cluster` 的 503 才是可判别的失败形态；单节点部署健康时为 200），请求超时取探测预算的 0.8 倍（与 RabbitMQ 同理——等于预算时外层必先触发）、可被外层取消、不占线程；探测实例可注入 `transport: httpx.AsyncBaseTransport | None = None`（单测经它挂 `httpx.MockTransport` 并校验请求超时）。代价是不再校验凭据（存活端点免认证）——凭据配置错误在对象存储操作面暴露，不在组件存活语义内。HTTP 客户端以 `trust_env=False` 构造——不读环境变量里的代理配置，与 minio-py 缺省客户端（不读代理环境变量）同口径（代码审查 Round 1）
@@ -2524,7 +2524,7 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 
 #### Round 4 需决策 Decision Needed
 
-- [ ] **D1 `archived` 事件是否参与降级推导（DC-16 口径复核）** — 现行口径（DC-16）：只看 `pending` 的年龄与 `dead_letters_pending`；`failed` 是瞬态、`archived` 是重试耗尽的终态——展示计数但不设降级规则（理由：纳入会让状态长期停在 degraded）。可运维性调研建议改判：`archived` 是「未送达且不会自动重试」的事件，与 `dead_letters_pending > 0 → degraded` 同类；死信写侧未接线（OD-6）使现行规则对「事件永久未送达」恒不降级。**但不能裸改**：归档行只增不减且没有产品内出口（证据 5）——现状下一条毒行就会把系统钉在 degraded。**代理意见（经独立评审订正）：B 是目标口径，须与处置出口同批落地**（OD-17 的清理宿主对 `archived` 生效，或 `requeue` 重放入口接线）；此前维持 A。**本轮不改代码**（推翻既有决策记录须用户裁定）。选项：A 维持 DC-16（响应字段说明如实标注「`failed` / `archived` 展示计数但不设降级规则」——随本轮文档项 R4-F07 落地）；B `archived > 0 → degraded`（规则表、单测、响应说明与 DC-16 一并修订，并与处置出口同批）。对标：AWS SQS 开发指南把「死信队列非空」作为 CloudWatch 告警的推荐口径（Creating alarms for dead-letter queues）；Apache Camel 的 Dead Letter Channel 文档写明「全部重投失败才移入死信队列、耗尽缺省记 ERROR 级日志、人工移回输入队列才能重放」——重试耗尽的事件是需人工处置的终态，但处置出口是告警能落地的前提。未裁定时按 A 执行并登记台账 `7-4-DF6`
+- [x] **D1 `archived` 事件是否参与降级推导（DC-16 口径复核）** — 现行口径（DC-16）：只看 `pending` 的年龄与 `dead_letters_pending`；`failed` 是瞬态、`archived` 是重试耗尽的终态——展示计数但不设降级规则（理由：纳入会让状态长期停在 degraded）。可运维性调研建议改判：`archived` 是「未送达且不会自动重试」的事件，与 `dead_letters_pending > 0 → degraded` 同类；死信写侧未接线（OD-6）使现行规则对「事件永久未送达」恒不降级。**但不能裸改**：归档行只增不减且没有产品内出口（证据 5）——现状下一条毒行就会把系统钉在 degraded。**代理意见（经独立评审订正）：B 是目标口径，须与处置出口同批落地**（OD-17 的清理宿主对 `archived` 生效，或 `requeue` 重放入口接线）；此前维持 A。**本轮不改代码**（推翻既有决策记录须用户裁定）。选项：A 维持 DC-16（响应字段说明如实标注「`failed` / `archived` 展示计数但不设降级规则」——随本轮文档项 R4-F07 落地）；B `archived > 0 → degraded`（规则表、单测、响应说明与 DC-16 一并修订，并与处置出口同批）。对标：AWS SQS 开发指南把「死信队列非空」作为 CloudWatch 告警的推荐口径（Creating alarms for dead-letter queues）；Apache Camel 的 Dead Letter Channel 文档写明「全部重投失败才移入死信队列、耗尽缺省记 ERROR 级日志、人工移回输入队列才能重放」——重试耗尽的事件是需人工处置的终态，但处置出口是告警能落地的前提。未裁定时按 A 执行并登记台账 `7-4-DF6`。 **用户裁定（2026-12-12）：维持**——DC-16 口径不变（`archived` 展示计数、不设降级规则），台账 `7-4-DF6` 关闭；处置出口（OD-17 清理宿主 / 重放入口）立项时如需重提，按届时口径另议
 
 #### Round 4 已修复 Patch
 
@@ -2533,7 +2533,7 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 - [x] [7-4-R4-P3-03][Review][Patch] **评估读取三处的返回注解是 `Any`** [src/application/services/health_dashboard_service.py:601,617,624] — 实际形态是 `EvaluationCheckpoint | None`；`Any` 让分数字段的属性访问脱离类型检查
 - [x] [7-4-R4-P3-04][Review][Patch] **端口 docstring 没跟上「损坏」的定义** [src/domain/ports/agent_repository.py:89] — 同一契约的故事文本与仓储 docstring 已于 Round 3 补「含类型漂移」，端口 Protocol 的方法 docstring 仍只写「单条损坏跳过」
 - [x] [7-4-R4-P3-05][Review][Patch] **仓储与单测的 docstring 过度概括** [src/infrastructure/storage/redis/redis_agent_repository.py:209；tests/unit/infrastructure/storage/redis/test_redis_agent_repository.py:593] — 「漂移条目……到响应模型的字符串校验处才令整个仪表盘 422」只对 `name` 成立：`description` 不进响应、`failure_reason=None` 被服务归一成空串
-- [x] [7-4-R4-P3-06][Review][Patch·审查新增·未追认] **CLI `monitor` 摘要给不出降级原因，空值行形似截断** [src/interfaces/cli/controllers/system_controller.py:104-120；src/interfaces/cli/commands/system_commands.py:59] — 实跑 `status=degraded` 而摘要无从判读：「存在 failed Agent → degraded」的输入 `failed_count` 不在摘要里，最老待发布年龄的降级阈值（300 秒）不在输出与字段说明里；`degraded_sections` / `unhealthy_components` 的空串占位被表格格式化器剪成只剩键名；`--help` 未注明退出码恒 0 与「进程本地段在独立进程恒为空」
+- [x] [7-4-R4-P3-06][Review][Patch·审查新增·已追认] **CLI `monitor` 摘要给不出降级原因，空值行形似截断** [src/interfaces/cli/controllers/system_controller.py:104-120；src/interfaces/cli/commands/system_commands.py:59] — 实跑 `status=degraded` 而摘要无从判读：「存在 failed Agent → degraded」的输入 `failed_count` 不在摘要里，最老待发布年龄的降级阈值（300 秒）不在输出与字段说明里；`degraded_sections` / `unhealthy_components` 的空串占位被表格格式化器剪成只剩键名；`--help` 未注明退出码恒 0 与「进程本地段在独立进程恒为空」
 - [x] [7-4-R4-P3-07][Review][Patch] **响应契约的字段说明四处失实或缺提示** [src/interfaces/api/health_dashboard.py；docs/api/openapi.yaml 同名字段] — ①`exceptions.server_errors` 称「5xx 口径——判读以此为准」，而未编码的未预期 500 不计入；②降级段（`tokens.today` / `month` / `trend`、`cache.*`）的空态零值在契约里没有「占位、不是观测量」的提示（只有 `by_model` 写了）——只读契约的抓取方在 PG 断链期间会把成本画成归零；③评估四分数写「无评估记录时为 null」，漏「评估快照读取失败或损坏」这一成因；④`oldest_pending_age_seconds` 没写降级阈值
 - [x] [7-4-R4-P3-08][Review][Patch] **R3-F03 的联动漏项：AC-2 验证标准与设计要点没补** [本故事 AC-2 验证标准；设计要点「RabbitMQ 探测的连接关闭加屏蔽并显式保活」] — 被遗弃关闭任务的失败留痕已有行为与单测，验收标准的清单里没有对应条目；设计要点该条仍只写到「登记强引用 + shield」
 - [x] [7-4-R4-P3-09][Review][Patch] **OD-24 只落了一半（R3-F16 部分未修）** [_bmad-output/implementation-artifacts/deferred-work.md；本故事 OD-24] — 登记了「池饱和与不可达不可区分」，缺方案点明的分离手段（探测走独立小连接池——归可观测性专项）
@@ -2543,7 +2543,7 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 
 #### Round 4 已推迟 Defer
 
-- [x] [7-4-DF6][Review][Defer·待裁定] **`archived` 事件不参与降级推导（DC-16 口径复核）** — 见上方「需决策 D1」；未裁定时按现行口径（选项 A）执行，响应字段说明如实标注
+- [x] [7-4-DF6][Review][Defer·已裁定关闭] **`archived` 事件不参与降级推导（DC-16 口径复核）** — 见上方「需决策 D1」；未裁定时按现行口径（选项 A）执行，响应字段说明如实标注。 **2026-12-12 用户裁定维持现行口径——本条关闭**
 - [x] [7-4-R4-N1][Review][Defer·并入既有条目] **连接管理器吞根因不留日志——探测失败无根因可查** [src/infrastructure/storage/postgresql/postgresql_manager.py:119-125；qdrant_manager.py:69-74；neo4j_manager.py:71-77] — 三个管理器的 `health_check()` 是 `except Exception: return False` 且零日志（只有 Redis 记 ERROR）：凭据错、库不存在、DNS 失败、本进程池满同为 `check_failed`，日志只有聚合服务的一条 WARNING。存量管理器面（非本 Story 引入）；并入 `7-4-OD-24` 的台账注记（与「探测走独立小连接池」的分离手段同条），随可观测性专项处理
 - [x] [7-4-R4-N2][Review][Defer·并入既有条目] **月窗口聚合的访问路径随当月明细行数线性增长** [src/infrastructure/storage/postgresql/repository/token_usage_ledger_repository.py:117-139] — `occurred_at` 单列索引范围扫描后逐行回表、三列分组，无覆盖索引 / 预聚合 / 保留策略（「保留全部逐次记录」是 AC-4 的既定口径、逐次明细是立项裁定）；行数逼近段预算时 `tokens` 段降级。同表同查询、同触发条件——回写 `7-4-OD-15`（归宿 Epic 11 成本专项、承接 Story 11.3），不新立
 - [x] [7-4-R4-N3][Review][Defer·并入既有条目] **k8s 清单占位：ConfigMap 的 `DB_*` 三键无消费方、仪表盘所需配置键未列** [deploy/kubernetes/apps/sisys/base/configmap.yaml:13-17；deployment.yaml] — 代码读 `POSTGRES_*`，`DB_HOST / DB_PORT / DB_NAME` 全仓零消费；Deployment 未引用该 ConfigMap。清单占位是 `7-3-OD-13` 已登记的既定过渡策略（既定策略不是新留项）——回写 `7-3-OD-13` 补两条具体待办，不另立归宿
@@ -2557,7 +2557,7 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 3. **R4-F03（P3）评估读取的类型注解收紧**：`_load_latest_evaluations` 的返回与 `gather` 结果以 `cast` 收窄为 `list[EvaluationCheckpoint | None]`、`_agent_health` 的 `latest` 同步。验证：类型检查即验证——`mypy --no-incremental` 通过，无运行时行为变化；`cast` 在 `src/` 有 70 处先例，不属抑制。
 4. **R4-F04（P3）端口 docstring**（`AgentRepository.list_all`）补「损坏含反序列化抛错、自由文本字段类型漂移与无时区时间戳」。验证：人工核对。
 5. **R4-F05（P3）docstring 订正**：仓储 `_decode_agent_state` 与单测的说明改为按字段分述（`name` 非 str 到响应模型校验处才令整个响应失败；`failure_reason=None` 被归一成空串、`description` 不进响应——守卫按实体契约统一处理）。
-6. **R4-F06（P3，审查新增·未追认）CLI `monitor` 摘要的可判读性**：①增键 `agents_failed`（`agents` 段不可用时为 `None`——与 `active_sessions` 同源）；②空列表占位由 `""` 改 `"-"`（表格格式化器会把空串值的分隔符剪掉，行上只剩键名；记号惯例参照 Grafana 面板「No value」选项的缺省值——仓内看板未配置该选项；取值域——组件名与「段名=码」——不可能等于 `-`）；③命令 docstring（即 `--help`）注明「退出码恒 0——系统状态经输出表达，脚本判定解析 `--format json` 的 `status`；延迟 / 缓存 / 异常计数是进程本地状态，独立进程的本命令里恒为空态值（样本 0、分位数 null、计数 0），`available` 仍为 true」。同一张表里 `None` 渲染为字面量 `None`（段或子源不可用）——与 `-`（空列表）的分工在 AC-8 写明。联动：AC-8 的键清单与两处占位口径、CLI 单测的键清单与断言、验收的摘要键清单。验证：单测与验收实跑，另补一条表格级断言（`degraded_sections` 行在列宽填充与行尾修剪之后以 `| -` 结尾——锁住用户可见症状）；变异——去掉 `agents_failed` 键 → 键清单断言红。
+6. **R4-F06（P3，审查新增——用户 2026-12-12 已追认）CLI `monitor` 摘要的可判读性**：①增键 `agents_failed`（`agents` 段不可用时为 `None`——与 `active_sessions` 同源）；②空列表占位由 `""` 改 `"-"`（表格格式化器会把空串值的分隔符剪掉，行上只剩键名；记号惯例参照 Grafana 面板「No value」选项的缺省值——仓内看板未配置该选项；取值域——组件名与「段名=码」——不可能等于 `-`）；③命令 docstring（即 `--help`）注明「退出码恒 0——系统状态经输出表达，脚本判定解析 `--format json` 的 `status`；延迟 / 缓存 / 异常计数是进程本地状态，独立进程的本命令里恒为空态值（样本 0、分位数 null、计数 0），`available` 仍为 true」。同一张表里 `None` 渲染为字面量 `None`（段或子源不可用）——与 `-`（空列表）的分工在 AC-8 写明。联动：AC-8 的键清单与两处占位口径、CLI 单测的键清单与断言、验收的摘要键清单。验证：单测与验收实跑，另补一条表格级断言（`degraded_sections` 行在列宽填充与行尾修剪之后以 `| -` 结尾——锁住用户可见症状）；变异——去掉 `agents_failed` 键 → 键清单断言红。
 7. **R4-F07（P3）响应契约的字段说明订正（响应模型与 `openapi.yaml` 同步；只写行为——过程标识符不进运行时契约）**：①`server_errors` →「服务端错误码集合内的领域异常之和（本进程）——未编码的未预期异常与框架请求校验异常归入 `UNCODED`、不计入；判读以此为准」（领域校验异常带码、入 `by_code`）；②降级段的空态零值：`tokens.today` / `month` / `trend` 与 `cache.*` 的说明补「`available=false` 时为空态零值占位、不是观测量」，并在 `tokens` / `cache` 两段的 `available` 说明里写「为 false 时本段数值均为占位」（嵌套模型当前无说明——两侧都是新增）；③评估四分数 →「无评估记录、或该 Agent 的评估快照读取失败 / 损坏时为 null」；④`oldest_pending_age_seconds` 补「超过 `outbox_stale_seconds`（缺省 300 秒）即令系统状态降级」；⑤`counts_by_status` →「降级推导只看 `pending` 的最老年龄——`failed` / `archived` 展示计数但不设降级规则」。**新增字段级说明一致性断言**（挂进既有契约对账——按属性位逐字段比较 yaml 与运行时的 `description`、不解引用）：两位评审员实测属性位两侧逐字一致（甲：84 字段 0 不一致；乙：92 个共同字段 0 不一致、另 8 个引用位两侧都无说明），无需归一——初稿「不采纳」所依据的「10 处不一致」是主会话探针比错了位置（先解引用再读目标 schema 的说明，混入了 schema 级说明的句末句号与枚举字段）；schema 级说明的句末句号与仅运行时有的枚举组件定义不入对账域。验证：API 契约测试实跑（yaml 与运行时结构对账 + 本进程标注 + 新增的字段级说明一致性）；变异——只改一侧的说明 → 新断言红。
 8. **R4-F08（P3）** AC-2 验证标准增「被外层预算遗弃的关闭任务失败：异常被取回并留一条只含类名的 WARNING、循环异常处理器零消息（单测——代码审查 Round 3）」；设计要点该条补「外层放弃等待后关闭任务的失败由完成回调取回并留痕（代码审查 Round 3）」。
 9. **R4-F09（P3）** 台账与故事的 OD-24 补分离手段一句（「探测走独立小连接池——须改 `ConnectionManager.health_check()` 的既有端口语义并另管一个池，归可观测性专项」）；管理器吞根因零日志（并入条目 `7-4-R4-N1`）并入同一条注记。月窗口聚合（`7-4-R4-N2`）回写 `7-4-OD-15`、k8s 占位（`7-4-R4-N3`）回写 `7-3-OD-13`。
@@ -2627,8 +2627,8 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 
 #### Round 5 需决策 Decision Needed
 
-- [ ] **D1（沿用 Round 4）`archived` 事件是否参与降级推导（DC-16 口径复核）** — 见「Round 4 需决策」；台账 `7-4-DF6` 在册，未裁定按现行口径运行。独立终审的判定：D1 不阻塞代码收敛，但文档审查轮的先例是「零未决治理阻塞」才流转——转 `done` 时请用户给一句话裁定（「维持 A」即关闭 DF6）。
-- [ ] **D2 追认 Round 4 的「审查新增·未追认」** — CLI `monitor` 摘要的 `agents_failed` 键、空列表占位 `-`、`--help` 的退出码与进程本地段口径已在 main（`6d8055c4`）。三项都在 AC-8 自身交付面内、只影响人类可读输出，有单测 / 验收两面守护（契约层对摘要键零覆盖）。请用户追认；不追认则回退三处及其联动（CLI 单测 2 条、验收 `_CLI_SUMMARY_KEYS`、AC-8）。
+- [x] **D1（沿用 Round 4）`archived` 事件是否参与降级推导（DC-16 口径复核）** — 见「Round 4 需决策」；台账 `7-4-DF6` 在册，未裁定按现行口径运行。独立终审的判定：D1 不阻塞代码收敛，但文档审查轮的先例是「零未决治理阻塞」才流转——转 `done` 时请用户给一句话裁定（「维持 A」即关闭 DF6）。**用户裁定（2026-12-12）：维持**——DF6 关闭。
+- [x] **D2 追认 Round 4 的「审查新增·未追认」** — CLI `monitor` 摘要的 `agents_failed` 键、空列表占位 `-`、`--help` 的退出码与进程本地段口径已在 main（`6d8055c4`）。三项都在 AC-8 自身交付面内、只影响人类可读输出，有单测 / 验收两面守护（契约层对摘要键零覆盖）。请用户追认；不追认则回退三处及其联动（CLI 单测 2 条、验收 `_CLI_SUMMARY_KEYS`、AC-8）。**用户裁定（2026-12-12）：追认**——三处保留，标记由「未追认」转「已追认」。
 
 #### Round 5 已修复 Patch
 
@@ -2733,7 +2733,7 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 
 **锚点审计：** 以开发交付前提交 `145ec0c5` 为基线复跑——规范段与 Dev Notes 里带文件名的行号锚剩 41 个，漂移 0、未漂移 39、另 2 个被脚本标「歧义」但经人工核对仍在原位（OpenAPI 的 7-2 块注释横幅与 PostgreSQL 关系层验收的迁移夹具）；处置集（漂移 12 + 裸续引 10 + 不可解析 3）全部改为符号锚或补全目录前缀，符号名逐个 grep 在位。
 
-**留项与待裁定：** `7-4-DF7`（CI 并行环境下的门禁抖动）已登记台账；`7-4-DF6`（D1，`archived` 是否参与降级）与 D2（追认 Round 4 的审查新增）待用户裁定。
+**留项与待裁定：** `7-4-DF7`（CI 并行环境下的门禁抖动）已登记台账；`7-4-DF6`（D1，`archived` 是否参与降级）与 D2（追认 Round 4 的审查新增）待用户裁定。**（2026-12-12 补记：两项均已裁定——D1 维持、DF6 关闭；D2 追认。见下方「五轮收敛声明」的「裁定落档」。）**
 
 ##### 五轮收敛声明（Round 5 独立终审，2026-12-11）
 
@@ -2746,6 +2746,8 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 > **门禁**：本地 unit + contracts 15876 passed、integration 946 passed / 9 skipped、acceptance 1403 passed；ruff / mypy / import-linter / Bandit / detect-secrets 全清；CI 7/7 绿（Round 2~4 三次红为非本 Story 面的门禁抖动，已登记 `7-4-DF7`）。
 >
 > **状态流转结论与遗留**：代码修复面已收敛，五轮审查循环完成。Status 保持 `review`——转 `done` 前有**两项待用户裁定**：①**D1**（`archived` 事件是否参与降级推导——现行 DC-16 不参与；代理意见是「与处置出口同批」改判；一句「维持」即关闭 `7-4-DF6`）；②**D2**（追认 Round 4 的审查新增——CLI `monitor` 摘要的 `agents_failed` 键、空列表占位 `-`、`--help` 口径；不追认则回退三处及其联动）。两项裁定后一次窄提交同步 Story Status、版本块与 `sprint-status.yaml` 即可转 `done`。
+>
+> **裁定落档（2026-12-12）：** 用户裁定 **D1 维持**（DC-16 口径不变——`archived` 展示计数、不设降级规则；台账 `7-4-DF6` 关闭）、**D2 追认**（Round 4 的审查新增转正，三处保留）。零未决治理阻塞——**Status `review` → `done`**，`sprint-status.yaml` 同步。
 
 ---
 
@@ -2761,15 +2763,16 @@ _bmad-output/implementation-artifacts/deferred-work.md          # 台账落档�
 - [x] 用户复核与裁定确认（2026-12-08）——确认六项立项裁定（含两项改判）、裁定 DC-22 死信表迁移纳入本 Story 执行、同意 `sprint-status.yaml` 同步（零未决治理阻塞）
 - [x] 运行 `dev-story` 开始实施（2026-12-10 开工，2026-12-11 完成 Task 0–11；逐 Task 的 TDD 循环、变异实证与回归结论见「Dev Story 实施记录」）
 - [x] 运行 `code-review` 进行代码审查（五轮完成，2026-12-11——76 项修复落码（R1 26 / R2 12 / R3 17 / R4 12 / R5 9）、`7-4-DF2` 清偿、CI 7/7 绿、dev 镜像更新到 `cb2b5273`；收敛声明见「代码审查发现」节末尾）
-- [ ] 用户裁定两项后转 `done`：**D1**——`archived` 事件是否参与降级推导（代码审查 Round 4 的需决策 D1，台账 `7-4-DF6`；未裁定前按现行口径运行）；**D2**——追认 Round 4 的审查新增（CLI `monitor` 摘要的 `agents_failed` 键、空列表占位 `-`、`--help` 口径）。裁定后窄提交同步 Story Status 与 `sprint-status.yaml`
+- [x] 用户裁定两项后转 `done`（2026-12-12）：**D1 维持**——`archived` 事件不参与降级推导（DC-16 口径不变，台账 `7-4-DF6` 关闭）；**D2 追认**——Round 4 的审查新增转正（CLI `monitor` 摘要的 `agents_failed` 键、空列表占位 `-`、`--help` 口径）。Story Status 置 `done`，`sprint-status.yaml` 同步
 - [ ] 运行 `/bmad:tea:automate` 生成测试（可选）
 
 ---
 
-**故事版本/Story Version:** v1.11.0
+**故事版本/Story Version:** v1.12.0
 **创建日期/Created:** 2026-12-08
-**最后更新/Last Updated:** 2026-12-11
+**最后更新/Last Updated:** 2026-12-12
 **更新说明/Description:**
+- v1.12.0: 用户裁定落档（2026-12-12）——五轮代码审查收敛后的两项待裁定由用户明确裁定：①**D1 维持**——`archived`（发件箱重试耗尽的终态）事件不参与降级推导，DC-16 口径不变，台账 `7-4-DF6` 关闭（处置出口 OD-17 / 重放入口立项时如需重提另议）；②**D2 追认**——Round 4 的审查新增（CLI `monitor` 摘要的 `agents_failed` 键、空列表占位 `-`、`--help` 口径）转正，三处标记由「未追认」改「已追认」。全故事零未决治理阻塞，Status `review` → `done`；`sprint-status.yaml` 同步（`7-4-health-dashboard: done`）
 - v1.11.0: 代码审查 Round 5（终审轮，2026-12-11）——三路终审（独立终审不轻信自报 / 规范对照冷启动走查 / 独立变异 30 个）+ 双评审员门禁，9 项修复落码（P2×2 + P3×7），1 条留项登记。P2：①`DashboardPolicy.agent_scan_limit` 无「允许域上界」守卫而规范声称有——`LIST_ALL_MAX_LIMIT` 上提到端口模块作单一真源，端口缺省 / 仓储守界 / 策略缺省与上界守卫同引（`agent_scan_limit=1001` 此前会令 `agents` 段每次构建恒降级）；②**交付门禁**：Round 2~4 三个推送的 CI 均为红（非本 Story 改动面的三条性能 / 隔离门禁，本地单跑通过）——本轮推送 `cb2b5273` 后复查 CI **7/7 绿**、dev 镜像更新；三次红登记台账 `7-4-DF7`，落码记录自本轮起固定核对 CI。P3：独立变异 30 个里 20 个存活——补 18 条判别用例（毫秒刻度、窗口下界闭开、查询起点、趋势取桶、排序、分位位次、span 键、成本容差、NaN 拒绝、UTC 归一、发件箱空 `pending` 键），重放后 18 转红、3 个等价体按端口契约定谳（`query` 的组内排序承诺随之收回为端口口径）；CLI `monitor --help` 补降级阈值；接线清单补验收承载对（31 → 32）；组合根注释订正；规范里 12 个漂移行号锚与 10 个裸续引改符号锚、3 个不可解析锚补全目录前缀（并写明「规范段新写锚一律符号锚」）；结构表 / 范围表 / 测试分类表补行与加注。三目录回归 18225 passed / 9 skipped / 0 failed。**Status 保持 `review`**：代码修复面已收敛，转 `done` 前待用户裁定 D1（`archived` 是否参与降级推导，台账 `7-4-DF6`）与 D2（追认 Round 4 的审查新增）——见「五轮收敛声明」
 - v1.10.0: 代码审查 Round 4（2026-12-11）——12 项修复全部落码（P2×1 + P3×11），1 项待用户裁定、3 条并入既有台账条目。**补做了 Round 3 因限流缺失的独立复评**：十七项全部落地、三项裁定维持，但抓出自评漏判两处并在本轮修复——①无时区时间戳的 Agent 条目穿过损坏判定、令 `agents` 整段降级（`list_all` 的损坏判定补时区守卫）；②`_before` 的「余量减一个分辨率」写法在粗时钟平台把「先启动再取消」的窗口由 (RES, RES+δ) 扩成 (RES, 2×RES)（改为阈值钳 0 的两参纯函数 `_remaining_budget`）。其余：评估读取的类型注解收紧；端口与仓储的 docstring 跟上「损坏」的三类定义；CLI `monitor` 摘要增 `agents_failed`、空列表占位改 `-`（原空串会被表格格式化器剪成只剩键名）、`--help` 写明退出码与进程本地段口径（审查新增·未追认）；响应契约的字段说明五处订正（`server_errors` 的口径、降级段零值占位、评估分数为 null 的成因、发件箱年龄的降级阈值、`archived` 不参与推导）并新增字段级说明一致性断言（yaml ↔ 运行时，按属性位对账）；R3-F03 / R3-F16 的联动漏项补齐（AC-2 验证标准、设计要点、OD-24 的分离手段）。可运维性视角的留项：`archived` 事件是否参与降级推导（需决策 D1——代理意见「与处置出口同批」改判，未裁定前沿用现状，台账 `7-4-DF6`）；连接管理器吞根因零日志并入 `7-4-OD-24`；月窗口聚合的增长回写 `7-4-OD-15`；k8s 占位清单回写 `7-3-OD-13`。撤销不立案四条（MinIO endpoint 尾斜杠在配置面不可达等，见取证）。变异实证 5 项全部转红；三目录回归 18205 passed / 9 skipped / 0 failed。联动：AC-2 / AC-3 / AC-8 / `list_all` 方法契约 / DC-16（口径复核指向）/ 设计要点三条 / OD-24 / 场景推演留痕第 18 行勘误 / Task 6 循环 C 变异清单 / R3-F01、R3-F02、R3-F16 勘误；`docs/api/openapi.yaml`；台账三条回写与一条待裁定。Status 保持 `review`（待 Round 5）
 - v1.9.0: 代码审查 Round 3（2026-12-11）——17 项修复全部落码（P2×2 + P3×15），无新增留项。P2：①Round 2 自引入的 `_before` 显式 `raise TimeoutError`（应用层以内置异常做控制流，6-8 代码审查 R1-F1 已判同型越权）改回「余量先扣一个时钟分辨率再钳 0 交给 `wait_for`」——三性质不变（读不发起、协程已关闭、抛 `TimeoutError`），`UNCODED:TimeoutError` 口径不动；②类型漂移的 Agent 自由文本字段（`name` / `description` / `failure_reason` 非 str）穿过 `list_all` 的损坏跳过后令整个仪表盘 422——在仓储重建边界按损坏跳过（AC-3「不因一条坏数据让整段失败」）。P3：被外层预算遗弃的连接关闭任务失败时取回异常并留痕（不再落「Task exception was never retrieved」）；模块 docstring 的评估闸旧值 8 订正；跨循环回归锁的持闸侧显式放大段预算；接线清单两行补齐（承载对 29 → 31、「span 键注册」行换定义形态标识）；验收步骤名三处按「不可用段不写入」订正；用例名去旋钮名；`failure_reason` 写方契约（`Agent.fail()` 参数说明 + OD-18）；设计要点条目被并行的结构修复与机制措辞订正；聚合策略段守卫口径补实数类型；台账 `7-4-OD-10` 补数据段预算；评估闸量化表补全 12 格并注实测降级起点（RTT 7~8ms，公式保守值约 6ms）；PG 池饱和的后果口径补全（探测自身取不到连接令系统状态为 `unhealthy`、单次构建占至多 3 条 PG 连接——AC-9 / DC-26 / 设计要点 / OD-24）；文档与记录精度四处（枚举上限、组件段 `error_code` 描述、R1-F25 与 Round 1 变异表的计数注记）。回归核查确认 Round 1 的 26 项与 Round 2 的 12 项在行为面全部在位。变异实证 4 项全部转红；三目录回归 18198 passed / 9 skipped / 0 failed。**评审执行说明：本轮 C3 由主会话双视角自评放行（独立评审员被账户 5 小时使用上限中止），独立复评与回归核查列入 Round 4 的 C1 必做项。**联动：AC-2 / AC-3 / AC-9、`AgentRepository.list_all` 契约、聚合策略、DC-26、设计要点两条、OD-18 / OD-24、场景表第 18 行、Task 6 循环 C 变异清单、R1-F25 与 R2-F04 勘误；`docs/api/openapi.yaml`、`docs/architecture/interface-design.md` §16.4；台账 `7-4-OD-10` / `7-4-OD-24`。Status 保持 `review`（待 Round 4~5）
