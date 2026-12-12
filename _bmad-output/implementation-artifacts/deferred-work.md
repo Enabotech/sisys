@@ -851,7 +851,7 @@
 
 ---
 
-## Deferred from: 7-5-accessibility-design-wcag (2026-12-12, Create Story; 文档审查 Round 1–4 同步)
+## Deferred from: 7-5-accessibility-design-wcag (2026-12-12, Create Story; 文档审查 Round 1–5 收敛同步)
 
 > Story 7-5（无障碍设计 WCAG 2.1 AA）立项与文档审查阶段的前置留项核对、偏离声明外部归宿登记与跨 Story 留项记录。偏离编号 `7-5-OD-n` 对应故事文件「设计文档偏离声明」表（`OD-2` 为内部编号合并闭环、`OD-9` 为本 Story Task 0.8 同步 `architecture.md §13.5` 闭环，均无独立外部 Story）；带外部归宿的条目（`OD-1`/`OD-3`~`OD-8`/`OD-10`）与跨 Story 留项 `7-5-DF1`（网关独立 500 兜底缺 `context`）按 gap 四要素登记（描述 / 触发条件 / 归宿 / 承接方）并写明补偿控制，待 Story 7-5 收尾补「已落档」注记。三项立项裁定（后端引擎+偏好持久化+多触点适配；合并覆盖 FR-UI-17+FR-IF-06+NFR-ACC-01；三项存量缺口全部纳入 7-5 收口）均已于 2026-12-12 经用户确认。前置留项核对：`7-1-DF1`（关联，经 7-5-OD-7 锚定收敛时同步改造 `analyst-view` 进度条）、`7-1-DF2`（维持开放）、`7-1-DF3`（关联，本 Story 仅将 `OutputFormat` 扩至四态增 `accessible`，`ndjson`/`csv` 与熔断维持开放）、`7-3-OD-7`（不触发，维持 Epic 21/22）、`7-4-OD-1`（先例沿用）、`7-4-OD-2`（测试目录映射沿用，7-5-OD-5）、`7-4-OD-25`（延续逐文件自检，7-5-OD-6）、`7-4-DF1`（已转化为 Task 5/8 禁调 `main_cli.main()` 守卫）、`7-4-DF7`（CI `ci.yaml` 当前未设 `SISYS_TEST_PARALLELISM` 仅 `cr.yaml` 设，且含余量型 CLI/路由门禁与隔离缺陷型 checkpoint 门禁两类——已转化为 Task 5 双子进程轻量启动守卫与 Task 6 并行因子缩放）。
 
