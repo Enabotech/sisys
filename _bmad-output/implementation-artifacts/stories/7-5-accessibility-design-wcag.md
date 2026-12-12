@@ -55,14 +55,14 @@
 **Given** 接口层 `src/interfaces/adapters/accessibility_adapter.py` 与修复后的 `src/interfaces/api/exception_handlers.py` 已就位
 **When** 将任意系统状态（含健康度 `healthy`/`degraded`/`unhealthy`/`unavailable`/`unknown` 及语义状态 `success`/`warning`/`danger`/`info`）或 HTTP 错误响应转换为无障碍表示
 **Then** 所有状态均输出颜色 + 非颜色语义符号 + 中英文可读文字标签 + 冻结 ARIA 属性（常规态 `aria_role="status"` / `aria_live="polite"`，告警态 `unhealthy`/`unavailable`/`danger` 为 `aria_role="alert"` / `aria_live="assertive"`）+ 实测达标对比度，绝不单独依赖颜色传递信息
-**And** 错误适配输出保留原 `error`/`request_id` 并包含 `role="alert"`、`aria_live="assertive"`、中文屏幕阅读器播报摘要、错误码、请求追踪 ID 与归一字段错误列表（同时兼容 400 `context.validation_errors` 与 422 `context.errors` 两套结构）；且 `ExceptionHandlers` 对 `PydanticValidationError`（422）恒带 `X-Error-Code: EXCEPTION_201` 响应头、对未预期异常（500）恒在响应体包含 `request_id` 与 `error.context={}` 并返回 `X-Error-Code: EXCEPTION_999` 与 `X-Request-ID` 响应头
+**And** 错误适配输出保留原 `error`/`request_id` 并包含 `role="alert"`、`aria_live="assertive"`、中文屏幕阅读器播报摘要、错误码、请求追踪 ID 与归一字段错误列表（完整覆盖四级解析链：400 `context.validation_errors`、422 `context.errors`、领域顶层 `context.field`[`ValidationError`/`EntityValidationError`] 及兜底空元组）；且 `ExceptionHandlers` 对 `PydanticValidationError`（422）恒带 `X-Error-Code: EXCEPTION_201` 响应头、对未预期异常（500）恒在响应体包含 `request_id` 与 `error.context={}` 并返回 `X-Error-Code: EXCEPTION_999` 与 `X-Request-ID` 响应头
 
 **验证标准/Validation Criteria:**
-- [ ] `AccessibilityAdapter.encode_status()` 覆盖全部 9 种标准状态及高对比模式切换，每种状态具备非空 `label_zh`、`label_en`、`symbol`、`foreground`、`background`、`aria_role`、`aria_live` 且实测对比度 ≥4.5:1（高对比 ≥7.0:1）
+- [ ] `AccessibilityAdapter.encode_status()` 覆盖全部 9 种标准状态（按 Task 0「9 态冻结真源表」）及高对比模式切换，每种状态具备非空 `label_zh`、`label_en`、`symbol`、`foreground`、`background`、`aria_role`、`aria_live` 且实测对比度 ≥4.5:1（高对比 ≥7.0:1）
 - [ ] 未知状态码冻结为**统一兜底语义**：规范化回落至 `unknown` 中性态（携带 `label_zh="未知"`、`label_en="Unknown"`、`symbol="?"`，绝不丢失文本标签、不静默返回空值）
 - [ ] `ExceptionHandlers._handle_pydantic_error()` 返回 422 且响应头包含 `X-Error-Code: EXCEPTION_201`
-- [ ] `ExceptionHandlers._handle_unexpected_error()` 返回 500、响应 JSON 为 `{"error": {"code": "EXCEPTION_999", "message": "Internal server error", "context": {}}, "request_id": request_id}`（符合 `DomainErrorResponse` 必填契约）且响应头包含 `X-Error-Code: EXCEPTION_999` 与 `X-Request-ID: <request_id>`（同步改写 `tests/unit/interfaces/api/test_exception_handlers.py::TestHandleUnexpectedError.test_generic_exception_no_request_id` 存量反断言）
-- [ ] `AccessibilityAdapter.format_error_for_screen_reader()` 同时正确解析 400 `context.validation_errors`（`field`/`message`）与 422 `context.errors`（`loc`/`msg`）产出统一 `field_errors: tuple[dict[str, str], ...]`、中文 `announcement`、`role="alert"`、`aria_live="assertive"`
+- [ ] `ExceptionHandlers._handle_unexpected_error()` 返回 500、响应 JSON 为 `{"error": {"code": "EXCEPTION_999", "message": "Internal server error", "context": {}}, "request_id": request_id}`（符合 `DomainErrorResponse` 必填契约）且响应头包含 `X-Error-Code: EXCEPTION_999` 与 `X-Request-ID: <request_id>`（同步改写 `tests/unit/interfaces/api/test_exception_handlers.py::TestHandleUnexpectedError.test_generic_exception_no_request_id` 存量反断言；注：网关独立 500 兜底 `api_gateway.py:399` 属 Story 7-3 锁定面，不在裁定 3c 范围，见 `DC-8` 与 `7-5-DF1`）
+- [ ] `AccessibilityAdapter.format_error_for_screen_reader()` 按四级解析链兼容 400 `context.validation_errors`（`field`/`message`）、422 `context.errors`（`loc`/`msg`）、领域 `ValidationError`（`field`/`reason`）与 `EntityValidationError`（`entity`/`field`/`value`），产出统一 `field_errors: tuple[dict[str, str], ...]`、中文 `announcement`、`role="alert"`、`aria_live="assertive"`
 
 ---
 
@@ -82,9 +82,10 @@
   5. `wcag-4.1.2-interactive-name`（`ERROR`，存在 `<button>`、`a[href]`、`[role="button"]`/`[role="link"]` 时适用）：按 AccName 1.1 优先级计算可访问名称：`aria-labelledby`（目标存在且非空）> `aria-label`（trim 非空）> 子树可见文本（排除 `aria-hidden="true"` 子树）或子 `img[alt]`（trim 非空）/`<svg><title>` > `title`（trim 非空），无有效名称判 `ERROR`
   6. `wcag-1.3.1-heading-order`（混合分级，存在 `<h1>`–`<h6>` 时适用）：空标题（去空白文本与子 `img[alt]` 均空）判 `ERROR`；标题跨级递增跳跃（如 `<h1>` 直跳 `<h3>`）对标 axe-core `heading-order`（best-practice）判 `WARNING`（不阻断 `passed`）
   7. `wcag-1.3.1-table-headers`（`ERROR`，存在非 `role="presentation"|"none"` 的 `<table>` 时适用）：非展示性数据表格必须至少包含一个 `<th>` 或 `[role="columnheader"]`/`[role="rowheader"]`（仅有 `<caption>` 或 `aria-label` 不足以替代行列头，仍判 `ERROR`）
-  8. `wcag-2.4.7-focus-outline`（`ERROR`，存在 `<style>` 或含内联 `style` 节点时适用）：按 CSS 规则块解析，**显式豁免 `:focus:not(:focus-visible)`**（前提未同时禁用 `:focus-visible` 焦点环）；对裸 `:focus` / `:focus-visible` 规则块及内联样式检测 `outline: none|0|0px`、`outline-width: 0|0px`、`outline-style: none`（兼容 `!important`），当同规则块/节点无非空替代焦点样式（`box-shadow`/`border`/`outline-color` 有效值）且样式表中无对应 `:focus-visible` 恢复规则时判 `ERROR`
-  9. `wcag-1.4.3-inline-contrast`（`ERROR`，存在内联 `style` 同时声明十六进制 `color` 与 `background-color` 节点时适用）：支持 `#RRGGBB` 与 `#RGB`（展开为 6 位）及 `!important` 尾缀，调用 `WcagComplianceService.evaluate_contrast()` 按目标等级（AA/AAA）校验；对 `<h1>`/`<h2>` 或内联 `font-size >= 24px / 18pt`（或加粗且 `>= 18.66px / 14pt`）采用 `LARGE_TEXT` 阈值，其余采用 `NORMAL_TEXT` 阈值
+  8. `wcag-2.4.7-focus-outline`（`ERROR`，存在 `<style>` 或含内联 `style` 节点时适用）：解析前先剥离 `/* ... */` CSS 注释，按规则块（含 `@media` 内嵌块）拆分逗号分隔的多选择器分别判定，**显式豁免 `:focus:not(:focus-visible)`**（前提未同时禁用 `:focus-visible` 焦点环）；对裸 `:focus` / `:focus-visible` 规则块及内联样式检测 `outline: none|0|0px`、`outline-width: 0|0px`、`outline-style: none`（兼容 `!important`），当同规则块/节点无非空替代焦点样式（`box-shadow`/`border`/`outline-color` 有效值）且样式表中无对应 `:focus-visible` 恢复规则时判 `ERROR`
+  9. `wcag-1.4.3-inline-contrast`（`ERROR`，存在内联 `style` 同时显式声明十六进制 `color` 与 `background-color` 节点时适用；`background:` 简写/`rgb()`/命名色属静态审计不适用，跳过不误报）：支持 `#RRGGBB` 与 `#RGB`（展开为 6 位）及 `!important` 尾缀，调用 `WcagComplianceService.evaluate_contrast()` 按目标等级（AA/AAA）校验；对 `<h1>`/`<h2>` 或内联 `font-size >= 24px / 18pt`（或加粗且 `>= 18.66px / 14pt`）采用 `LARGE_TEXT` 阈值，其余采用 `NORMAL_TEXT` 阈值
   10. `wcag-2.4.1-skip-link`（`ERROR`，仅文档同时含 `<nav>` 与 `<main>` 时适用）：检查文档前部是否存在 `<a href="#<id>">` 跳过导航链接，且目标 `#<id>` 在文档中真实存在（指向 `<main>` 或其内部可定位锚点）
+- [ ] `HtmlAuditIssue.element` 仅提取开标签摘要并截断至 `MAX_AUDIT_ELEMENT_SNIPPET_CHARS = 120`（防大节点响应放大）；审计器强制使用迭代遍历（`soup.find_all`），严禁无上限递归防深嵌套 HTML `RecursionError`
 - [ ] 拒绝空/全空白 HTML 或超过 `MAX_HTML_AUDIT_CHARS = 512_000` 字符的输入，应用层抛出 `ValidationError`（`EXCEPTION_201`）
 - [ ] 端口契约隔离 `beautifulsoup4`/`lxml`，支持未来零改动领域/应用层替换为异步 `axe-core` / Playwright 浏览器适配器
 
@@ -98,7 +99,7 @@
 **And** 同时兼容 REST 请求级 `SessionMiddleware`（`ContextVar` 会话，仓储严禁 `commit()`）与 CLI/独立调用的 `session_factory` 短事务双模式
 
 **验证标准/Validation Criteria:**
-- [ ] `AccessibilityPreference` 实体不变量：`font_scale_percent` ∉ [100, 200]（允许区间内任意整数，如 125/150；`step=10` 仅作前端滑块建议）、`focus_ring_width_px` ∉ [2, 6]、非法 4 值闭集 `color_vision_mode`（`{standard, protanopia, deuteranopia, tritanopia}`，高对比由 `high_contrast: bool` 单一真源独占）、或 naive `datetime` 均抛 `EntityValidationError`（`EXCEPTION_242`）
+- [ ] `AccessibilityPreference` 实体不变量：`font_scale_percent` ∉ [100, 200]（允许区间内任意整数，如 125/150；`step=10` 仅作前端滑块建议）、`focus_ring_width_px` ∉ [2, 6]、非法 4 值闭集 `color_vision_mode`（`{standard, protanopia, deuteranopia, tritanopia}`，高对比由 `high_contrast: bool` 单一真源独占）、naive `datetime` / `utcoffset() is None` 或 `updated_at < created_at` 均抛 `EntityValidationError`（`EXCEPTION_242`）；非 UTC 偏移 aware `datetime` 在 `__post_init__` 强制归一为 UTC，`with_updates()` 默认采样复用 `src/domain/value_objects/timestamps.py::utc_now_after` 防墙钟回拨倒挂
 - [ ] `accessibility_preferences` 表含主键 `user_id`（UUID，**不建 `users.id` 外键**，与 `audit_log`/`token_usage_log`/`brand_templates` 一致）及三条具名 CHECK 约束（`ck_accessibility_pref_font_scale`、`ck_accessibility_pref_focus_ring`、`ck_accessibility_pref_color_mode` 4 值），`upgrade 020→021` / `downgrade 021→020` / 再次 `upgrade` 通过独立临时库（子进程隔离 `POSTGRES_DATABASE` 环境变量）往返验证
 - [ ] 数据库底层 `(SQLAlchemyError, OSError)` 异常（含 asyncpg 建连拒穿 `ConnectionRefusedError`）由仓储统一包装为 `StorageError`（`EXCEPTION_103`），不向应用层泄漏底层异常，且不吞没无会话/无工厂时的 `RuntimeError`
 - [ ] 集成测试按写路径二分隔离：ContextVar 单会话用例使用 `pg_session` 事务回滚；独立提交（`session_factory` / 并发双写 / HTTP）用例使用 `uuid4()` 唯一 `user_id` 并在写入前登记 teardown 逆序按 `user_id` 精确定向清理（严禁全表 `DELETE`/`TRUNCATE`）
@@ -115,11 +116,11 @@
 **验证标准/Validation Criteria:**
 - [ ] 6 个端点完整实现并通过契约校验：
   - `GET /api/v1/accessibility/preferences` → 200（`AccessibilityPreferenceResponse`）
-  - `PUT /api/v1/accessibility/preferences` → 200（支持局部字段更新；路由层基于 `model_fields_set` 拒绝空 `{}` 或对非空字段显式传 `null` 并抛 `ValidationError` 返回 400 `EXCEPTION_201`；实体不变量违约返回 400 `EXCEPTION_242`）
+  - `PUT /api/v1/accessibility/preferences` → 200（支持局部字段更新；请求模型设 `ConfigDict(extra="forbid")` + 字段级 `StrictBool`/`StrictInt`，**禁模型级 `strict=True`** 且**禁加 `ge`/`le`**；未知键/类型错/非法枚举走 `RequestValidationError` 返回 400 `EXCEPTION_201`；路由层基于 `model_fields_set` 拒绝空 `{}` 或显式传 `null` 抛领域 `ValidationError` 返回 400 `EXCEPTION_201`；数值越界由实体抛 `EntityValidationError` 返回 400 `EXCEPTION_242`）
   - `DELETE /api/v1/accessibility/preferences` → 200（重置并返回默认偏好，`is_default=true`，幂等）
   - `GET /api/v1/accessibility/tokens` → 200（支持 `?theme=light|dark|high-contrast`，非法 `theme` 返回 400 `EXCEPTION_201`）
-  - `POST /api/v1/accessibility/validate/contrast` → 200（支持 `pairs` 1~100 组色值对或 `brand_colors` 白标五色方案校验，二选一必填、皆空或超限返回 400 `EXCEPTION_201`）
-  - `POST /api/v1/accessibility/validate/html` → 200（支持 `level=AA|AAA`，空/空白/超 `512_000` 字符返回 400 `EXCEPTION_201`；POST 请求体含 `<script>` 经网关安全透传不误杀）
+  - `POST /api/v1/accessibility/validate/contrast` → 200（`ConfigDict(extra="forbid")`，支持 `pairs` 1~100 组色值对或 `brand_colors` 白标五色方案校验，以 `is not None` 判定二选一互斥、皆空/同传/超限返回 400 `EXCEPTION_201`）
+  - `POST /api/v1/accessibility/validate/html` → 200（`ConfigDict(extra="forbid")`，支持 `level=AA|AAA`，空/空白/超 `512_000` 字符返回 400 `EXCEPTION_201`，超网关 `2 MiB` 原始请求体返回 413 `EXCEPTION_504`；POST 请求体含 `<script>` 经网关安全透传不误杀）
 - [ ] 用户 A 更新的偏好仅对用户 A 可见，用户 B 读取仍返回 B 自己的偏好/默认值（租户/用户隔离验证）
 - [ ] 全部 6 个端点走网关既有 `default` 规则（不改动 `src/domain/services/gateway_route_policy.py` 11+1 具名规则表，且端点不调用 `has_role("admin")`/`has_any_role("admin")` 保持 `test_arch_api_gateway.py` 零漂移）
 - [ ] 异常路径覆盖 401（`EXCEPTION_205`）、400（`EXCEPTION_201`/`EXCEPTION_242`）、403（带有效 Bearer Token 经 `?theme=<script>alert(1)</script>` 触发网关 `EXCEPTION_503`）并验证 `error.code` + `error.message` + `error.context` + `request_id` + `X-Error-Code`
@@ -135,8 +136,8 @@
 
 **验证标准/Validation Criteria:**
 - [ ] `OutputFormat` 枚举扩展 `ACCESSIBLE = "accessible"`，`get_formatter("accessible")` 返回 `accessible_formatter.render`（同步更新 `formatters/__init__.py` `__all__`、报错提示与 `allowed` 元组、`main.py::_APP_HELP` 八模块文案及 `test_cli_framework.py` 枚举断言），原有 `json`/`table`/`pretty` 行为 100% 不变
-- [ ] `NO_COLOR=1`（遵循 https://no-color.org/，仅当值非空字符串时生效）且 `FORCE_COLOR=1` 并存时，`create_cli_app()` 自动关闭 rich 彩色帮助渲染（`rich_markup_mode=None`、`pretty_exceptions_enable=False`），且 `accessibility_commands.py` 子应用不硬编码 `rich_markup_mode="rich"`，输出不含 `\x1b[` 转义序列（配 `FORCE_COLOR=1` + `NO_COLOR=""` 阳性对照验证确实含 `\x1b[`）
-- [ ] `sisys accessibility tokens --theme high-contrast --format accessible`、`sisys accessibility check-contrast --fg #0958D9 --bg #FFFFFF --format json`、`sisys accessibility audit-html --file <path> --level AA --format table` 全部可执行且支持 `--dry-run` / `--mock`；文件不存在抛 `NotFoundError`（`EXCEPTION_202`）、非 UTF-8 编码抛 `ValidationError`（`EXCEPTION_201`）
+- [ ] `NO_COLOR=1`（遵循 https://no-color.org/，仅当值非空字符串时生效）且 `FORCE_COLOR=1` 并存时，`create_cli_app()` 自动关闭 rich 彩色帮助渲染（`rich_markup_mode=None`、`pretty_exceptions_enable=False`），且 `accessibility_commands.build_app()` 自身亦按 `is_no_color_enabled()` 透传 `rich_markup_mode`（保障独立调用子应用同样零 ANSI），输出不含 `\x1b[` 转义序列（配 `FORCE_COLOR=1` + `NO_COLOR=""` 阳性对照验证确实含 `\x1b[`）
+- [ ] `sisys accessibility tokens --theme high-contrast --format accessible`、`sisys accessibility check-contrast --fg #0958D9 --bg #FFFFFF --format json`、`sisys accessibility audit-html --file <path> --level AA --format table` 全部可执行且声明完整 6 项共享选项（`--yes`/`--cost-budget`/`--session`/`--dry-run`/`--mock`/`--format`）；`audit-html` 文件校验落位 `real_runner`（`--dry-run`/`--mock` 零磁盘 IO 短路预览），三步守卫依次拦截不存在/目录（`NotFoundError` `EXCEPTION_202`）、超 `MAX_CLI_HTML_FILE_BYTES=2 MiB`（`ValidationError` `EXCEPTION_201` 防 OOM）与非 UTF-8 编码（`ValidationError` `EXCEPTION_201`）
 - [ ] 对比度校验/HTML 审计命令输出明确的双重编码结论文本（`[通过] PASS` / `[未通过] FAIL`），不依赖颜色表达结果
 - [ ] 子进程导入守卫验证 `create_cli_app(lambda _: None)` 后 `fastapi`、`bs4`、`src.interfaces.api.accessibility`、`src.application.services.accessibility_service` 均不在 `sys.modules` 中；新增 CLI 单测严禁调用 `main_cli.main()`（规避 `7-4-DF1` `.env` 污染）
 
@@ -200,8 +201,8 @@
 
 #### 数据模型 (Data Models)
 - [ ] **单一真源常量（Single Source of Truth）**：
-  - 领域层 `src/domain/value_objects/accessibility.py`：`FONT_SCALE_MIN_PERCENT = 100`、`FONT_SCALE_MAX_PERCENT = 200`、`FONT_SCALE_STEP_PERCENT = 10`、`FOCUS_RING_MIN_WIDTH_PX = 2`、`FOCUS_RING_MAX_WIDTH_PX = 6`、`MAX_FLASH_FREQUENCY_HZ = 3`（WCAG 2.3.1）、`SUPPORTED_THEMES = ("light", "dark", "high-contrast")`、`COLOR_TOKEN_KEYS = ("bg_primary", "bg_surface", "text_primary", "text_body", "text_secondary", "brand_primary", "brand_hover", "focus_ring", "border_ui", "status_success_fg", "status_success_bg", "status_warning_fg", "status_warning_bg", "status_danger_fg", "status_danger_bg", "status_info_fg", "status_info_bg")`
-  - 应用层 `src/application/ports/accessibility.py`：`MAX_CONTRAST_BATCH_PAIRS = 100`、`MAX_HTML_AUDIT_CHARS = 512_000`、`BRAND_COLOR_REQUIRED_KEYS = ("title_color", "header_bg_color", "grid_color", "callout_bg_color", "callout_text_color")`
+  - 领域层 `src/domain/value_objects/accessibility.py`：`FONT_SCALE_MIN_PERCENT = 100`、`FONT_SCALE_MAX_PERCENT = 200`、`FONT_SCALE_STEP_PERCENT = 10`、`FOCUS_RING_MIN_WIDTH_PX = 2`、`FOCUS_RING_MAX_WIDTH_PX = 6`、`MAX_FLASH_FREQUENCY_HZ = 3`（WCAG 2.3.1）、`MAX_AUDIT_ELEMENT_SNIPPET_CHARS = 120`、`SUPPORTED_THEMES = ("light", "dark", "high-contrast")`、`COLOR_TOKEN_KEYS = ("bg_primary", "bg_surface", "text_primary", "text_body", "text_secondary", "brand_primary", "brand_hover", "focus_ring", "border_ui", "status_success_fg", "status_success_bg", "status_warning_fg", "status_warning_bg", "status_danger_fg", "status_danger_bg", "status_info_fg", "status_info_bg")`、`DUAL_ENCODED_STATUS_CODES = ("healthy", "degraded", "unhealthy", "unavailable", "unknown", "success", "warning", "danger", "info")`、`HTML_AUDIT_RULE_IDS = ("wcag-3.1.1-html-lang", "wcag-2.4.2-page-title", "wcag-1.1.1-img-alt", "wcag-1.3.1-form-label", "wcag-4.1.2-interactive-name", "wcag-1.3.1-heading-order", "wcag-1.3.1-table-headers", "wcag-2.4.7-focus-outline", "wcag-1.4.3-inline-contrast", "wcag-2.4.1-skip-link")`
+  - 应用层 `src/application/ports/accessibility.py`：`MAX_CONTRAST_BATCH_PAIRS = 100`、`MAX_HTML_AUDIT_CHARS = 512_000`、`MAX_CLI_HTML_FILE_BYTES = 2 * 1024 * 1024`（对齐网关 `STANDARD` 2 MiB）、`BRAND_COLOR_REQUIRED_KEYS = ("title_color", "header_bg_color", "grid_color", "callout_bg_color", "callout_text_color")`、`UPDATABLE_PREFERENCE_FIELDS = frozenset({"color_vision_mode", "high_contrast", "reduced_motion", "font_scale_percent", "screen_reader_optimized", "keyboard_shortcuts_enabled", "focus_ring_width_px", "cli_no_color"})`
 - [ ] **值对象** `src/domain/value_objects/accessibility.py`（纯 stdlib，零第三方依赖）：
   - `WcagLevel(str, Enum)`: `AA = "AA"`, `AAA = "AAA"`
   - `ColorVisionMode(str, Enum)`: `STANDARD = "standard"`, `PROTANOPIA = "protanopia"`, `DEUTERANOPIA = "deuteranopia"`, `TRITANOPIA = "tritanopia"`（4 值闭集；对标 CSS Media Queries L5 `prefers-contrast` 与 `high_contrast: bool` 正交建模，杜绝双真源矛盾；3 种色盲枚举后端当前经双重编码保障，前端色板滤波随 OD-1 归 Epic 21/22）
@@ -210,13 +211,40 @@
   - `AuditSeverity(str, Enum)`: `ERROR = "error"`, `WARNING = "warning"`
   - `ColorHex`: `@dataclass(frozen=True)`，`value: str`（正则 `^#[0-9A-Fa-f]{6}$`，归一为大写；`rgb_tuple() -> tuple[int, int, int]`）
   - `ContrastEvaluation`: `@dataclass(frozen=True)`，`foreground: str`, `background: str`, `ratio: float`（2 位小数展示值）, `exact_ratio: float`（未舍入精确比值）, `target: ContrastTarget`, `passes_aa: bool`, `passes_aaa: bool`, `required_aa_ratio: float`, `required_aaa_ratio: float`
-  - `DualEncodedStatus`: `@dataclass(frozen=True)`，`status_code: str`, `tone: StatusTone`, `label_zh: str`, `label_en: str`, `symbol: str`, `aria_role: str`, `aria_live: str`, `foreground: str`, `background: str`, `contrast_ratio: float`
-    - **9 态冻结 ARIA 映射**：`healthy`/`success`/`info`/`unknown`/`degraded`/`warning` 固定 `aria_role="status"`, `aria_live="polite"`（用于动态状态变更容器；静态徽章前端消费时可覆写 `off`）；`unhealthy`/`unavailable`/`danger` 固定 `aria_role="alert"`, `aria_live="assertive"`
-  - `KeyboardShortcutSpec`: `@dataclass(frozen=True)`，`keys: str`, `action_id: str`, `description_zh: str`, `description_en: str`, `scope: str`（`"global"` 4 项：`Ctrl+1`/`Ctrl+2`/`Ctrl+3`/`Esc`；`"slider"` 4 项：`ArrowLeft`/`ArrowRight`/`Home`/`End`）
+  - `DualEncodedStatus`: `@dataclass(frozen=True)`，`status_code: str`, `tone: StatusTone`, `label_zh: str`, `label_en: str`, `symbol: str`, `aria_role: str`, `aria_live: str`, `foreground: str`, `background: str`, `contrast_ratio: float`（完整 9 态定序定义见下方「9 态双重编码冻结真源表」；静态徽章前端消费时可覆写 `aria_live="off"`）
+  - `KeyboardShortcutSpec`: `@dataclass(frozen=True)`，`keys: str`, `action_id: str`, `description_zh: str`, `description_en: str`, `scope: str`（完整 8 项冻结定义见下方「8 项快捷键冻结真源表」）
   - `AccessibilityTokenPalette`: `@dataclass(frozen=True)`，`theme: str`（`light`/`dark`/`high-contrast`）, `wcag_level: WcagLevel`, `colors: Mapping[str, str]`（`__post_init__` 强制包装为 `MappingProxyType(dict(colors))` 保障深度不可变，键集合恒等于 `COLOR_TOKEN_KEYS`）, `focus_ring_color: str`, `focus_ring_width_px: int`（`2`）, `focus_ring_style: str`（`"solid"`）, `font_scale_min_percent: int`（`100`）, `font_scale_max_percent: int`（`200`）, `font_scale_step_percent: int`（`10`）, `reduced_motion_supported: bool`（`True`）, `reduced_motion_policy: str`（`"respect-prefers-reduced-motion"`）, `max_flash_frequency_hz: int`（`3`）, `shortcuts: tuple[KeyboardShortcutSpec, ...]`
-  - `HtmlAuditIssue`: `@dataclass(frozen=True)`，`rule_id: str`, `wcag_criterion: str`, `severity: AuditSeverity`, `element: str`, `message: str`, `remediation: str`
+  - `HtmlAuditIssue`: `@dataclass(frozen=True)`，`rule_id: str`, `wcag_criterion: str`, `severity: AuditSeverity`, `element: str`（开标签摘要，截断至 `MAX_AUDIT_ELEMENT_SNIPPET_CHARS = 120`）, `message: str`, `remediation: str`
   - `HtmlAuditReport`: `@dataclass(frozen=True)`，`level: WcagLevel`, `passed: bool`, `total_checks: int`, `passed_checks: int`, `pass_rate: float`, `checked_rules: tuple[str, ...]`, `inapplicable_rules: tuple[str, ...]`, `issues: tuple[HtmlAuditIssue, ...]`
-- [ ] **领域实体** `src/domain/entities/accessibility_preference.py`（纯 stdlib，`@dataclass(frozen=True)`，提供 `@classmethod create_default(cls, user_id: UUID, *, now: datetime | None = None)` 与 `with_updates(self, *, color_vision_mode: ..., high_contrast: ..., reduced_motion: ..., font_scale_percent: ..., screen_reader_optimized: ..., keyboard_shortcuts_enabled: ..., focus_ring_width_px: ..., cli_no_color: ..., now: datetime | None = None) -> AccessibilityPreference`）：
+
+**9 态双重编码冻结真源表（定序对齐 `DUAL_ENCODED_STATUS_CODES`；前景/背景取对应色板 token 键，高对比取 `high-contrast` 色板）：**
+
+| `status_code` | `tone` | `label_zh` | `label_en` | `symbol` | `aria_role` | `aria_live` | 前景 / 背景 Token 键 |
+|---|---|---|---|---|---|---|---|
+| `healthy` | `SUCCESS` | `健康` | `Healthy` | `✓` | `status` | `polite` | `status_success_fg` / `status_success_bg` |
+| `degraded` | `WARNING` | `降级` | `Degraded` | `▲` | `status` | `polite` | `status_warning_fg` / `status_warning_bg` |
+| `unhealthy` | `DANGER` | `异常` | `Unhealthy` | `✕` | `alert` | `assertive` | `status_danger_fg` / `status_danger_bg` |
+| `unavailable` | `DANGER` | `不可用` | `Unavailable` | `⊘` | `alert` | `assertive` | `status_danger_fg` / `status_danger_bg` |
+| `unknown` | `NEUTRAL` | `未知` | `Unknown` | `?` | `status` | `polite` | `text_secondary` / `bg_surface` |
+| `success` | `SUCCESS` | `成功` | `Success` | `✓` | `status` | `polite` | `status_success_fg` / `status_success_bg` |
+| `warning` | `WARNING` | `警告` | `Warning` | `▲` | `status` | `polite` | `status_warning_fg` / `status_warning_bg` |
+| `danger` | `DANGER` | `危险` | `Danger` | `✕` | `alert` | `assertive` | `status_danger_fg` / `status_danger_bg` |
+| `info` | `INFO` | `提示` | `Info` | `ℹ` | `status` | `polite` | `status_info_fg` / `status_info_bg` |
+
+**8 项快捷键冻结真源表（对齐 `prd.md:1967,2013` 与 `ux-design-specification.md:1442,1444`）：**
+
+| `keys` | `action_id` | `description_zh` | `description_en` | `scope` |
+|---|---|---|---|---|
+| `Ctrl+1` | `navigate.overview` | `切换到战略总览页面` | `Switch to Strategy Overview` | `global` |
+| `Ctrl+2` | `navigate.workspace` | `切换到分析工作台页面` | `Switch to Analysis Workspace` | `global` |
+| `Ctrl+3` | `navigate.decisions` | `切换到决策评审页面` | `Switch to Decision Review` | `global` |
+| `Esc` | `modal.close` | `关闭当前弹窗或抽屉` | `Close active dialog or drawer` | `global` |
+| `ArrowLeft` | `slider.decrement` | `权重滑块向最小方向步进减少` | `Decrease slider value by one step` | `slider` |
+| `ArrowRight` | `slider.increment` | `权重滑块向最大方向步进增加` | `Increase slider value by one step` | `slider` |
+| `Home` | `slider.min` | `权重滑块跳转至最小值` | `Jump slider to minimum value` | `slider` |
+| `End` | `slider.max` | `权重滑块跳转至最大值` | `Jump slider to maximum value` | `slider` |
+
+- [ ] **领域实体** `src/domain/entities/accessibility_preference.py`（纯 stdlib，`@dataclass(frozen=True)`，提供 `@classmethod create_default(cls, user_id: UUID, *, now: datetime | None = None)` 与 `with_updates(self, *, color_vision_mode: ..., high_contrast: ..., reduced_motion: ..., font_scale_percent: ..., screen_reader_optimized: ..., keyboard_shortcuts_enabled: ..., focus_ring_width_px: ..., cli_no_color: ..., now: datetime | None = None) -> AccessibilityPreference`；`with_updates` 默认采样复用 `src/domain/value_objects/timestamps.py::utc_now_after(self.created_at)`）：
   - 字段与不变量：
     | 字段 | 类型 | 默认值 | 不变量守卫（违约抛 `EntityValidationError` `EXCEPTION_242`） |
     |------|------|--------|----------------------------------------------|
@@ -229,8 +257,8 @@
     | `keyboard_shortcuts_enabled` | `bool` | `True` | `type(v) is bool` |
     | `focus_ring_width_px` | `int` | `2` | `type(v) is int and 2 <= v <= 6` |
     | `cli_no_color` | `bool` | `False` | `type(v) is bool` |
-    | `created_at` | `datetime` | UTC now | `isinstance(v, datetime) and v.tzinfo is not None` |
-    | `updated_at` | `datetime` | UTC now | `isinstance(v, datetime) and v.tzinfo is not None` |
+    | `created_at` | `datetime` | UTC now | `isinstance(v, datetime) and v.tzinfo is not None and v.utcoffset() is not None`，并在 `__post_init__` 经 `v.astimezone(UTC)` 强制归一为 UTC |
+    | `updated_at` | `datetime` | UTC now | 同上归一为 UTC，且强校验 `updated_at >= created_at` |
 - [ ] **应用层 DTO** `src/application/ports/accessibility.py`（全部 `@dataclass(frozen=True)`）：
   - `PreferenceView(preference: AccessibilityPreference, is_default: bool)`
   - `ContrastPairInput(foreground: str, background: str, target: ContrastTarget = ContrastTarget.NORMAL_TEXT, label: str = "")`
@@ -274,18 +302,18 @@
 | `WcagComplianceService` | `encode_status(status_code: str, *, high_contrast: bool = False)` | 同步 | `DualEncodedStatus`（9 态精确映射；未知码统一兜底 `unknown` 中性态） | 无 |
 | `WcagComplianceService` | `list_status_catalog(*, high_contrast: bool = False)` | 同步 | `tuple[DualEncodedStatus, ...]`（9 种标准状态定序元组） | 无 |
 | `AccessibilityPreferenceRepositoryPort` | `get_by_user_id(user_id: UUID)` | `async` | `AccessibilityPreference \| None`（未配置返回 `None`） | `StorageError(103)` |
-| `AccessibilityPreferenceRepositoryPort` | `upsert(preference: AccessibilityPreference)` | `async` | `AccessibilityPreference`（`ON CONFLICT (user_id) DO UPDATE ... RETURNING` 保留原 `created_at`，刷新缓存防脏读） | `StorageError(103)` |
-| `AccessibilityPreferenceRepositoryPort` | `delete_by_user_id(user_id: UUID)` | `async` | `bool`（`True`=命中删除，`False`=原本不存在） | `StorageError(103)` |
+| `AccessibilityPreferenceRepositoryPort` | `upsert(preference: AccessibilityPreference)` | `async` | `AccessibilityPreference`（`pg_insert(Model)...on_conflict_do_update(...不含 created_at...).returning(Model).execution_options(populate_existing=True)` → `self._to_entity(scalar_one())` 后同步调 `session.expire_all()`） | `StorageError(103)` |
+| `AccessibilityPreferenceRepositoryPort` | `delete_by_user_id(user_id: UUID)` | `async` | `bool`（`True`=命中删除，`False`=原本不存在；执行后同步调 `session.expire_all()`） | `StorageError(103)` |
 | `HtmlAccessibilityAuditorPort` | `audit(html: str, *, level: WcagLevel = WcagLevel.AA)` | `async` | `HtmlAuditReport`（10 规则 EARL 三态计分，异步签名兼容未来 Playwright/`axe-core`） | 无（入参长度/空串由应用服务守卫） |
-| `AccessibilityServicePort` | `get_preferences(user_id: UUID)` | `async` | `PreferenceView`（未落库返回默认实例 + `is_default=True`，零写库） | `StorageError(103)` |
-| `AccessibilityServicePort` | `update_preferences(user_id: UUID, updates: Mapping[str, Any])` | `async` | `PreferenceView`（局部合并 + `upsert`，`is_default=False`） | `ValidationError(201)` / `EntityValidationError(242)` / `StorageError(103)` |
-| `AccessibilityServicePort` | `reset_preferences(user_id: UUID)` | `async` | `PreferenceView`（幂等删除并返回默认实例 + `is_default=True`） | `StorageError(103)` |
+| `AccessibilityServicePort` | `get_preferences(user_id: UUID)` | `async` | `PreferenceView`（未落库返回当次 UTC `now` 且 `created_at == updated_at` 的默认实例 + `is_default=True`，零写库） | `StorageError(103)` |
+| `AccessibilityServicePort` | `update_preferences(user_id: UUID, updates: Mapping[str, Any])` | `async` | `PreferenceView`（独立校验非空、全部键 `⊆ UPDATABLE_PREFERENCE_FIELDS`、无 `None` 值；恒视为显式保存意图，即使等值亦落库置 `is_default=False`、保留 `created_at` 经 `utc_now_after` 刷新 `updated_at`；并发双写采用全行 read-merge-upsert LWW 幂等语义） | `ValidationError(201)` / `EntityValidationError(242)` / `StorageError(103)` |
+| `AccessibilityServicePort` | `reset_preferences(user_id: UUID)` | `async` | `PreferenceView`（幂等删除并返回当次 UTC `now` 默认实例 + `is_default=True`） | `StorageError(103)` |
 | `AccessibilityServicePort` | `get_tokens(theme: str = "light")` | 同步 | `AccessibilityTokensSnapshot`（对应色板 + 9 态双重编码目录；`high-contrast` 时状态同步切高对比） | `ValidationError(201)` |
 | `AccessibilityServicePort` | `validate_contrast_batch(pairs: Sequence[ContrastPairInput])` | 同步 | `ContrastBatchResult`（`1 <= len(pairs) <= MAX_CONTRAST_BATCH_PAIRS`） | `ValidationError(201)` / `EntityValidationError(242)` |
 | `AccessibilityServicePort` | `audit_brand_colors(colors: Mapping[str, str])` | 同步 | `BrandColorAuditResult`（校验 `BRAND_COLOR_REQUIRED_KEYS` 5 键齐全及 3 组文本 AA + `grid_color` 信息提示；纯映射入参不强耦合 `brand_template` 模块） | `ValidationError(201)` / `EntityValidationError(242)` |
 | `AccessibilityServicePort` | `audit_html(html: str, *, level: WcagLevel = WcagLevel.AA)` | `async` | `HtmlAuditReport`（守卫非空非全空白且 `len(html) <= MAX_HTML_AUDIT_CHARS`） | `ValidationError(201)` |
 | `AccessibilityAdapter` | `encode_status(status_code: str, *, high_contrast: bool = False)` | 同步 | `DualEncodedStatus`（委派 `WcagComplianceService.encode_status`） | 无 |
-| `AccessibilityAdapter` | `format_error_for_screen_reader(error_payload: Mapping[str, Any])` | 同步 | `dict[str, Any]`（保留原 `error`/`request_id`，增 `role="alert"`、`aria_live="assertive"`、`announcement`、`field_errors`——同时解析 400 `validation_errors` 与 422 `errors`） | 无 |
+| `AccessibilityAdapter` | `format_error_for_screen_reader(error_payload: Mapping[str, Any])` | 同步 | `dict[str, Any]`（保留原 `error`/`request_id`，增 `role="alert"`、`aria_live="assertive"`、`announcement`、`field_errors`——按四级链解析：① `context.validation_errors` → ② `context.errors` → ③ 领域顶层 `context.field`[`reason`/`entity`+`value`] → ④ 空元组兜底） | 无 |
 | `AccessibilityAdapter` | `format_cli_accessible(payload: Any, *, screen_reader: bool = True, no_color: bool = True)` | 同步 | `str`（显式排除 `str`/`bytes` 防按字符遍历；无竖线/装饰框、空值转「无」、嵌套缩进与列表序号、`strip_ansi`） | 无 |
 | `AccessibilityAdapter` | `strip_ansi(text: str)` / `is_no_color_enabled(env: Mapping[str, str] \| None = None)` | 同步 | `str` / `bool`（`bool(env.get("NO_COLOR"))`，空串返回 `False`） | 无 |
 
@@ -339,23 +367,26 @@
 | `POST` | `/api/v1/accessibility/validate/contrast` | `validateAccessibilityContrast` | Bearer 认证 | `ContrastValidationRequest`（`pairs` 1~100 组 或 `brand_colors` 5 键映射，二选一必填） | `ContrastValidationResponse` | `400`, `401`, `403` |
 | `POST` | `/api/v1/accessibility/validate/html` | `validateAccessibilityHtml` | Bearer 认证 | `HtmlAccessibilityAuditRequest`（`html`: 1~512000 字符，`level`: `AA\|AAA` 默认 `AA`） | `HtmlAccessibilityAuditResponse` | `400`, `401`, `403` |
 
-**REST API 请求/响应核心字段契约（Pydantic 2，UTC aware `datetime` 统一序列化为 `Z` 结尾 ISO 8601）：**
+**REST API 请求/响应核心字段契约（Pydantic 2，UTC aware `datetime` 经实体归一后统一序列化为 `Z` 结尾 ISO 8601）：**
+- **请求模型通用守卫（四原则，防抢跑与宽容强转）**：① 全部 3 个请求模型配置 `model_config = ConfigDict(extra="forbid")`（OpenAPI 3.1 同步 `additionalProperties: false`）；② 布尔/整数/字符串字段采用字段级 `StrictBool`/`StrictInt`/`StrictStr`，**严禁模型级 `ConfigDict(strict=True)`**（实测 FastAPI 先 `json.loads` 再 `model_validate(dict)` 会误杀合法 JSON 字符串枚举）；③ 请求模型**严禁**加 `ge`/`le`/`min_length`/`max_length`，值域/批上限/字符长度校验单一落位领域实体与 `AccessibilityService`（避免抢跑使越界数值从 `EXCEPTION_242` 漂移为 `EXCEPTION_201`）；④ 错误码归属清晰：类型错/未知键/非法枚举值由 `RequestValidationError` 返回 400 `EXCEPTION_201`（`validation_errors`）；空 `{}`/显式 `null`/互斥冲突/超批/超长由路由或服务抛领域 `ValidationError` 返回 400 `EXCEPTION_201`（`{field, reason}`）；合法类型下的数值越界由实体抛 `EntityValidationError` 返回 400 `EXCEPTION_242`（`{entity, field, value}`）。注：FastAPI `0.111.1` 生成 OpenAPI 时会自动剥离 `"default": null`，且全可选模型无顶层 `"required"` 键。
 - `AccessibilityPreferenceResponse`：`user_id: UUID`, `color_vision_mode: ColorVisionMode`, `high_contrast: bool`, `reduced_motion: bool`, `font_scale_percent: int`, `screen_reader_optimized: bool`, `keyboard_shortcuts_enabled: bool`, `focus_ring_width_px: int`, `cli_no_color: bool`, `is_default: bool`, `created_at: datetime`, `updated_at: datetime`
-- `UpdateAccessibilityPreferenceRequest`：上述 8 个可变偏好字段均为 `T | None = None`（OpenAPI 3.1 与运行时 `anyOf: [{type: ...}, {type: null}]` 对齐，字段 `description` 显式标注「省略表示不修改，显式传 null 返回 400 EXCEPTION_201」）
+- `UpdateAccessibilityPreferenceRequest`：`ConfigDict(extra="forbid")`，8 个可变偏好字段（`color_vision_mode: ColorVisionMode | None = None`、5 个 `StrictBool | None = None`、2 个 `StrictInt | None = None`；OpenAPI 3.1 与运行时 `anyOf: [{type: ...}, {type: null}]` 对齐，字段 `description` 显式标注「省略表示不修改，显式传 null 返回 400 EXCEPTION_201」）
 - `AccessibilityTokensResponse`：`wcag_standard: str`, `theme: str`, `wcag_level: WcagLevel`, `colors: dict[str, str]`, `focus_ring: {color, width_px, style}`, `font_scale: {min_percent, max_percent, step_percent}`, `reduced_motion_supported: bool`, `reduced_motion_policy: str`, `max_flash_frequency_hz: int`, `shortcuts: list[KeyboardShortcutSchema]`, `statuses: list[DualEncodedStatusSchema]`
-- `ContrastValidationRequest`：`pairs: list[ContrastPairSchema] | None = None`（`{label: str = "", foreground: str, background: str, target: ContrastTarget = NORMAL_TEXT}`）, `brand_colors: dict[str, str] | None = None`（路由/服务层强制二选一互斥：皆空或同传均抛 `ValidationError` `EXCEPTION_201`）
+- `ContrastValidationRequest`：`ConfigDict(extra="forbid")`，`pairs: list[ContrastPairSchema] | None = None`（`{label: StrictStr = "", foreground: StrictStr, background: StrictStr, target: ContrastTarget = NORMAL_TEXT}`）, `brand_colors: dict[StrictStr, StrictStr] | None = None`（路由/服务层强制以 `is not None` 判定二选一互斥，禁止 falsy 吞空字典 `{}`；皆空或同传均抛 `ValidationError` `EXCEPTION_201`）
 - `ContrastValidationResponse`：`all_passed_aa: bool`, `all_passed_aaa: bool`, `results: list[ContrastEvaluationItemSchema]`, `grid_advisory: ContrastEvaluationSchema | None = None`, `grid_exemption_note: str | None = None`（仅白标校验时填充）
+- `HtmlAccessibilityAuditRequest`：`ConfigDict(extra="forbid")`，`html: StrictStr`, `level: WcagLevel = WcagLevel.AA`（两级防线分工：网关 `STANDARD` 档拦截 >2 MiB 原始请求体返回 `413 EXCEPTION_504`；应用服务拦截空/全空白或 >`512_000` 字符返回 `400 EXCEPTION_201`）
 - `HtmlAccessibilityAuditResponse`：`level: WcagLevel`, `passed: bool`, `total_checks: int`, `passed_checks: int`, `pass_rate: float`, `checked_rules: list[str]`, `inapplicable_rules: list[str]`, `issues: list[HtmlAuditIssueSchema]`
 
 #### CLI 契约 (CLI Contract — `sisys accessibility`)
-- [ ] 三条查询/诊断命令统一走 `src/interfaces/cli/controllers/base.py::execute_command(ctx, resolve, real_runner)`，控制器模块定义静态常量 `PORT_NAME = "accessibility_service"`，与 Story 7-1/7-4 全局参数短路契约（`--yes`+`--cost-budget` 守卫先于 `--dry-run` 先于 `--mock`）100% 一致
-- [ ] **退出码冻结**：三条命令均为查询/诊断态，正常执行（含对比度 `passes_aa=False` 或 HTML `passed=False`）退出码恒为 `0`，结论经输出载荷字段（`passes_aa`/`passed`）与双重编码结论字段 `verdict`（`"[通过] PASS"` / `"[未通过] FAIL"`）表达；参数/文件/编码非法抛 `DomainError`（`NotFoundError 202` / `ValidationError 201` / `EntityValidationError 242`）向上冒泡，由 `main_cli.main()` 统一映射 stderr + exit 1（在禁用 `main_cli.main()` 的 `CliRunner` 单测中通过 `result.exit_code == 1` 与 `isinstance(result.exception, ...)` 断言）
+- [ ] 三条查询/诊断命令统一走 `src/interfaces/cli/controllers/base.py::execute_command(ctx, resolve, real_runner)`，控制器模块定义静态常量 `PORT_NAME = "accessibility_service"`；**3 条命令签名均须显式声明完整 6 项共享选项**（`yes: _params.YesOption = False`、`cost_budget: _params.CostBudgetOption = None`、`session: _params.SessionOption = ""`、`dry_run: _params.DryRunOption = False`、`mock: _params.MockOption = False`、`fmt: _params.FormatOption = _params.OutputFormat.TABLE`），其中 `cost_budget` 经 `to_decimal()` 转换（捕获 `InvalidOperation` 转 `ValidationError(201)`）、`session` 经 `ensure_session()` 补全，与 Story 7-1/7-4 短路优先级（`--yes`+`--cost-budget` 守卫 → `--dry-run` → `--mock` → `real_runner`）100% 一致
+- [ ] **`audit-html` 文件校验落位与三步安全守卫**：因 `audit-html` 为只读诊断命令，文件存在性/体量/编码检查显式**落位于 `real_runner` 内**（使 `--dry-run` 与 `--mock` 零磁盘 IO 短路预览，与写命令 `document upload` 前置校验显式区分）；进入 `real_runner` 后按序执行三步守卫：① `not path.is_file()` → `NotFoundError(202)`（同时拦截目录防 `IsADirectoryError`）；② `path.stat().st_size > MAX_CLI_HTML_FILE_BYTES (2 MiB)` → `ValidationError(201)`（防超大文件 OOM）；③ UTF-8 解码失败（`UnicodeDecodeError`）→ `ValidationError(201)`
+- [ ] **参数归一与退出码冻结**：控制器对 `--theme`/`--target` 执行 `.strip().lower()`、对 `--level` 执行 `.strip().upper()`，非法值显式查白名单抛 `ValidationError(201)`（严禁裸调 `ContrastTarget(target)`/`WcagLevel(level)` 泄漏内置 `ValueError`）；三条命令均为查询/诊断态，正常执行（含 `passes_aa=False` 或 `passed=False`）退出码恒为 `0`，结论经 `passes_aa`/`passed` 与双重编码字段 `verdict`（`"[通过] PASS"` / `"[未通过] FAIL"`）表达；`DomainError` 向上冒泡由 `main_cli.main()` 统一映射 stderr + exit 1（`CliRunner` 单测断言 `result.exit_code == 1` 与 `isinstance(result.exception, ...)`）
 
-| 命令 | 选项与默认值 | 全局选项 | 正常输出核心字段 |
+| 命令 | 选项与默认值 | 共享选项（6 项全声明） | 正常输出核心字段 |
 |---|---|---|---|
-| `sisys accessibility tokens` | `--theme TEXT`（默认 `"light"`） | `--yes` / `--cost-budget` / `--dry-run` / `--mock` / `--format`（默认 `table`） | `wcag_standard`, `theme`, `wcag_level`, `colors`, `focus_ring`, `font_scale`, `max_flash_frequency_hz`, `shortcuts`, `statuses` |
-| `sisys accessibility check-contrast` | `--fg TEXT`（必填）, `--bg TEXT`（必填）, `--target TEXT`（默认 `"normal_text"`） | 同上 | `foreground`, `background`, `target`, `ratio`, `passes_aa`, `passes_aaa`, `required_aa_ratio`, `required_aaa_ratio`, `verdict`（`[通过] PASS` / `[未通过] FAIL`） |
-| `sisys accessibility audit-html` | `--file PATH`（必填）, `--level TEXT`（默认 `"AA"`） | 同上 | `file`, `level`, `passed`, `verdict`, `total_checks`, `passed_checks`, `pass_rate`, `checked_rules`, `inapplicable_rules`, `issue_count`, `issues` |
+| `sisys accessibility tokens` | `--theme TEXT`（默认 `"light"`，忽略大小写） | `--yes` / `--cost-budget` / `--session` / `--dry-run` / `--mock` / `--format`（默认 `table`） | `wcag_standard`, `theme`, `wcag_level`, `colors`, `focus_ring`, `font_scale`, `max_flash_frequency_hz`, `shortcuts`, `statuses` |
+| `sisys accessibility check-contrast` | `--fg TEXT`（必填）, `--bg TEXT`（必填）, `--target TEXT`（默认 `"normal_text"`，忽略大小写） | 同上 | `foreground`, `background`, `target`, `ratio`, `passes_aa`, `passes_aaa`, `required_aa_ratio`, `required_aaa_ratio`, `verdict`（`[通过] PASS` / `[未通过] FAIL`） |
+| `sisys accessibility audit-html` | `--file PATH`（必填，不设 `exists=True`，校验在 `real_runner`）, `--level TEXT`（默认 `"AA"`，忽略大小写） | 同上 | `file`, `level`, `passed`, `verdict`, `total_checks`, `passed_checks`, `pass_rate`, `checked_rules`, `inapplicable_rules`, `issue_count`, `issues` |
 
 #### 六边形架构约束（必须遵守）
 > **执行顺序：** 所有实现 Task 仅可依赖下述层间方向。领域层不得引入任何第三方依赖。
@@ -397,22 +428,22 @@
 
 #### 链路接线断言清单（Task 0 必选交付）
 
-> Epic 4 回顾行动项 7.1-1 + Story 7-4 审查强化要求：每行唯一编号 `W-01`~`W-12`，`tests/unit/architecture/test_arch_accessibility.py` 对本表首列编号与第 5 列承载文件/符号标识做**逐行显式双向对账**（适配 5 列表头正则，不照搬 7-4 2 列表头正则；缺行、多行或承载符号漂移即红）。
+> Epic 4 回顾行动项 7.1-1 + Story 7-4 审查强化要求：每行唯一编号 `W-01`~`W-12`，`tests/unit/architecture/test_arch_accessibility.py` 对本表首列编号与第 5 列承载文件/符号做**逐行显式双向对账**（适配 5 列表头正则，不照搬 7-4 2 列表头正则；第 5 列按 AST 验证真实 `ClassDef`/`FunctionDef` 定义存在，对 `W-06` 走 AST 解析 `_PROTECTED_OPERATIONS` 校验全部 6 条 `(method, path)` 二元组，杜绝注释子串误命中）。
 
-| 编号 | 接线组件 / 路径 | 接线位置（符号锚） | 验证内容 | 承载测试文件与标识 |
+| 编号 | 接线组件 / 路径 | 接线位置（符号锚） | 验证内容 | 承载测试文件与 AST 定义标识 |
 |---|---|---|---|---|
-| `W-01` | R1 偏好仓储端口注册 | `src/composition_root.py::bootstrap` → `accessibility_preference_repository` | `PortRegistry` 注册可达、8 维元数据一致、`build_accessibility_preference_repository(resolver)` 落位 | `tests/contracts/test_port_contract_accessibility.py::test_preference_repository_port_registered` |
-| `W-02` | R1 HTML 审计端口注册 | `src/composition_root.py::bootstrap` → `html_accessibility_auditor` | `PortRegistry` 注册可达、8 维元数据一致、`build_html_accessibility_auditor(resolver)` 落位 | `tests/contracts/test_port_contract_accessibility.py::test_html_auditor_port_registered` |
-| `W-03` | R2 无障碍服务端口注册 | `src/composition_root.py::bootstrap` → `accessibility_service` | `resolve("accessibility_service")` 可达且运行态内省持有 `accessibility_preference_repository` 与 `html_accessibility_auditor` | `tests/contracts/test_port_contract_accessibility.py::TestAccessibilityServiceWiring` |
-| `W-04` | ORM 模型共享元数据导出 | `src/infrastructure/storage/postgresql/models/__init__.py::AccessibilityPreferenceModel` | `AccessibilityPreferenceModel` 挂共享 `Base.metadata` 且与迁移 `021` 列/3 条 CHECK 静态及真库镜像 | `tests/integration/test_integration_accessibility.py::TestAccessibilityPreferenceMigrationAndPersistence` |
-| `W-05` | REST API 路由挂载 | `src/entrypoints/api_app.py::create_app` → `create_accessibility_router` | 6 个 `/api/v1/accessibility/*` 端点全部在 `create_app().routes` 可达且与 `openapi.yaml` 双向对账 | `tests/contracts/test_api_contract_accessibility.py::TestAccessibilityOpenApiSync` |
-| `W-06` | 运行时认证矩阵同步 | `tests/unit/interfaces/api/test_app.py::_PROTECTED_OPERATIONS` | 6 条 `/api/v1/accessibility/*` 受保护路径字面量全部登记并通过无 Token 401 运行时验证 | `tests/unit/interfaces/api/test_app.py::/api/v1/accessibility/preferences` |
-| `W-07` | 异常处理器 422/500 修复接线 | `src/interfaces/api/exception_handlers.py::ExceptionHandlers._handle_pydantic_error` & `_handle_unexpected_error` | 422 恒带 `X-Error-Code: EXCEPTION_201`；500 恒带 `request_id`、`error.context={}` 与 `X-Request-ID` | `tests/unit/interfaces/api/test_exception_handlers.py::TestAccessibilityErrorConsistency` |
-| `W-08` | 无障碍入站适配器接入 | `src/interfaces/adapters/accessibility_adapter.py::AccessibilityAdapter` | 状态双重编码、400/422 屏幕阅读器错误摘要、CLI 线性无障碍文本渲染可调用且零 `infrastructure` 依赖 | `tests/unit/interfaces/adapters/test_accessibility_adapter.py::TestAccessibilityAdapter` |
-| `W-09` | CLI `accessible` 格式化器与 `NO_COLOR` 接线 | `src/interfaces/cli/formatters/__init__.py::get_formatter` & `src/interfaces/cli/main.py::create_cli_app` | `OutputFormat.ACCESSIBLE` 分发至 `accessible_formatter.render`；`NO_COLOR` 非空时关闭 rich 色彩输出（含阳性对照） | `tests/unit/interfaces/cli/test_accessibility_commands.py::TestCliAccessibleOutputAndNoColor` |
-| `W-10` | CLI `accessibility` 命令组挂载 | `src/interfaces/cli/commands/accessibility_commands.py::build_app` → `src/interfaces/cli/main.py::create_cli_app`（`as build_accessibility_app`） | `sisys accessibility tokens/check-contrast/audit-html` 挂载可达，`--dry-run` 零 resolve、模块级零重导入 | `tests/unit/interfaces/cli/test_accessibility_commands.py::TestAccessibilityCliStartupLightweight` |
-| `W-11` | ReportLab PDF 无障碍元数据接线 | `src/infrastructure/reporting/reportlab_pdf_renderer.py::ReportLabPdfRenderer.render` | `SimpleDocTemplate` 传入 `lang="zh-CN"` 与 `displayDocTitle=True`，生成 PDF 含 `/Lang` 与 `/DisplayDocTitle` | `tests/unit/infrastructure/reporting/test_pdf_accessibility_metadata.py::TestPdfAccessibilityMetadata` |
-| `W-12` | 零领域事件与零 `EventPublisher` 守卫 | `src/domain/events` / `configs/event_channels.yaml` | 新增全部模块零导入 `EventPublisher`，全仓事件通道计数维持 56 | `tests/unit/architecture/test_arch_accessibility.py::TestZeroEventGuards` |
+| `W-01` | R1 偏好仓储端口注册 | `src/composition_root.py::bootstrap` → `accessibility_preference_repository` | `PortRegistry` 注册可达、8 维元数据一致、`build_accessibility_preference_repository(resolver)` 落位 | `tests/contracts/test_port_contract_accessibility.py::def test_preference_repository_port_registered` |
+| `W-02` | R1 HTML 审计端口注册 | `src/composition_root.py::bootstrap` → `html_accessibility_auditor` | `PortRegistry` 注册可达、8 维元数据一致、`build_html_accessibility_auditor(resolver)` 落位 | `tests/contracts/test_port_contract_accessibility.py::def test_html_auditor_port_registered` |
+| `W-03` | R2 无障碍服务端口注册 | `src/composition_root.py::bootstrap` → `accessibility_service` | `resolve("accessibility_service")` 可达且运行态内省持有 `accessibility_preference_repository` 与 `html_accessibility_auditor` | `tests/contracts/test_port_contract_accessibility.py::class TestAccessibilityServiceWiring` |
+| `W-04` | ORM 模型共享元数据导出 | `src/infrastructure/storage/postgresql/models/__init__.py::AccessibilityPreferenceModel` | `AccessibilityPreferenceModel` 挂共享 `Base.metadata` 且与迁移 `021` 列/3 条 CHECK 静态及真库镜像 | `tests/integration/test_integration_accessibility.py::class TestAccessibilityPreferenceMigrationAndPersistence` |
+| `W-05` | REST API 路由挂载 | `src/entrypoints/api_app.py::create_app` → `create_accessibility_router` | 6 个 `/api/v1/accessibility/*` 端点全部在 `create_app().routes` 可达且与 `openapi.yaml` 四维双向对账 | `tests/contracts/test_api_contract_accessibility.py::class TestAccessibilityOpenApiSync` |
+| `W-06` | 运行时认证矩阵同步 | `tests/unit/interfaces/api/test_app.py::_PROTECTED_OPERATIONS` | AST 全量校验 `_PROTECTED_OPERATIONS` 含全部 6 条 `(method, "/api/v1/accessibility/...")` 二元组且通过无 Token 401 验证 | `tests/unit/interfaces/api/test_app.py::_PROTECTED_OPERATIONS` |
+| `W-07` | 异常处理器 422/500 修复接线 | `src/interfaces/api/exception_handlers.py::ExceptionHandlers._handle_pydantic_error` & `_handle_unexpected_error` | 422 恒带 `X-Error-Code: EXCEPTION_201`；500 恒带 `request_id`、`error.context={}` 与 `X-Request-ID` | `tests/unit/interfaces/api/test_exception_handlers.py::class TestAccessibilityErrorConsistency` |
+| `W-08` | 无障碍入站适配器接入 | `src/interfaces/adapters/accessibility_adapter.py::AccessibilityAdapter` | 状态双重编码、四级屏幕阅读器错误摘要、CLI 线性无障碍文本渲染可调用且零 `infrastructure` 依赖 | `tests/unit/interfaces/adapters/test_accessibility_adapter.py::class TestAccessibilityAdapter` |
+| `W-09` | CLI `accessible` 格式化器与 `NO_COLOR` 接线 | `src/interfaces/cli/formatters/__init__.py::get_formatter` & `src/interfaces/cli/main.py::create_cli_app` | `OutputFormat.ACCESSIBLE` 分发至 `accessible_formatter.render`；`NO_COLOR` 非空时关闭 rich 色彩输出（含阳性对照） | `tests/unit/interfaces/cli/test_accessibility_commands.py::class TestCliAccessibleOutputAndNoColor` |
+| `W-10` | CLI `accessibility` 命令组挂载 | `src/interfaces/cli/commands/accessibility_commands.py::build_app` → `src/interfaces/cli/main.py::create_cli_app`（`as build_accessibility_app`） | `sisys accessibility tokens/check-contrast/audit-html` 挂载可达，`--dry-run` 零 resolve、模块级零重导入 | `tests/unit/interfaces/cli/test_accessibility_commands.py::class TestAccessibilityCliStartupLightweight` |
+| `W-11` | ReportLab PDF 无障碍元数据接线 | `src/infrastructure/reporting/reportlab_pdf_renderer.py::ReportLabPdfRenderer.render` | `SimpleDocTemplate` 传入 `lang="zh-CN"` 与 `displayDocTitle=True`，生成 PDF 含 `/Lang` 与 `/DisplayDocTitle` | `tests/unit/infrastructure/reporting/test_pdf_accessibility_metadata.py::class TestPdfAccessibilityMetadata` |
+| `W-12` | 零领域事件与零 `EventPublisher` 守卫 | `src/domain/events` / `configs/event_channels.yaml` | 新增全部模块零导入 `EventPublisher`，全仓事件通道计数维持 56 | `tests/unit/architecture/test_arch_accessibility.py::class TestZeroEventGuards` |
 
 **Task 0 完成标志：**
 - [ ] 上述规范项全部定义完毕（含单一真源常量、数据模型、端口与方法契约、异常契约、API/CLI 契约、链路接线断言清单）
@@ -522,14 +553,14 @@
 
 | AC | 验收标准描述 | 关联 Task | 负责 Subtask | 测试文件 |
 |---|---|---|---|---|
-| AC-1 | WCAG 2.1 AA 对比度计算引擎与合规设计令牌（含 UX 色板勘误与 1.4.11 非文本自证） | Task 0 / Task 1 / Task 3 / Task 4 | Subtask 0.2, 1.1–1.4, 3.1–3.3, 4.7–4.10 | `tests/unit/domain/services/test_wcag_compliance_service.py`, `tests/unit/application/services/test_accessibility_service.py`, `tests/unit/interfaces/api/test_accessibility_routes.py` |
-| AC-2 | 色盲友好双重编码适配器 + 屏幕阅读器错误摘要 + 422/500 存量修复 | Task 0 / Task 1 / Task 4 | Subtask 0.1, 1.1–1.3, 4.1–4.6 | `tests/unit/interfaces/adapters/test_accessibility_adapter.py`, `tests/unit/interfaces/api/test_exception_handlers.py` |
-| AC-3 | HTML/文档片段 WCAG 2.1 AA 10 条规则静态审计引擎（R1+R3，EARL 三态） | Task 0 / Task 1 / Task 2 / Task 3 | Subtask 0.2, 1.5–1.7, 2.4–2.6, 3.1–3.3 | `tests/unit/infrastructure/accessibility/test_bs4_html_auditor.py`, `tests/unit/application/services/test_accessibility_service.py` |
-| AC-4 | 用户无障碍偏好实体不变量与 PostgreSQL 持久化（Alembic 021，4 值色觉枚举） | Task 0 / Task 1 / Task 2 / Task 3 / Task 6 | Subtask 0.2, 1.5–1.7, 2.1–2.3, 3.1–3.3, 6.1–6.2, 6.6 | `tests/unit/domain/entities/test_accessibility_preference.py`, `tests/unit/infrastructure/storage/test_accessibility_preference_repository.py`, `tests/integration/test_integration_accessibility.py` |
-| AC-5 | 6 个无障碍 REST API 端点、认证/用户隔离与 OpenAPI 3.1 契约 | Task 0 / Task 4 / Task 6 | Subtask 0.3–0.4, 0.8, 4.7–4.10, 6.3, 6.6 | `tests/unit/interfaces/api/test_accessibility_routes.py`, `tests/contracts/test_api_contract_accessibility.py`, `tests/unit/interfaces/api/test_app.py`, `tests/integration/test_integration_accessibility.py` |
-| AC-6 | CLI `NO_COLOR`、`--format accessible` 与轻量 `sisys accessibility` 命令组 | Task 0 / Task 5 / Task 8 | Subtask 0.8, 5.1–5.7, 8.3 | `tests/unit/interfaces/cli/test_accessibility_commands.py`, `tests/unit/interfaces/cli/test_cli_framework.py`, `tests/acceptance/test_acceptance_accessibility.py` |
-| AC-7 | ReportLab PDF `/Lang (zh-CN)` + `DisplayDocTitle` 增强与白标配色校验 | Task 2 / Task 3 / Task 6 | Subtask 2.7–2.9, 3.1–3.3, 6.4, 6.6 | `tests/unit/infrastructure/reporting/test_pdf_accessibility_metadata.py`, `tests/integration/test_integration_accessibility.py` |
-| AC-8 | P95 < 100ms、50 并发（PG 池零泄漏）、端口/API 契约、六边形架构与零事件守卫 | Task 0 / Task 2 / Task 3 / Task 6 / Task 7 / Task 8 | Subtask 0.1, 0.5, 2.8, 3.4–3.6, 6.5–6.6, 7.1–7.5, 8.4 | `tests/contracts/test_port_contract_accessibility.py`, `tests/integration/test_integration_accessibility.py`, `tests/unit/architecture/test_arch_accessibility.py` |
+| AC-1 | WCAG 2.1 AA 对比度计算引擎与合规设计令牌（含 UX 色板勘误与 1.4.11 非文本自证） | Task 0 / Task 1 / Task 3 / Task 4 / Task 8 | Subtask 0.2, 0.6, 1.1–1.4, 3.1–3.3, 4.7–4.10, 8.3 | `tests/unit/domain/services/test_wcag_compliance_service.py`, `tests/unit/application/services/test_accessibility_service.py`, `tests/unit/interfaces/api/test_accessibility_routes.py`, `tests/acceptance/test_acceptance_accessibility.py` |
+| AC-2 | 色盲友好双重编码适配器 + 四级屏幕阅读器错误摘要 + 422/500 存量修复 | Task 0 / Task 1 / Task 4 / Task 8 | Subtask 0.1, 0.6, 1.1–1.3, 4.1–4.6, 8.3 | `tests/unit/interfaces/adapters/test_accessibility_adapter.py`, `tests/unit/interfaces/api/test_exception_handlers.py`, `tests/acceptance/test_acceptance_accessibility.py` |
+| AC-3 | HTML/文档片段 WCAG 2.1 AA 10 条规则静态审计引擎（R1+R3，EARL 三态） | Task 0 / Task 1 / Task 2 / Task 3 / Task 8 | Subtask 0.2, 0.6, 1.5–1.7, 2.4–2.6, 3.1–3.3, 8.3 | `tests/unit/infrastructure/accessibility/test_bs4_html_auditor.py`, `tests/unit/application/services/test_accessibility_service.py`, `tests/acceptance/test_acceptance_accessibility.py` |
+| AC-4 | 用户无障碍偏好实体不变量与 PostgreSQL 持久化（Alembic 021，4 值色觉枚举） | Task 0 / Task 1 / Task 2 / Task 3 / Task 6 / Task 8 | Subtask 0.2, 0.6, 1.5–1.7, 2.1–2.3, 3.1–3.3, 6.1–6.2, 6.6, 8.3 | `tests/unit/domain/entities/test_accessibility_preference.py`, `tests/unit/infrastructure/storage/test_accessibility_preference_repository.py`, `tests/integration/test_integration_accessibility.py`, `tests/acceptance/test_acceptance_accessibility.py` |
+| AC-5 | 6 个无障碍 REST API 端点、认证/用户隔离与 OpenAPI 3.1 契约 | Task 0 / Task 4 / Task 6 / Task 8 | Subtask 0.3–0.4, 0.6, 0.8, 4.7–4.10, 6.3, 6.6, 8.3 | `tests/unit/interfaces/api/test_accessibility_routes.py`, `tests/contracts/test_api_contract_accessibility.py`, `tests/unit/interfaces/api/test_app.py`, `tests/integration/test_integration_accessibility.py`, `tests/acceptance/test_acceptance_accessibility.py` |
+| AC-6 | CLI `NO_COLOR`、`--format accessible` 与轻量 `sisys accessibility` 命令组 | Task 0 / Task 5 / Task 8 | Subtask 0.6, 0.8, 5.1–5.7, 8.3 | `tests/unit/interfaces/cli/test_accessibility_commands.py`, `tests/unit/interfaces/cli/test_cli_framework.py`, `tests/acceptance/test_acceptance_accessibility.py` |
+| AC-7 | ReportLab PDF `/Lang (zh-CN)` + `DisplayDocTitle` 增强与白标配色校验 | Task 0 / Task 2 / Task 3 / Task 6 / Task 8 | Subtask 0.6, 0.8, 2.7–2.9, 3.1–3.3, 6.4, 6.6, 8.3 | `tests/unit/infrastructure/reporting/test_pdf_accessibility_metadata.py`, `tests/integration/test_integration_accessibility.py`, `tests/acceptance/test_acceptance_accessibility.py` |
+| AC-8 | P95 < 100ms、50 并发（PG 池零泄漏）、端口/API 契约、六边形架构与零事件守卫 | Task 0 / Task 2 / Task 3 / Task 6 / Task 7 / Task 8 | Subtask 0.1, 0.5–0.6, 2.8, 3.4–3.6, 6.5–6.6, 7.1–7.5, 8.3–8.4 | `tests/contracts/test_port_contract_accessibility.py`, `tests/integration/test_integration_accessibility.py`, `tests/unit/architecture/test_arch_accessibility.py`, `tests/acceptance/test_acceptance_accessibility.py` |
 | AC-9 | 源码与测试交付物完成清单双向对账及收尾验收 | Task 0 / Task 8 | Subtask 0.6–0.7, 8.1–8.5 | `tests/acceptance/test_acceptance_accessibility.feature`, `tests/acceptance/test_acceptance_accessibility.py` |
 
 ---
@@ -548,12 +579,12 @@
 
 - [ ] Subtask 0.1: 确认领域零新增事件（`_FROZEN_EVENT_COUNT = 56`）与零新增异常码（复用 6 类标准异常，见上表「领域异常契约」；核对 `EntityValidationError` 直接父类 `ValidationError`、`GatewayInjectionDetectedError` 直接父类 `GatewayError`）
 - [ ] Subtask 0.2: 核对并冻结全部单一真源常量、数据模型字段（4 值 `ColorVisionMode`、`MappingProxyType` 不可变色板、EARL 三态 `HtmlAuditReport`）、核心方法契约表与 `accessibility_preferences` 表结构（Alembic 021 规格）
-- [ ] Subtask 0.3: 更新 `docs/api/openapi.yaml` 新增 4 路径 6 operation（路径键**不含 `/api/v1` 前缀**：`/accessibility/preferences`、`/accessibility/tokens`、`/accessibility/validate/contrast`、`/accessibility/validate/html`；**不增顶层 `tags:` 块**，仅在 operation 写 `tags: [accessibility]`；`security: [{OAuth2: []}]`，无 `nullable: true`，400/401/403 均为内联 response 引用 `#/components/schemas/DomainErrorResponse`）
-- [ ] Subtask 0.4: 编写 API 契约测试 `tests/contracts/test_api_contract_accessibility.py`（含 `openapi-spec-validator`、按 `"/api/v1" + yaml_path` 映射执行 `openapi.yaml` ↔ `create_app().openapi()` 递归结构 + `description` 对账与对账器正负样本自检），运行确认红阶段失败
-- [ ] Subtask 0.5: 编写端口契约测试 `tests/contracts/test_port_contract_accessibility.py`（延迟导入 3 个端口契约、8 维元数据表驱动、工厂参数名 `resolver` 与模块落位、`W-01`~`W-03` 独立方法与接线锚），运行确认红阶段失败
-- [ ] Subtask 0.6: 编写 Gherkin 验收测试 `tests/acceptance/test_acceptance_accessibility.feature` 与步骤文件 `tests/acceptance/test_acceptance_accessibility.py`（覆盖 AC-1~AC-9 规划的 22 条场景，含 400/401/403/422/500 异常路径与收尾对账 + `test_feature_scenarios_all_bound`，文件级标 `pytest.mark.xdist_group("accessibility-acceptance")`），运行确认红阶段失败
-- [ ] Subtask 0.7: 复核前置留项处置（含 `7-1-DF3`/`7-4-OD-2`/`7-4-DF7`）与偏离声明 `OD-1`~`OD-10`（确认外部归宿条目已在 `_bmad-output/implementation-artifacts/deferred-work.md` 同步登记）
-- [ ] Subtask 0.8: 同步更新 `docs/architecture/architecture.md`（§13.5 将适配器路径更新为 `src/interfaces/adapters/accessibility_adapter.py`，见 OD-9）与 `docs/architecture/interface-design.md`（§4.3 补 `accessible` 格式、§8.2 补 `/api/v1/accessibility/*` 端点组、§13.4 补 WCAG 2.1 AA 后端规则引擎与偏好持久化说明）
+- [ ] Subtask 0.3: 更新 `docs/api/openapi.yaml` 新增 4 路径 6 operation（路径键**不含 `/api/v1` 前缀**：`/accessibility/preferences`、`/accessibility/tokens`、`/accessibility/validate/contrast`、`/accessibility/validate/html`；**不增顶层 `tags:` 块**，仅在 operation 写 `tags: [accessibility]`；请求模型带 `additionalProperties: false`；`security: [{OAuth2: []}]`，无 `nullable: true`，400/401/403 均为内联 response 引用 `#/components/schemas/DomainErrorResponse`）
+- [ ] Subtask 0.4: 编写 API 契约测试 `tests/contracts/test_api_contract_accessibility.py`（定义 `class TestAccessibilityOpenApiSync` 承载 `W-05`；含 `openapi-spec-validator`、按 `"/api/v1" + yaml_path` 映射执行 `openapi.yaml` ↔ `create_app().openapi()` **四维递归对账**：① 4 路径 6 operation 方法集、② 3 个 `requestBody` 字段集/`additionalProperties: false`/`description`、③ `GET /tokens` `parameters`、④ `200`/`400`/`401`/`403` 响应 schema + 对账器正负样本自检），运行确认红阶段失败
+- [ ] Subtask 0.5: 编写端口契约测试 `tests/contracts/test_port_contract_accessibility.py`（延迟导入 3 个端口契约、8 维元数据表驱动、工厂参数名 `resolver` 与模块落位；显式定义 `def test_preference_repository_port_registered`[`W-01`]、`def test_html_auditor_port_registered`[`W-02`]、`class TestAccessibilityServiceWiring`[`W-03`] 与接线锚），运行确认红阶段失败
+- [ ] Subtask 0.6: 编写 Gherkin 验收测试 `tests/acceptance/test_acceptance_accessibility.feature` 与步骤文件 `tests/acceptance/test_acceptance_accessibility.py`（覆盖 AC-1~AC-9 规划的 **23 条场景**，含 400/401/403/422/500 异常路径、独立 `WARNING` 不阻断场景与收尾对账 + `test_feature_scenarios_all_bound`，文件级标 `pytest.mark.xdist_group("accessibility-acceptance")`），运行确认红阶段失败
+- [ ] Subtask 0.7: 复核前置留项处置（含 `7-1-DF3`/`7-4-OD-2`/`7-4-DF7`）与偏离声明 `OD-1`~`OD-10` 及留项 `7-5-DF1`（确认外部归宿条目已在 `_bmad-output/implementation-artifacts/deferred-work.md` 同步登记）
+- [ ] Subtask 0.8: 同步更新 `docs/architecture/architecture.md`（§13.5 将适配器路径扁平化为 `src/interfaces/adapters/accessibility_adapter.py`[OD-9]，并参照 Story 7-4 补注新增 CLI/API 模块）与 `docs/architecture/interface-design.md`（**§4.3** 补 `4.3.9 sisys accessibility` 命令清单、**§4.5** 输出格式表补 `accessible`、**§8.2** 补 `/accessibility/*`[不带 `/api/v1`]、**§13.3** 补 `/api/v1/accessibility/*`、**§13.4** 补后端 WCAG 2.1 AA 引擎与偏好持久化说明）
 
 **完成标准/Definition of Done:**
 - [ ] OpenAPI 3.1 规范 `docs/api/openapi.yaml` 通过 `openapi-spec-validator` 语法校验，且不破坏既有 `test_api_contract_api_gateway.py` / `test_api_contract_health_dashboard.py` / `test_api_contract_rest_api.py`
@@ -587,9 +618,9 @@
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | 编写 `tests/unit/domain/entities/test_accessibility_preference.py`（覆盖 `create_default()`、不变量守卫：`font_scale_percent` 99/201/bool 拒绝与 125/150 合法、`focus_ring_width_px` 1/7/bool 拒绝、4 值 `ColorVisionMode` 闭集与裸 `str` 拒绝、naive datetime 拒绝、`with_updates()` 局部更新保持 `created_at` 刷新 `updated_at`、两个异步 R1 Protocol 的 `@runtime_checkable` 检查） |
+| 🔴 红 | 编写 `tests/unit/domain/entities/test_accessibility_preference.py`（覆盖 `create_default()`、不变量守卫：`font_scale_percent` 99/201/bool 拒绝与 125/150 合法、`focus_ring_width_px` 1/7/bool 拒绝、4 值 `ColorVisionMode` 闭集与裸 `str`/旧值 `"high_contrast"` 拒绝、naive datetime 与 `updated_at < created_at` 拒绝、非 UTC `+08:00` aware datetime 归一为 UTC、`with_updates()` 复用 `utc_now_after` 保持 `created_at` 并单调刷新 `updated_at`、两个异步 R1 Protocol 的 `@runtime_checkable` 检查） |
 | 🟢 绿 | 实现 `src/domain/entities/accessibility_preference.py`、`src/domain/ports/accessibility_preference_repository.py` 与 `src/domain/ports/html_accessibility_auditor.py` |
-| 🟡 变异 | 临时放宽 `font_scale_percent` 上界、`focus_ring_width_px` 下界或删 `isinstance(v, ColorVisionMode)` 裸字符串守卫 → 确认单测红 → 还原确认绿 |
+| 🟡 变异 | 临时放宽 `font_scale_percent` 上界、删 `isinstance(v, ColorVisionMode)` 裸字符串守卫、删非 UTC 归一或删 `updated_at >= created_at` 守卫 → 确认单测红 → 还原确认绿 |
 | 🔄 重构 | 统一 `__all__` 导出与类型注解，运行 `ruff` + `mypy` + `lint-imports` |
 
 - [ ] Subtask 1.5: 🔴 红 — 编写 `tests/unit/domain/entities/test_accessibility_preference.py` 并运行确认失败
@@ -605,10 +636,11 @@
 
 ### Task 2: 基础设施层持久化、HTML 静态审计适配器、PDF 无障碍增强与装配工厂 — 含完整 TDD 循环
 
-**关联 AC:** AC-3, AC-4, AC-7
+**关联 AC:** AC-3, AC-4, AC-7, AC-8
 
 > ⚠️ **技术实证约束：**
-> - 仓储双模式会话必须直调 `session_context.get_session()` catch `RuntimeError` 再回退 `session_factory`（见 `brand_template_repository.py` 先例）；仓储只执行 `execute`/`flush`，**严禁**调 `commit()`；统一捕获 `(SQLAlchemyError, OSError)` 包装 `StorageError`（`EXCEPTION_103`），不截获无会话/无工厂的 `RuntimeError`；Core `pg_insert(...).on_conflict_do_update(index_elements=["user_id"], set_={...不含 created_at...}).returning(*AccessibilityPreferenceModel.__table__.c)` 配合 `session.expire_all()`（或 `get` 查询加 `.execution_options(populate_existing=True)`）防止 ORM Identity Map 脏读；
+> - 仓储双模式会话必须直调 `session_context.get_session()` catch `RuntimeError` 再回退 `session_factory`（见 `brand_template_repository.py` 先例）；仓储只执行 `execute`/`flush`，**严禁**调 `commit()`；统一捕获 `(SQLAlchemyError, OSError)` 包装 `StorageError`（`EXCEPTION_103`），不截获无会话/无工厂的 `RuntimeError`；
+> - **SQLAlchemy 2.0 零 `Any` 防 `MissingGreenlet` 写法**：`pg_insert(AccessibilityPreferenceModel).values(...).on_conflict_do_update(index_elements=["user_id"], set_={...不含 created_at...}).returning(AccessibilityPreferenceModel).execution_options(populate_existing=True)` → `entity = self._to_entity((await session.execute(stmt)).scalar_one())` → **之后**同步调用 `session.expire_all()`（`AsyncSession.expire_all()` 为同步方法，**严禁 `await`**，**严禁在 `_to_entity` 前调用**）；`get_by_user_id` 同加 `.execution_options(populate_existing=True)`，`delete_by_user_id` 执行后亦同步调用 `session.expire_all()`；
 > - `lxml` 无 `py.typed` 与存根，**`bs4_html_auditor.py` 严禁直接 `import lxml`**，仅 `from bs4 import BeautifulSoup` 并以字符串 `"lxml"` 传解析器名（`bs4` 自带 `py.typed`，mypy 零错）；
 > - ReportLab 4.5.1 原生支持 `SimpleDocTemplate(..., lang="zh-CN", displayDocTitle=True)`（`types-reportlab` 已声明，mypy 零错）；
 > - 装配工厂统一落位 `src/infrastructure/config/accessibility.py`（组合根零私有函数纪律；**3 个 `build_*` 工厂参数名必须命名为 `resolver`** 匹配 `resolver.py` `spec.impl(resolver=self)`）。
@@ -617,7 +649,7 @@
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | 编写 `tests/unit/infrastructure/storage/test_accessibility_preference_repository.py`（验证 ORM→实体映射、ContextVar 会话优先 / `session_factory` 回退、无会话无工厂抛出 `RuntimeError`、仓储禁调 `commit()`、`upsert` 走 `ON CONFLICT DO UPDATE ... RETURNING` 保留两个不同 UTC 时间戳中前者 `created_at` 推进后者 `updated_at` 并刷新缓存、底层 `SQLAlchemyError` 与 `OSError`/`ConnectionRefusedError` 均包装为 `StorageError` `EXCEPTION_103`） |
+| 🔴 红 | 编写 `tests/unit/infrastructure/storage/test_accessibility_preference_repository.py`（验证 ORM→实体映射、ContextVar 会话优先 / `session_factory` 回退、无会话无工厂抛出 `RuntimeError`、仓储禁调 `commit()`、`upsert` 走 `ON CONFLICT DO UPDATE ... RETURNING(Model)` 保留两个不同 UTC 时间戳中前者 `created_at` 推进后者 `updated_at` 并在 `_to_entity` 后同步调 `expire_all()`、底层 `SQLAlchemyError` 与 `OSError`/`ConnectionRefusedError` 均包装为 `StorageError` `EXCEPTION_103`） |
 | 🟢 绿 | 实现 `src/infrastructure/storage/postgresql/models/accessibility_preference.py`（继承 `models.outbox.Base`，主键 `user_id` 不建 `users.id` 外键，3 条 CHECK 含 4 值 `color_vision_mode`，同步导出于 `src/infrastructure/storage/postgresql/models/__init__.py`）、`deploy/postgresql/alembic/versions/021_accessibility_preferences.py` 与 `src/infrastructure/storage/postgresql/repository/accessibility_preference_repository.py` |
 | 🟡 变异 | ① 临时在 `upsert` 的 `set_` 中误覆写 `created_at` → 确认时间戳保留单测红；② 临时撤除 `OSError` 捕获或异常包装 → 确认单测红；③ 还原确认绿 |
 | 🔄 重构 | 核对 Alembic `021` 列类型与三条具名 CHECK 约束与 ORM 逐字镜像，运行 `ruff` + `mypy` |
@@ -630,8 +662,8 @@
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | 编写 `tests/unit/infrastructure/accessibility/test_bs4_html_auditor.py`（覆盖全部 10 条 WCAG 规则正/负/边界用例：BCP 47 `lang`、空/正常 `<title>`、H67 合法装饰图 `alt=""` vs `alt=""`+非空 `title`（F38）vs 缺 `alt`、`<input type="image">` 与多 ID `aria-labelledby`、AccName 1.1 名称优先级、空标题 `ERROR` vs 标题跳级 `WARNING` 不阻断 `passed`、仅 `<caption>` 无 `<th>` 仍判 `ERROR` 与 `role="presentation"` / `role="none"` 豁免、`:focus:not(:focus-visible)` 豁免 vs 裸 `:focus { outline-width: 0 !important }` 报错、内联 `#RGB`/`!important` 及大字号 `LARGE_TEXT` 阈值、skip-link 目标 `#id` 存在性、EARL 三态 `checked_rules`/`inapplicable_rules` 与 `total_checks == 0` 除零保护） |
-| 🟢 绿 | 实现 `src/infrastructure/accessibility/__init__.py` 与 `src/infrastructure/accessibility/bs4_html_auditor.py`（`BeautifulSoupHtmlAccessibilityAuditor`，异步 `async def audit(...)`，仅 `from bs4 import BeautifulSoup` 严禁 `import lxml`） |
+| 🔴 红 | 编写 `tests/unit/infrastructure/accessibility/test_bs4_html_auditor.py`（覆盖全部 10 条 WCAG 规则正/负/边界用例：BCP 47 `lang`、空/正常 `<title>`、H67 合法装饰图 `alt=""` vs `alt=""`+非空 `title`（F38）vs 缺 `alt`、`<input type="image">` 与多 ID `aria-labelledby`、AccName 1.1 名称优先级、空标题 `ERROR` vs 标题跳级 `WARNING` 不阻断 `passed`、仅 `<caption>` 无 `<th>` 仍判 `ERROR` 与 `role="presentation"` / `role="none"` 豁免、CSS `/*...*/` 注释剥离 + 逗号多选择器 + `@media` 内嵌块 + `:focus:not(:focus-visible)` 豁免 vs 裸 `:focus { outline-width: 0 !important }` 报错、内联 `#RGB`/`!important` 及大字号 `LARGE_TEXT`（`background:` 简写/`rgb()` 跳过不误报）、skip-link 目标 `#id` 存在性、`element` 开标签摘要截断 ≤120 字符、EARL 三态 `checked_rules`/`inapplicable_rules` 与 `total_checks == 0` 除零保护） |
+| 🟢 绿 | 实现 `src/infrastructure/accessibility/__init__.py` 与 `src/infrastructure/accessibility/bs4_html_auditor.py`（`BeautifulSoupHtmlAccessibilityAuditor`，异步 `async def audit(...)`，仅 `from bs4 import BeautifulSoup` 严禁 `import lxml`，强制迭代 `soup.find_all` 禁无上限递归） |
 | 🟡 变异 | 逐条关闭 10 条规则检测分支（重点验证 `wcag-1.1.1-img-alt` H67 装饰图例外、`wcag-2.4.7-focus-outline` `:focus:not(:focus-visible)` 豁免、`wcag-1.4.3-inline-contrast` 与 `wcag-1.3.1-heading-order` `WARNING` 分级）→ 确认对应单测红 → 还原确认绿 |
 | 🔄 重构 | 拆分独立规则检查私有方法保持单函数简洁清晰，验证 `mypy --no-incremental` 零错误零 `# type: ignore` |
 
@@ -643,7 +675,7 @@
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | 编写 `tests/unit/infrastructure/reporting/test_pdf_accessibility_metadata.py`（断言默认态与全部三套白标预设生成的 PDF bytes 均包含 `b"/Lang (zh-CN)"` 与 `b"/DisplayDocTitle true"`） |
+| 🔴 红 | 编写 `tests/unit/infrastructure/reporting/test_pdf_accessibility_metadata.py`（定义 `class TestPdfAccessibilityMetadata` 承载 `W-11`，断言默认态与全部三套白标预设生成的 PDF bytes 均包含 `b"/Lang (zh-CN)"` 与 `b"/DisplayDocTitle true"`） |
 | 🟢 绿 | 修改 `src/infrastructure/reporting/reportlab_pdf_renderer.py` 在 `SimpleDocTemplate(...)` 传入 `lang="zh-CN"` 与 `displayDocTitle=True`；新增 `src/infrastructure/config/accessibility.py` 提供 3 个 `build_*(resolver: Resolver)` 端口装配工厂 |
 | 🟡 变异 | 临时移除 `lang="zh-CN"` 或 `displayDocTitle=True` → 确认单测红 → 还原确认绿；回归运行全部既有 PDF / 白标单测 |
 | 🔄 重构 | 核对既有 6-5b/6-11 测试 100% 绿，运行 `ruff` + `mypy` |
@@ -668,9 +700,9 @@
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | 编写 `tests/unit/application/services/test_accessibility_service.py`（覆盖未落库用户返回 `PreferenceView(is_default=True)` 且仓储零写调用、局部更新合并字段并 `upsert` 返回 `is_default=False`、重置删除并返回默认值、三套 `theme` 令牌查询与非法 `theme` 抛 `EXCEPTION_201`、对比度批量校验空列表与超 `MAX_CONTRAST_BATCH_PAIRS=100` 抛 `EXCEPTION_201`、HTML 空串与超 `MAX_HTML_AUDIT_CHARS=512_000` 抛 `EXCEPTION_201`、`audit_brand_colors()` 对三套内置白标预设均 AA 通过及缺键/违规自定义色板定位） |
-| 🟢 绿 | 实现 `src/application/ports/accessibility.py`（`AccessibilityServicePort`、冻结 DTO 与单一真源上限常量）与 `src/application/services/accessibility_service.py`（`AccessibilityService`） |
-| 🟡 变异 | 临时撤除 HTML 长度上限、对比度批上限或改坏未落库用户只读语义 → 确认单测红 → 还原确认绿 |
+| 🔴 红 | 编写 `tests/unit/application/services/test_accessibility_service.py`（覆盖未落库用户返回 `PreferenceView(is_default=True)` 且 `created_at == updated_at`、仓储零写调用、局部更新及等值保存均落库置 `is_default=False`、`update_preferences` 独立守卫空映射/未知键/`None` 值抛 `EXCEPTION_201`、重置删除并返回默认值、三套 `theme` 令牌查询与非法 `theme` 抛 `EXCEPTION_201`、对比度批量校验空列表与超 `MAX_CONTRAST_BATCH_PAIRS=100` 抛 `EXCEPTION_201`、HTML 空串与超 `MAX_HTML_AUDIT_CHARS=512_000` 抛 `EXCEPTION_201`、`audit_brand_colors()` 对三套内置白标预设均 AA 通过及缺键/违规自定义色板定位） |
+| 🟢 绿 | 实现 `src/application/ports/accessibility.py`（`AccessibilityServicePort`、冻结 DTO、`UPDATABLE_PREFERENCE_FIELDS` 与单一真源上限常量）与 `src/application/services/accessibility_service.py`（`AccessibilityService`） |
+| 🟡 变异 | 临时撤除 HTML 长度上限、对比度批上限、`UPDATABLE_PREFERENCE_FIELDS` 白名单守卫或改坏未落库用户只读语义 → 确认单测红 → 还原确认绿 |
 | 🔄 重构 | 收敛校验常量，确保 `src/application/` 零外部/下层依赖，运行 `ruff` + `mypy` |
 
 - [ ] Subtask 3.1: 🔴 红 — 编写 `tests/unit/application/services/test_accessibility_service.py` 并运行确认失败
@@ -709,9 +741,9 @@
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | 编写 `tests/unit/interfaces/adapters/test_accessibility_adapter.py`（覆盖 9 种状态双重编码、高对比切换与未知状态码统一回退 `unknown` 中性态、屏幕阅读器错误摘要同时兼容 400 `context.validation_errors` 与 422 `context.errors`、CLI 屏幕阅读器线性格式化对 dict/list/嵌套/空值/`str` 与 `bytes` 不按字符拆分/ANSI 剥离、`is_no_color_enabled` 严格区分未设/空串/非空串） |
+| 🔴 红 | 编写 `tests/unit/interfaces/adapters/test_accessibility_adapter.py`（定义 `class TestAccessibilityAdapter` 承载 `W-08`，覆盖 9 态双重编码真源表、高对比切换与未知状态码统一回退 `unknown` 中性态、四级屏幕阅读器错误摘要：400 `context.validation_errors`、422 `context.errors`、领域 `ValidationError` `{field, reason}`、领域 `EntityValidationError` `{entity, field, value}` 及兜底空元组、CLI 屏幕阅读器线性格式化对 dict/list/嵌套/空值/`str` 与 `bytes` 不按字符拆分/ANSI 剥离、`is_no_color_enabled` 严格区分未设/空串/非空串） |
 | 🟢 绿 | 创建 `src/interfaces/adapters/__init__.py` 与 `src/interfaces/adapters/accessibility_adapter.py` |
-| 🟡 变异 | 临时移除 ANSI 剥离、移除 422 `context.errors` 分支或移除状态 `symbol`/`label_zh` → 确认单测红 → 还原确认绿 |
+| 🟡 变异 | 临时移除 ANSI 剥离、移除 422 `context.errors` 或领域顶层 `context.field` 分支、或移除状态 `symbol`/`label_zh` → 确认单测红 → 还原确认绿 |
 | 🔄 重构 | 保持模块级轻量（仅导入 stdlib 与 `domain` 轻量模块，零 FastAPI/Pydantic 导入，供 CLI 直接复用而不拖慢启动） |
 
 - [ ] Subtask 4.1: 🔴 红 — 编写 `tests/unit/interfaces/adapters/test_accessibility_adapter.py` 并运行确认失败
@@ -722,7 +754,7 @@
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | 在 `tests/unit/interfaces/api/test_exception_handlers.py` 新增 `TestAccessibilityErrorConsistency`（断言 `PydanticValidationError` 422 含 `X-Error-Code: EXCEPTION_201` 响应头；未预期异常 500 响应 JSON 含 `request_id` 与 `error.context == {}`、响应头含 `X-Error-Code: EXCEPTION_999` 与 `X-Request-ID` 且有中间件时透传、无中间件时回退 `"unknown"`），并同步改写存量反断言 `TestHandleUnexpectedError.test_generic_exception_no_request_id` |
+| 🔴 红 | 在 `tests/unit/interfaces/api/test_exception_handlers.py` 新增 `class TestAccessibilityErrorConsistency`（承载 `W-07`，断言 `PydanticValidationError` 422 含 `X-Error-Code: EXCEPTION_201` 响应头；未预期异常 500 响应 JSON 含 `request_id` 与 `error.context == {}`、响应头含 `X-Error-Code: EXCEPTION_999` 与 `X-Request-ID` 且有中间件时透传、无中间件时回退 `"unknown"`），并同步改写存量反断言 `TestHandleUnexpectedError.test_generic_exception_no_request_id` |
 | 🟢 绿 | 修复 `src/interfaces/api/exception_handlers.py` 的 `_handle_pydantic_error`（补 `headers={"X-Error-Code": "EXCEPTION_201"}`）与 `_handle_unexpected_error`（补 `"context": {}`、`"request_id": request_id` 与 `headers={"X-Error-Code": "EXCEPTION_999", "X-Request-ID": request_id}`） |
 | 🟡 变异 | 还原任一处修复（422 头、500 `request_id`、500 `context` 或 500 `X-Request-ID` 头）→ 确认新增测试红 → 恢复确认全量 `test_exception_handlers.py` 绿 |
 | 🔄 重构 | 复跑既有异常处理器与网关中间件单测确认 100% 通过 |
@@ -735,14 +767,14 @@
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | 编写 `tests/unit/interfaces/api/test_accessibility_routes.py`（裸 `FastAPI` + `ExceptionContextMiddleware` + `register_exception_handlers` + `AsyncMock(spec=AccessibilityServicePort)` + `TestClient`，覆盖 6 端点正常响应、PUT 局部更新、PUT 空对象 `{}` 与显式 `null` 返回 400 `EXCEPTION_201`、`POST /validate/contrast` 的 `pairs` / `brand_colors` 正常与互斥错误、DELETE 幂等重置、用户隔离 `current_user.user_id` 传递、UTC `datetime` 序列化 `Z` 结尾、三级认证 fallback） |
-| 🟢 绿 | 实现 `src/interfaces/api/accessibility.py`（含全部 Pydantic 请求/响应模型与 `create_accessibility_router()`），在 `src/entrypoints/api_app.py::create_app` 挂载路由，同步更新 `tests/unit/interfaces/api/test_app.py::_PROTECTED_OPERATIONS` |
-| 🟡 变异 | ① 临时移除 PUT 路由层 `model_fields_set` 拒绝 `{}`/显式 `null` 分支 → 确认路由单测红；② 临时删除某字段 `description` 或注释某端点认证依赖 → 确认 `test_api_contract_accessibility.py` / `test_app.py` 红；③ 还原确认绿 |
+| 🔴 红 | 编写 `tests/unit/interfaces/api/test_accessibility_routes.py`（裸 `FastAPI` + `ExceptionContextMiddleware` + `register_exception_handlers` + `AsyncMock(spec=AccessibilityServicePort)` + `TestClient`，覆盖 6 端点正常响应、PUT 局部更新、`extra="forbid"` 拒未知字段、字段级 `StrictBool`/`StrictInt` 拒 `"yes"`/`true` 强转且允许合法字符串枚举、PUT 空对象 `{}` 与显式 `null` 返回 400 `EXCEPTION_201`、数值越界由实体抛 400 `EXCEPTION_242`、`POST /validate/contrast` 的 `pairs` / `brand_colors` 正常与 `is not None` 互斥（含空 `{}`）、DELETE 幂等重置、用户隔离 `current_user.user_id` 传递、UTC `datetime` 序列化 `Z` 结尾、三级认证 fallback） |
+| 🟢 绿 | 实现 `src/interfaces/api/accessibility.py`（含遵循请求模型四原则的全部 Pydantic 模型与 `create_accessibility_router()`），在 `src/entrypoints/api_app.py::create_app` 挂载路由，同步更新 `tests/unit/interfaces/api/test_app.py::_PROTECTED_OPERATIONS`（新增 6 条 `(method, path)` 二元组） |
+| 🟡 变异 | ① 临时移除 PUT 路由层 `model_fields_set` 拒绝 `{}`/显式 `null` 分支或撤 `extra="forbid"` → 确认路由单测红；② 临时删除某字段 `description` 或注释某端点认证依赖 → 确认 `test_api_contract_accessibility.py` / `test_app.py` 红；③ 还原确认绿 |
 | 🔄 重构 | 复跑全量 `tests/contracts/test_api_contract_*.py`、`tests/unit/interfaces/api/test_app.py` 与 `tests/unit/architecture/test_arch_api_gateway.py` 确认零回归 |
 
 - [ ] Subtask 4.7: 🔴 红 — 编写 `tests/unit/interfaces/api/test_accessibility_routes.py` 并运行确认失败
 - [ ] Subtask 4.8: 🟢 绿 — 实现 `src/interfaces/api/accessibility.py`、挂载至 `src/entrypoints/api_app.py` 并同步 `test_app.py::_PROTECTED_OPERATIONS`
-- [ ] Subtask 4.9: 🟡 变异 — 执行 PUT `model_fields_set`、认证依赖与 OpenAPI 对账突变实证
+- [ ] Subtask 4.9: 🟡 变异 — 执行 PUT `model_fields_set`、`extra="forbid"`、认证依赖与 OpenAPI 对账突变实证
 - [ ] Subtask 4.10: 🔄 重构 — 确认 `test_api_contract_accessibility.py`、既有全部 API 契约测试、路由认证矩阵测试与 `test_arch_api_gateway.py` 100% 通过
 
 **完成标准/Definition of Done:**
@@ -765,21 +797,21 @@
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | 在 `tests/unit/interfaces/cli/test_accessibility_commands.py` 编写格式化器与 `NO_COLOR` 测试（覆盖 `get_formatter("accessible")`、未知格式错误提示含 `"accessible"`、屏幕阅读器线性输出零竖线/零 ANSI/空值转「无」/`str` 不拆字符；**防恒绿时序**：先 `monkeypatch.setenv` 后调用 `create_cli_app()` 并用 `runner.invoke(..., color=True)`——断言 `FORCE_COLOR=1` + `NO_COLOR=1` 下根 `--help` 与子命令 `--help` 均零 `\x1b[`，并配阳性对照用例断言 `FORCE_COLOR=1` + `NO_COLOR=""`（或未设）时确实含 `\x1b[`） |
-| 🟢 绿 | 新增 `src/interfaces/cli/formatters/accessible_formatter.py`（委派 `AccessibilityAdapter.format_cli_accessible(..., screen_reader=True, no_color=True)`）；在 `src/interfaces/cli/_params.py` 扩展 `OutputFormat.ACCESSIBLE = "accessible"` 并同步更新 `tests/unit/interfaces/cli/test_cli_framework.py::TestParamsModuleContract.test_format_option_is_enum_choice` 枚举集合为 `{"json", "table", "pretty", "accessible"}`；更新 `src/interfaces/cli/formatters/__init__.py`（`__all__`、分发字典、报错文案与 `allowed` 元组补 `"accessible"`）；更新 `src/interfaces/cli/main.py::create_cli_app` 感知 `NO_COLOR` 并设置 `rich_markup_mode=None` / `pretty_exceptions_enable=False`，同时更新 `_APP_HELP` 文案（七模块→八模块） |
-| 🟡 变异 | 临时移除 `NO_COLOR` 分支判断、在子命令硬编码 `rich_markup_mode="rich"` 或撤掉 ANSI 剥离 → 确认在 `FORCE_COLOR=1` + `NO_COLOR=1` + `color=True` 下测试红 → 还原确认绿 |
+| 🔴 红 | 在 `tests/unit/interfaces/cli/test_accessibility_commands.py` 编写 `class TestCliAccessibleOutputAndNoColor`（承载 `W-09`，覆盖 `get_formatter("accessible")`、未知格式错误提示含 `"accessible"`、屏幕阅读器线性输出零竖线/零 ANSI/空值转「无」/`str` 不拆字符；**防恒绿时序**：先 `monkeypatch.setenv` 后调用 `create_cli_app()` 并用 `runner.invoke(..., color=True)`——断言 `FORCE_COLOR=1` + `NO_COLOR=1` 下根 `--help`、子命令 `--help` 与独立 `build_app()` `--help` 均零 `\x1b[`，并配阳性对照用例断言 `FORCE_COLOR=1` + `NO_COLOR=""`（或未设）时确实含 `\x1b[`） |
+| 🟢 绿 | 新增 `src/interfaces/cli/formatters/accessible_formatter.py`（委派 `AccessibilityAdapter.format_cli_accessible(..., screen_reader=True, no_color=True)`）；在 `src/interfaces/cli/_params.py` 扩展 `OutputFormat.ACCESSIBLE = "accessible"` 并同步更新 `tests/unit/interfaces/cli/test_cli_framework.py::TestParamsModuleContract.test_format_option_is_enum_choice` 枚举集合为 `{"json", "table", "pretty", "accessible"}`；更新 `src/interfaces/cli/formatters/__init__.py`（`__all__`、分发字典、报错文案与 `allowed` 元组补 `"accessible"`）；更新 `src/interfaces/cli/main.py::create_cli_app` 感知 `NO_COLOR` 并设置 `rich_markup_mode=None` / `pretty_exceptions_enable=False`，同时同步更新 `_APP_HELP` 及文件头/工厂 docstring（「七模块」→「八模块」） |
+| 🟡 变异 | ① 临时移除根 `create_cli_app()` 的 `NO_COLOR` 分支判断 → 确认根/子 `--help` 在 `FORCE_COLOR=1` + `NO_COLOR=1` + `color=True` 下变红；② 临时撤掉独立 `build_app()` 的 `NO_COLOR` 透传或撤掉 `strip_ansi` → 确认对应单测变红；③ 还原确认绿 |
 | 🔄 重构 | 回归全量既有 `tests/unit/interfaces/cli/`（含 `test_cli_formatters.py`）确保原有 `json`/`table`/`pretty` 与 7 个命令组零回归 |
 
-- [ ] Subtask 5.1: 🔴 红 — 编写 `accessible_formatter` 与 `NO_COLOR`（含子命令 `--help`、阳性对照与 `color=True`）失败测试
-- [ ] Subtask 5.2: 🟢 绿 — 实现 `accessible_formatter.py`、扩展 `OutputFormat`、更新 `formatters/__init__.py` 与 `main.py`（`_APP_HELP` + `NO_COLOR`），并同步更新 `test_cli_framework.py` 枚举断言
-- [ ] Subtask 5.3: 🟡 变异 & 🔄 重构 — 执行 `NO_COLOR` 突变实证并回归全量 `tests/unit/interfaces/cli/`（含 `test_cli_formatters.py`）全绿
+- [ ] Subtask 5.1: 🔴 红 — 编写 `accessible_formatter` 与 `NO_COLOR`（含子命令 `--help`、独立 `build_app`、阳性对照与 `color=True`）失败测试
+- [ ] Subtask 5.2: 🟢 绿 — 实现 `accessible_formatter.py`、扩展 `OutputFormat`、更新 `formatters/__init__.py` 与 `main.py`（`_APP_HELP` + docstring 八模块 + `NO_COLOR`），并同步更新 `test_cli_framework.py` 枚举断言
+- [ ] Subtask 5.3: 🟡 变异 & 🔄 重构 — 执行 `NO_COLOR` 与 `strip_ansi` 突变实证并回归全量 `tests/unit/interfaces/cli/`（含 `test_cli_formatters.py`）全绿
 
 #### TDD 循环 B：`sisys accessibility` 命令组与启动轻量守卫
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | 在 `tests/unit/interfaces/cli/test_accessibility_commands.py` 编写 `sisys accessibility tokens` / `check-contrast` / `audit-html` 单测（含 `execute_command` 短路优先级：`--yes` 缺 `--cost-budget` 抛 `ValidationError`、`--dry-run` 断言 stub resolver 零调用且返回静态 `port="accessibility_service"`、`--mock` 返回冻结四键、4 种 `--format`、审计不达标仍退出码 `0` 且输出 `[未通过] FAIL`、审计文件不存在断言 `result.exit_code == 1` 且 `isinstance(result.exception, NotFoundError)`、非 UTF-8 断言 `ValidationError`、**子进程 `sys.modules` 轻量启动守卫**断言 `fastapi`/`bs4`/`src.interfaces.api.accessibility`/`src.application.services.accessibility_service` 均未在 `create_cli_app` 导入） |
-| 🟢 绿 | 实现 `src/interfaces/cli/controllers/accessibility_controller.py`（定义 `PORT_NAME = "accessibility_service"`）与 `src/interfaces/cli/commands/accessibility_commands.py`（`build_app`，不显式硬编码 `rich_markup_mode="rich"`），并在 `src/interfaces/cli/main.py::create_cli_app` 中 `from ... import build_app as build_accessibility_app` 挂载 `accessibility` 命令组 |
+| 🔴 红 | 在 `tests/unit/interfaces/cli/test_accessibility_commands.py` 编写 `sisys accessibility tokens` / `check-contrast` / `audit-html` 单测与 `class TestAccessibilityCliStartupLightweight`（承载 `W-10`），覆盖：完整 6 项共享选项透传（`--yes` 缺 `--cost-budget` 抛 `ValidationError`、`--yes --cost-budget 1.0` 通过、非法 `--cost-budget` 抛 `ValidationError`）、`--dry-run` 断言 stub resolver 零调用且对不存在的 `--file /missing.html` 零磁盘 IO 短路返回静态 `port="accessibility_service"`、`--mock` 返回冻结四键、4 种 `--format`、`--target`/`--level`/`--theme` 忽略大小写与非法值抛 `ValidationError(201)`、审计不达标仍退出码 `0` 且输出 `[未通过] FAIL`、文件不存在或传入目录抛 `NotFoundError(202)`、超 2 MiB 文件或非 UTF-8 抛 `ValidationError(201)`、**子进程 `sys.modules` 轻量启动守卫**断言 `fastapi`/`bs4`/`src.interfaces.api.accessibility`/`src.application.services.accessibility_service` 均未在 `create_cli_app` 导入 |
+| 🟢 绿 | 实现 `src/interfaces/cli/controllers/accessibility_controller.py`（定义 `PORT_NAME = "accessibility_service"`，`real_runner` 内实现文件三步守卫与参数白名单归一）与 `src/interfaces/cli/commands/accessibility_commands.py`（`build_app` 显式声明 6 项共享选项并透传 `is_no_color_enabled()` 至 `rich_markup_mode`），并在 `src/interfaces/cli/main.py::create_cli_app` 中 `from ... import build_app as build_accessibility_app` 挂载 `accessibility` 命令组 |
 | 🟡 变异 | ① 临时在 `accessibility_controller.py` 顶层加 `import fastapi` → 确认子进程轻量启动守卫红；② 临时在 `--dry-run` 路径触发 `resolve` → 确认零调用断言红；③ 还原确认绿 |
 | 🔄 重构 | 核对 7-1 既有的 CLI 框架开销 P95 < 500ms 验收用例无回归，运行 `ruff` + `mypy` |
 
@@ -803,7 +835,7 @@
 > - **写路径二分隔离**：ContextVar 单会话用例用 `pg_session` 回滚；独立提交（`session_factory` / 并发双写 / HTTP `SessionMiddleware`）用例使用 `uuid4()` 唯一 `user_id` 并在写入前登记 teardown 逆序按 `user_id` 精确定向清理（严禁全表 `DELETE`/`TRUNCATE`）。
 > - **限流桶隔离**：每采样段与并发用例分配独立 `_fresh_peer()`（`198.18.x.y`，`ASGITransport(app=app, client=(fresh_peer, 40000))`）与独立随机 `user_id`，并在 teardown 清理对应限流键。
 
-- [ ] Subtask 6.1: 创建 `tests/integration/test_integration_accessibility.py`，实现 Alembic `021_accessibility_preferences` 独立临时库往返与静态守卫：
+- [ ] Subtask 6.1: 创建 `tests/integration/test_integration_accessibility.py`（定义 `class TestAccessibilityPreferenceMigrationAndPersistence` 承载 `W-04`），实现 Alembic `021_accessibility_preferences` 独立临时库往返与静态守卫：
   - 使用 `isolation_level="AUTOCOMMIT"` 建独立临时库（无 `CREATEDB` 权限抛 `ProgrammingError` 时动态 `pytest.skip`）；
   - 经子进程显式注入完整 5 个 `POSTGRES_*` 环境变量（含 `POSTGRES_DATABASE=<temp_db>`、`cwd=<repo_root>`，规避 `deploy/postgresql/alembic/env.py` 覆写 `sqlalchemy.url` 误伤主库），依次执行 `upgrade 020` → `upgrade 021`（查询 `information_schema`/`pg_constraint` 验证表、列与 3 条具名 CHECK 约束）→ `downgrade 020`（验证表已删）→ `upgrade 021`；
   - `finally` 先 `dispose()` 全部临时引擎再 `DROP DATABASE IF EXISTS "{temp_db}" WITH (FORCE)`；
@@ -839,10 +871,10 @@
   - `src/application/` 新增文件禁导入 `infrastructure`/`interfaces`/`composition_root`/`entrypoints`
   - `src/interfaces/` 新增文件（含 `adapters/`、`api/`、`cli/`）禁导入 `infrastructure`/`composition_root`/`entrypoints`
   - `src/interfaces/api/accessibility.py` 全部 6 个路由函数均挂认证依赖、零 WebSocket 路由、零 admin 角色调用
-- [ ] Subtask 7.3: 实现零事件依赖与循环依赖检测器：
+- [ ] Subtask 7.3: 实现零事件依赖（定义 `class TestZeroEventGuards` 承载 `W-12`）与循环依赖检测器：
   - 新增全部模块零导入 `EventPublisher`/`DomainEvent` 且构造参数不含 `publish`/`event_bus`，且 `configs/event_channels.yaml` 与 `ChannelRouter.DEFAULT_MAPPINGS` 映射条数恒为 `56`
   - 新增模块顶层 import 构建有向图 + DFS 判环（支持 `from pkg import mod` 拼接、相对导入解析、显式跳过 `if TYPE_CHECKING:` 块，并强制 `assert any(graph.values())` 防空图假绿；结合 `ruff` `I`/`F`，不引入 pylint）
-- [ ] Subtask 7.4: 实现**验证器内存样本正负自检**（证明每个 AST 检测器对违规样本必红、对合法样本必过）以及 **Task 0 链路接线断言清单 `W-01`~`W-12` 逐行双向对账**（适配本 Story 5 列表头正则 `| 编号 | 接线组件 / 路径 |`，校验首列 `W-01`~`W-12` 精确有序相等，并逐一验证第 5 列承载文件存在且包含对应类/方法/路径字面量标识）
+- [ ] Subtask 7.4: 实现**验证器内存样本正负自检**（证明每个 AST 检测器对违规样本必红、对合法样本必过）以及 **Task 0 链路接线断言清单 `W-01`~`W-12` 逐行双向对账**（适配本 Story 5 列表头正则 `| 编号 | 接线组件 / 路径 |`，校验首列 `W-01`~`W-12` 精确有序相等；对 `W-01`~`W-05`/`W-07`~`W-12` 用 AST 校验目标文件确实存在对应的 `FunctionDef`/`ClassDef` 定义而非注释子串，对 `W-06` 用 AST 解析 `test_app.py::_PROTECTED_OPERATIONS` 全量校验全部 6 条 `(method, "/api/v1/accessibility/...")` 二元组）
 - [ ] Subtask 7.5: 运行 `poetry run pytest tests/unit/architecture/ -v` 与 `poetry run lint-imports` 生成全绿合规报告
 
 **完成标准/Definition of Done:**
@@ -862,13 +894,13 @@
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | 复核 Task 0 在 `tests/acceptance/test_acceptance_accessibility.feature` 中编写的全部 22 条业务场景与收尾验收场景 |
+| 🔴 红 | 复核 Task 0 在 `tests/acceptance/test_acceptance_accessibility.feature` 中编写的全部 23 条业务场景与收尾验收场景 |
 | 🟢 绿 | 完善 `tests/acceptance/test_acceptance_accessibility.py` 全部 BDD 步骤实现（HTTP 走 `ASGITransport` + `_fresh_peer()`；500 探针显式 `raise_app_exceptions=False`；CLI 走 `create_cli_app(resolve)` + `CliRunner` 零 `main_cli.main()`），确保真实服务端到端验收全部通过 |
 | 🔄 重构 | 收敛步骤复用逻辑、核对 teardown 逆序清理无泄漏、确认 `test_feature_scenarios_all_bound` 与清单反向对账精确闭合 |
 
 - [ ] Subtask 8.1: 场景 1 — 验证源码/迁移（18+1）、修改既有源码（8）与修改既有契约/架构文档（3）完成清单与 Story `File List` 对应三节双向一致（匹配自身无复选框列表格式，加非空与计数下限守卫）
 - [ ] Subtask 8.2: 场景 2 — 验证新增测试清单（15：14 个 `.py` + 1 个 `.feature`）与修改既有测试清单（3）与 Story `File List` 对应两节双向一致：子进程 `pytest -o addopts=--strict-markers --collect-only -q -p no:cacheprovider` 验证全部 **14 个新增 `.py` 文件**各自收集用例数 > 0；`.feature` 验存在与绑定；3 个修改既有测试文件验本 Story 专属新增符号标识
-- [ ] Subtask 8.3: 运行完整验收测试 `poetry run pytest tests/acceptance/test_acceptance_accessibility.py -v` 确认全部 22 条场景通过（连续 5 次无随机失败）
+- [ ] Subtask 8.3: 运行完整验收测试 `poetry run pytest tests/acceptance/test_acceptance_accessibility.py -v` 确认全部 23 条场景通过（连续 5 次无随机失败）
 - [ ] Subtask 8.4: 运行全量收尾门禁校验（防缓存复核）：
   - `poetry run ruff check --no-cache src/ tests/`
   - `poetry run ruff format --check src/ tests/`
@@ -917,16 +949,16 @@
 **关键设计决策清单（DC-1 ~ DC-10）：**
 
 - **DC-1（W3C WCAG 2.1 相对亮度精确算法）**：sRGB 通道线性化阈值采用 W3C WCAG 2.1 2021 勘误标准常数 `0.04045`（实测对全部 256 个 8-bit 整数通道值 `0..255`，与旧版 `0.03928` 在所有 `#RRGGBB` 输入上数学完全等价）。对比度判定使用未舍入精确比值 `exact_ratio >= threshold`，展示字段 `ratio = round(exact_ratio, 2)`，防止 `4.496` 被舍入成 `4.50` 误判通过；WCAG 2.1 SC 1.4.11 非文本对比度仅定义 AA 3.0:1，`UI_COMPONENT` 的 `required_aaa_ratio` 沿用基线 `3.0`。
-- **DC-2（三套实测合规色板真源与英文 Token 键映射）**：全部三套色板统一使用 `COLOR_TOKEN_KEYS`（17 键 `MappingProxyType` 不可变映射），所有文本对及 1.4.11 焦点环/边框均由单元测试逐对自证（并配独立 W3C 参考值 `#767676/#FFFFFF=4.54` 锚点防公式同向漂移）：
-  - **浅色 AA (`light`)**：背景 `bg_primary=#FFFFFF` / `bg_surface=#F5F5F5`；文本 `text_primary=#262626`（15.13:1 on `#FFFFFF` / 13.86:1 on `#F5F5F5`）、`text_body=#595959`（7.00:1 / 6.41:1）、`text_secondary=#6B6B6B`（5.33:1 / 4.88:1）；品牌 `brand_primary=#0958D9`（6.16:1 / 5.64:1）、`brand_hover=#003EB3`（8.97:1）；非文本 1.4.11 `focus_ring=#0958D9`（6.16:1 / 5.64:1 ≥3.0）、`border_ui=#767676`（4.54:1 / 4.16:1 ≥3.0）；状态 `status_success_fg=#006644` on `bg=#E6F7F1`（6.35:1；on `#FFFFFF` 7.04:1）、`status_warning_fg=#8C5000` on `bg=#FFF8E6`（6.08:1；on `#FFFFFF` 6.44:1）、`status_danger_fg=#B91C1C` on `bg=#FFF1F0`（5.88:1；`#C53030` on `#FFFFFF` 5.47:1）、`status_info_fg=#0958D9` on `bg=#E6F4FF`（5.50:1）。
-  - **高对比 AAA (`high-contrast`)**：背景 `bg_primary=#FFFFFF` / `bg_surface=#F5F5F5`；正文 `text_primary=#000000`（21.00:1）、`text_body=#1A1A1A`（17.40:1）、`text_secondary=#333333`（12.63:1）；品牌与焦点环 `brand_primary=#003399` / `focus_ring=#003399`（10.86:1）、`brand_hover=#001F66`（14.43:1）、`border_ui=#333333`（12.63:1）；状态 `status_success_fg=#005A32` on `#FFFFFF`（8.37:1）/ on `#E6F7F1`（7.55:1）、`status_warning_fg=#7A4100` on `#FFFFFF`（8.13:1）/ on `#FFF8E6`（7.68:1）、`status_danger_fg=#990000` on `#FFFFFF`（8.92:1）/ on `#FFF1F0`（8.05:1）、`status_info_fg=#003399` on `#E6F4FF`（9.70:1），全部文本 ≥7.0:1。
-  - **深色 AA (`dark`)**：双背景 `bg_primary=#141414` / `bg_surface=#1F1F1F`；正文 `text_primary=#E6E6E6`（14.76:1 on `#141414` / 13.21:1 on `#1F1F1F`）、`text_body=#CCCCCC`（11.55:1 / 10.33:1）、`text_secondary=#B3B3B3`（8.78:1 on `#141414` / 7.86:1 on `#1F1F1F`）；品牌与焦点环 `brand_primary=#69B1FF` / `focus_ring=#69B1FF`（8.19:1 on `#141414` / 7.33:1 on `#1F1F1F`）、`brand_hover=#91CAFF`（10.97:1 / 9.81:1）、`border_ui=#8C8C8C`（5.49:1 on `#141414` / 4.91:1 on `#1F1F1F` ≥3.0）；状态（on `#141414` / on `#1F1F1F`）`status_success_fg=#52C41A`（8.13:1 / 7.28:1；on `status_success_bg=#162312` 7.52:1）、`status_warning_fg=#FAAD14`（9.70:1 / 8.68:1；on `status_warning_bg=#2B2111` 8.39:1）、`status_danger_fg=#FF7875`（7.19:1 / 6.43:1；on `status_danger_bg=#2A1215` 6.62:1）、`status_info_fg=#69B1FF`（8.19:1 / 7.33:1；on `status_info_bg=#111D2C` 7.35:1）。
-- **DC-3（R1 异步隔离 HTML 审计技术实现 + W3C ACT/EARL 口径）**：`HtmlAccessibilityAuditorPort` 定义在 `src/domain/ports/` 且采用 `async def audit(...)` 签名，当前 R3 实现 `BeautifulSoupHtmlAccessibilityAuditor` 仅 `from bs4 import BeautifulSoup` 传 `"lxml"` 字符串（严禁 `import lxml` 防 mypy `import-untyped`），按 W3C H67/ACT `23a2a8`（空 `alt=""` 为合法装饰图）、AccName 1.1、`:focus:not(:focus-visible)` 豁免、标题跳级 `WARNING` 与 EARL 三态（`checked_rules`/`inapplicable_rules`）执行静态审计；未来 Epic 21/22 引入浏览器栈后可零改动领域/应用层新增异步 `AxeCoreHtmlAccessibilityAuditor` 替换实现。
-- **DC-4（路由挂 `/api/v1/accessibility/*`，OpenAPI 路径不带前缀，不碰 `/api/v1/system` 与网关规则表）**：7-4 契约测试硬锁 `/api/v1/system` 三路径，7-3 硬锁 `src/domain/services/gateway_route_policy.py` 11+1 规则表，且 `test_arch_api_gateway.py` 对 `/api/v1` 路由做 admin 门双向对账。新 6 端点挂 `/api/v1/accessibility`、走 `default` 规则、不调用 admin 角色判定；`docs/api/openapi.yaml` 因 `servers[0].url` 已含 `/api/v1`，规范路径键不含前缀且不增顶层 `tags:` 块；`PUT /preferences` 在路由层读取 `body.model_fields_set` 抛出领域 `ValidationError(201)` 拒绝空 `{}` 与显式 `null`（规避 `@model_validator` 与「禁 `raise ValueError`」冲突）。
-- **DC-5（PG 偏好仓储原子幂等 UPSERT、正交 4 值枚举与双模式防脏读）**：对标 CSS Media Queries L5，将 `ColorVisionMode` 收窄为 4 值（高对比由 `high_contrast: bool` 单一真源独占）；主键 `user_id` 不建 `users.id` 外键；使用 `pg_insert(AccessibilityPreferenceModel).values(...).on_conflict_do_update(index_elements=["user_id"], set_={...不含 created_at...}).returning(*AccessibilityPreferenceModel.__table__.c)` 配合 `session.expire_all()`（或 `get` 查询加 `populate_existing=True`）消除 Core DML 绕过 ORM Identity Map 导致的脏读；仓储严禁调 `commit()`，统一捕获 `(SQLAlchemyError, OSError)` 包装 `StorageError(103)`（放行无会话/无工厂的 `RuntimeError`）。
-- **DC-6（CLI 轻量导入、`NO_COLOR` 行业规范与查询态退出码）**：`AccessibilityAdapter` 仅依赖 stdlib + `src/domain`，可被 `accessible_formatter.py` 轻量导入；既有 `json`/`table`/`pretty` 均为纯 stdlib 实现零 ANSI 出力；`create_cli_app()` 按 https://no-color.org/ 检测 `bool(os.environ.get("NO_COLOR"))`（空串不启用），启用时设 `rich_markup_mode=None` 与 `pretty_exceptions_enable=False` 且子 app 不硬编码 `rich_markup_mode="rich"`；3 条子命令统一经 `controllers/base.py::execute_command` 走查询态退出码 `0`（非法文件/编码抛 `NotFoundError 202`/`ValidationError 201` 向上冒泡）。
+- **DC-2（三套实测合规色板真源与英文 Token 键映射）**：全部三套色板统一使用 `COLOR_TOKEN_KEYS`（17 键 `MappingProxyType` 不可变映射），所有文本对及 1.4.11 焦点环/边框均经 W3C `0.04045` 公式逐对精算并由单元测试自证（配独立 W3C 参考值 `#767676/#FFFFFF=4.54` 锚点防公式同向漂移）：
+  - **浅色 AA (`light`)**：背景 `bg_primary=#FFFFFF` / `bg_surface=#F5F5F5`；文本 `text_primary=#262626`（15.13:1 on `#FFFFFF` / 13.88:1 on `#F5F5F5`）、`text_body=#595959`（7.00:1 / 6.42:1）、`text_secondary=#6B6B6B`（5.33:1 / 4.89:1）；品牌 `brand_primary=#0958D9`（6.16:1 / 5.65:1）、`brand_hover=#003EB3`（8.97:1 / 8.23:1）；非文本 1.4.11 `focus_ring=#0958D9`（6.16:1 / 5.65:1 ≥3.0）、`border_ui=#767676`（4.54:1 / 4.17:1 ≥3.0）；状态 `status_success_fg=#006644` on `bg=#E6F7F1`（6.35:1；on `#FFFFFF` 7.04:1）、`status_warning_fg=#8C5000` on `bg=#FFF8E6`（6.08:1；on `#FFFFFF` 6.44:1）、`status_danger_fg=#B91C1C` on `bg=#FFF1F0`（5.88:1；on `#FFFFFF` 6.47:1）、`status_info_fg=#0958D9` on `bg=#E6F4FF`（5.50:1）。
+  - **高对比 AAA (`high-contrast`)**：背景 `bg_primary=#FFFFFF` / `bg_surface=#F5F5F5`；正文 `text_primary=#000000`（21.00:1 / 19.26:1）、`text_body=#1A1A1A`（17.40:1 / 15.96:1）、`text_secondary=#333333`（12.63:1 / 11.59:1）；品牌与焦点环 `brand_primary=#003399` / `focus_ring=#003399`（10.86:1 / 9.96:1）、`brand_hover=#001F66`（15.13:1 / 13.88:1）、`border_ui=#333333`（12.63:1 / 11.59:1）；状态 `status_success_fg=#005A32` on `#FFFFFF`（8.37:1）/ on `#E6F7F1`（7.55:1）、`status_warning_fg=#7A4100` on `#FFFFFF`（8.13:1）/ on `#FFF8E6`（7.67:1；on `#F5F5F5` 7.46:1）、`status_danger_fg=#990000` on `#FFFFFF`（8.92:1）/ on `#FFF1F0`（8.11:1）、`status_info_fg=#003399` on `#E6F4FF`（9.70:1），全部文本在主/次背景及状态底色上均 ≥7.0:1。
+  - **深色 AA (`dark`)**：双背景 `bg_primary=#141414` / `bg_surface=#1F1F1F`；正文 `text_primary=#E6E6E6`（14.76:1 on `#141414` / 13.21:1 on `#1F1F1F`）、`text_body=#CCCCCC`（11.47:1 / 10.26:1）、`text_secondary=#B3B3B3`（8.79:1 on `#141414` / 7.86:1 on `#1F1F1F`）；品牌与焦点环 `brand_primary=#69B1FF` / `focus_ring=#69B1FF`（8.19:1 on `#141414` / 7.33:1 on `#1F1F1F`）、`brand_hover=#91CAFF`（10.61:1 / 9.49:1）、`border_ui=#8C8C8C`（5.48:1 on `#141414` / 4.90:1 on `#1F1F1F` ≥3.0）；状态（on `#141414` / on `#1F1F1F`）`status_success_fg=#52C41A`（8.13:1 / 7.28:1；on `status_success_bg=#162312` 7.22:1）、`status_warning_fg=#FAAD14`（9.70:1 / 8.68:1；on `status_warning_bg=#2B2111` 8.32:1）、`status_danger_fg=#FF7875`（7.19:1 / 6.43:1；on `status_danger_bg=#2A1215` 6.85:1）、`status_info_fg=#69B1FF`（8.19:1 / 7.33:1；on `status_info_bg=#111D2C` 7.55:1）。
+- **DC-3（R1 异步隔离 HTML 审计技术实现 + W3C ACT/EARL 口径）**：`HtmlAccessibilityAuditorPort` 定义在 `src/domain/ports/` 且采用 `async def audit(...)` 签名，当前 R3 实现 `BeautifulSoupHtmlAccessibilityAuditor` 仅 `from bs4 import BeautifulSoup` 传 `"lxml"` 字符串（严禁 `import lxml` 防 mypy `import-untyped`），强制迭代遍历防递归溢出、`element` 截断 ≤120 字符，按 W3C H67/ACT `23a2a8`（空 `alt=""` 为合法装饰图）、AccName 1.1、CSS 剥注释 + `:focus:not(:focus-visible)` 豁免、标题跳级 `WARNING` 与 EARL 三态（`checked_rules`/`inapplicable_rules`）执行静态审计；未来 Epic 21/22 引入浏览器栈后可零改动领域/应用层新增异步 `AxeCoreHtmlAccessibilityAuditor` 替换实现。
+- **DC-4（路由挂 `/api/v1/accessibility/*`，OpenAPI 路径不带前缀，请求体四原则，不碰 `/api/v1/system` 与网关规则表）**：7-4 契约测试硬锁 `/api/v1/system` 三路径，7-3 硬锁 `src/domain/services/gateway_route_policy.py` 11+1 规则表，且 `test_arch_api_gateway.py` 对 `/api/v1` 路由做 admin 门双向对账。新 6 端点挂 `/api/v1/accessibility`、走 `default` 规则、不调用 admin 角色判定；`docs/api/openapi.yaml` 因 `servers[0].url` 已含 `/api/v1`，规范路径键不含前缀且不增顶层 `tags:` 块；3 个请求模型遵循 `ConfigDict(extra="forbid")` + 字段级 `StrictBool`/`StrictInt`/`StrictStr`（禁模型级 `strict=True`、禁 `ge`/`le`/`min_length`/`max_length`）；`PUT /preferences` 在路由层读取 `body.model_fields_set` 抛出领域 `ValidationError(201)` 拒绝空 `{}` 与显式 `null`。
+- **DC-5（PG 偏好仓储原子幂等 UPSERT、正交 4 值枚举与 SQLAlchemy 2.0 零 `Any` 防脏读）**：对标 CSS Media Queries L5，将 `ColorVisionMode` 收窄为 4 值（高对比由 `high_contrast: bool` 单一真源独占）；实体时间守卫强归一 UTC 并复用 `timestamps.py::utc_now_after`；主键 `user_id` 不建 `users.id` 外键；使用 `pg_insert(Model).values(...).on_conflict_do_update(index_elements=["user_id"], set_={...不含 created_at...}).returning(Model).execution_options(populate_existing=True)` → `self._to_entity(result.scalar_one())` → 同步调 `session.expire_all()`（严禁 `await`、严禁早于 `_to_entity` 防 `MissingGreenlet`，通过 `mypy warn_return_any=true` 零错）；仓储严禁调 `commit()`，统一捕获 `(SQLAlchemyError, OSError)` 包装 `StorageError(103)`（放行无会话/无工厂的 `RuntimeError`）。
+- **DC-6（CLI 轻量导入、`NO_COLOR` 行业规范、6 项共享选项与查询态退出码）**：`AccessibilityAdapter` 仅依赖 stdlib + `src/domain`，可被 `accessible_formatter.py` 轻量导入；既有 `json`/`table`/`pretty` 均为纯 stdlib 实现零 ANSI 出力；`create_cli_app()` 与独立 `accessibility_commands.build_app()` 均按 https://no-color.org/ 检测 `bool(os.environ.get("NO_COLOR"))`（空串不启用）切换 `rich_markup_mode`；3 条子命令显式声明全部 6 项共享选项，统一经 `controllers/base.py::execute_command` 走查询态退出码 `0`；`audit-html` 文件三步守卫（`is_file` / `2 MiB` 防 OOM / UTF-8）落位 `real_runner` 使 `--dry-run`/`--mock` 零磁盘 IO 短路。
 - **DC-7（ReportLab PDF 无障碍增强实证 API）**：经本机 `poetry run python` 实测 `reportlab 4.5.1`（`types-reportlab` 零 mypy 报错），`SimpleDocTemplate(..., lang="zh-CN", displayDocTitle=True)` 原生写入 `/Catalog << /Lang (zh-CN) ... /ViewerPreferences ... >>` 与 `<< /DisplayDocTitle true >>`，零副作用且兼容全部既有 6-5b/6-11 测试。
-- **DC-8（异常处理器修复向后兼容与 `DomainErrorResponse` 全闭合）**：`exception_handlers.py` 的 `_handle_pydantic_error` 补 `headers={"X-Error-Code": "EXCEPTION_201"}`，`_handle_unexpected_error` 补 `"context": {}`、`"request_id": request_id` 与 `headers={"X-Error-Code": "EXCEPTION_999", "X-Request-ID": request_id}`，使 422/500 与 `DomainErrorResponse`（`DomainErrorDetail.required == {"code", "message", "context"}`）100% 契约闭合；同步改写 `test_exception_handlers.py::TestHandleUnexpectedError.test_generic_exception_no_request_id` 存量反断言。
+- **DC-8（异常处理器修复向后兼容与边界声明）**：`exception_handlers.py` 的 `_handle_pydantic_error` 补 `headers={"X-Error-Code": "EXCEPTION_201"}`，`_handle_unexpected_error` 补 `"context": {}`、`"request_id": request_id` 与 `headers={"X-Error-Code": "EXCEPTION_999", "X-Request-ID": request_id}`，使 `ExceptionHandlers` 全部出口与 `DomainErrorResponse`（`DomainErrorDetail.required == {"code", "message", "context"}`）100% 契约闭合；同步改写 `test_exception_handlers.py::TestHandleUnexpectedError.test_generic_exception_no_request_id` 存量反断言。**明确边界**：`src/interfaces/api/middleware/api_gateway.py:397-401` 另有 Story 7-3 独立 500 兜底分支（被 `test_api_gateway_middleware.py:871` 精确字典等值锁死且缺 `"context": {}`），按用户裁定 3c 范围本 Story 不跨改 `api_gateway.py`，已作为 `7-5-DF1` 登记于 `deferred-work.md` 供网关专项/Story 7.6 统一收口。
 - **DC-9（零新异常码、零新领域事件）**：精准复用 6 类既有领域异常（`242`/`201`/`202`/`205`/`503`/`103`）与既有 56 条事件通道，保持模型极简不膨胀。
 - **DC-10（适配器目录扁平化——OD-9）**：出站适配器已统一收拢至 `src/infrastructure/`，`src/interfaces/adapters/` 下不再保留仅单文件的空嵌套 `inbound_adapters/` 子目录，直接平铺为 `src/interfaces/adapters/accessibility_adapter.py` 并在 Task 0.8 同步更新 `docs/architecture/architecture.md §13.5`。
 
@@ -945,7 +977,7 @@
 | **OD-7** | 存量冻结入口 `sisys-agent` 视图命令暂不反向改造 | `src/entrypoints/agent_cli.py`（冻结双栈）中的 `analyst-view` 仍含 Unicode 块进度条（`█`/`░`）且无 `--format accessible` | 本 Story 聚焦统一入口 `sisys`（全部统一命令支持 `NO_COLOR` 与 `--format accessible`），不修改已冻结的 `sisys-agent`；现有 `analyst-view` 已有中文文字 `(completed/total)` 并存编码 | `7-1-DF1` 将 `sisys-agent` 19 子命令迁移收敛至统一 `sisys` 入口时 | 外部归宿：CLI 双栈收敛专项 → 承接方：**`7-1-DF1` 既有锚位**（同步登记 `deferred-work.md`） |
 | **OD-8** | 性能与并发门禁口径由前端按键映射为后端对等接口 | 原 Story 7.5 写「键盘导航响应延迟 P95<100ms / 并发≥50」（`prd.md` `FR-UI-23` 快捷键 `<50ms`、`NFR-IF-07` 页面切换 `<100ms`）；无浏览器下前端按键延时归 OD-1 | 本 Story 以后端对等高敏接口承载：对比度校验、50KB 典型 HTML 静态审计与 `GET /api/v1/accessibility/tokens` 预热 5 次 + 30 次稳态采样 **P95 < 100ms**（乘 `SISYS_TEST_PARALLELISM`）+ **50 路并发（含 PG 偏好读取与令牌读取）100% 成功且连接无泄漏**，同时守卫统一 CLI 启动开销 P95 < 500ms 零回归 | Epic 21/22 前端实现键盘导航与快捷键响应实测时 | 外部归宿：前端性能与无障碍 E2E 专项 → 承接方：**Epic 21（Story 21.9）**（同步登记 `deferred-work.md`） |
 | **OD-9** | 适配器目录扁平化（去掉 `inbound_adapters/` 嵌套） | `docs/architecture/architecture.md:2230-2234`（§13.5）规划路径为 `src/interfaces/adapters/inbound_adapters/accessibility_adapter.py` | 仓库出站适配器已统一归入 `src/infrastructure/`，`src/interfaces/adapters/` 不再保留单文件空嵌套，直接扁平落位于 `src/interfaces/adapters/accessibility_adapter.py`（同 Story 7-2 扁平 `api/v1/routes/` 先例），并在 Task 0.8 同步更新 `architecture.md §13.5` | Task 0.8 同步架构文档时闭环 | 内部闭环（Task 0.8 直接同步 `docs/architecture/architecture.md`） |
-| **OD-10** | `epics`「API 可用性≥99%」与「E2E 测试覆盖率≥80%」口径映射 | `epics_v1.0.md:2822,2828` 列出生产级 SLO 指标「API 可用性≥99%」与「E2E 测试覆盖率≥80%」；当前无独立生产压测集群与 `tests/e2e/` 浏览器 E2E 目录 | API 可用性以 50 路并发 100% 成功率与 400/401/403/422/500 全异常一致性承载；E2E 覆盖率以全链路真实服务 BDD 验收测试（22 条场景覆盖 AC-1~AC-9）+ 整体 ≥80% / 分层 ≥85%~90% 覆盖率门禁承载 | `tests/e2e/` 启用或线上可观测 SLO 告警基建落地时 | 外部归宿：API E2E 测试与前端 E2E 专项 → 承接方：**Story 7.7 / Epic 21**（同步登记 `deferred-work.md`） |
+| **OD-10** | `epics`「API 可用性≥99%」与「E2E 测试覆盖率≥80%」口径映射 | `epics_v1.0.md:2822,2828` 列出生产级 SLO 指标「API 可用性≥99%」与「E2E 测试覆盖率≥80%」；当前无独立生产压测集群与 `tests/e2e/` 浏览器 E2E 目录 | API 可用性以 50 路并发 100% 成功率与 400/401/403/422/500 全异常一致性承载；E2E 覆盖率以全链路真实服务 BDD 验收测试（23 条场景覆盖 AC-1~AC-9）+ 整体 ≥80% / 分层 ≥85%~90% 覆盖率门禁承载 | `tests/e2e/` 启用或线上可观测 SLO 告警基建落地时 | 外部归宿：API E2E 测试与前端 E2E 专项 → 承接方：**Story 7.7 / Epic 21**（同步登记 `deferred-work.md`） |
 
 ### 前置留项核对（`deferred-work.md` 关联条目处置）
 
@@ -996,43 +1028,45 @@
 | `tests/unit/architecture/test_sqlalchemy_architecture.py` & `test_hexagonal_architecture_constraints.py` | **零改动前提守卫** | `src/domain/` 零第三方导入且全文（含注释/docstring）严禁出现 `sqlalchemy` 字串 |
 | `tests/acceptance/test_acceptance_unified_cli.py` | **零改动性能回归** | 新增 CLI 模块零顶层重导入，守住 500ms P95 固定预算；`main.py::_APP_HELP` 同步为「八模块」 |
 | `tests/unit/infrastructure/reporting/` & 品牌模板测试 | **零改动回归** | `SimpleDocTemplate` 仅增 `lang`/`displayDocTitle` 两个 ReportLab 原生参数，既有 6-5b/6-11 测试全绿 |
+| `tests/unit/interfaces/api/middleware/test_api_gateway_middleware.py` | **零改动前提守卫** | 裁定 3c 仅修复 `exception_handlers.py`，不改 `api_gateway.py:399` 独立 500 兜底分支（该单测 L871 精确字典等值锁定，独立缺口归 `7-5-DF1`） |
 | `tests/unit/domain/exceptions/` (`test_error_code_uniqueness.py`, `test_code_ranges.py`) | **零改动回归** | 零新异常码，不修改 `_code_ranges.py` 与 `EXCEPTION_HTTP_MAP` |
 
 ### 文档同步清单（Task 0.3 / 0.7 / 0.8）
 
 | 目标文档 | 同步章节 / 内容 | 负责 Subtask |
 |---|---|---|
-| `docs/api/openapi.yaml` | 新增 4 路径（`/accessibility/preferences`, `/accessibility/tokens`, `/accessibility/validate/contrast`, `/accessibility/validate/html`）6 operation 与 Pydantic/OpenAPI 3.1 Schema（无顶层 `tags:`，无 `nullable: true`，内联错误 response） | Subtask 0.3 |
-| `_bmad-output/implementation-artifacts/deferred-work.md` | 同步 `7-5-OD-1`/`3`~`8`/`10`（含 gap 四要素）与前置留项核对（含 `7-1-DF3`/`7-4-OD-2`/`7-4-DF7`）；Task 8.5 补收尾「已落档」注记 | Subtask 0.7 / 8.5 |
-| `docs/architecture/architecture.md` | §13.5 将 `src/interfaces/adapters/inbound_adapters/accessibility_adapter.py` 同步更新为扁平路径 `src/interfaces/adapters/accessibility_adapter.py`（OD-9 闭环） | Subtask 0.8 |
-| `docs/architecture/interface-design.md` | §4.3 CLI 格式表增 `accessible`；§8.2 增 `/api/v1/accessibility/*` 6 端点族；§13.4 增后端 WCAG 2.1 AA 引擎、偏好持久化与 PDF/CLI 适配说明 | Subtask 0.8 |
+| `docs/api/openapi.yaml` | 新增 4 路径（`/accessibility/preferences`, `/accessibility/tokens`, `/accessibility/validate/contrast`, `/accessibility/validate/html`）6 operation 与 Pydantic/OpenAPI 3.1 Schema（无顶层 `tags:`，请求模型带 `additionalProperties: false`，无 `nullable: true`，内联错误 response） | Subtask 0.3 |
+| `_bmad-output/implementation-artifacts/deferred-work.md` | 同步 `7-5-OD-1`/`3`~`8`/`10`（含 gap 四要素）、`7-5-DF1` 与前置留项核对（含 `7-1-DF3`/`7-4-OD-2`/`7-4-DF7`）；Task 8.5 补收尾「已落档」注记 | Subtask 0.7 / 8.5 |
+| `docs/architecture/architecture.md` | §13.5 将 `src/interfaces/adapters/inbound_adapters/accessibility_adapter.py` 扁平化更新为 `src/interfaces/adapters/accessibility_adapter.py`（OD-9 闭环），并参照 Story 7-4 补注新增 CLI/API 模块 | Subtask 0.8 |
+| `docs/architecture/interface-design.md` | **§4.3** 补 `4.3.9 sisys accessibility` 命令清单；**§4.5** 输出格式规范表增 `accessible`；**§8.2** 补 `/accessibility/*`（不带 `/api/v1`）；**§13.3** 补 `/api/v1/accessibility/*` 6 端点；**§13.4** 补后端 WCAG 2.1 AA 引擎、偏好持久化与 PDF/CLI 适配说明 | Subtask 0.8 |
 
-### BDD 验收场景规划清单（`test_acceptance_accessibility.feature` — 22 条场景）
+### BDD 验收场景规划清单（`test_acceptance_accessibility.feature` — 23 条场景）
 
 | 场景编号 | 对应 AC | 场景摘要 | 运行层级与外部依赖 | 隔离与特殊约束 |
 |---|---|---|---|---|
 | `S-01` | AC-1 | WCAG 2.1 对比度精确计算与 `4.496` 未舍入边界、UX 旧色值 `#1890FF`/`#B86E00` 判不达标 | 领域服务真实实例（零外部依赖） | 纯内存 |
 | `S-02` | AC-1 | 查询 `light`/`dark`/`high-contrast` 三套权威令牌并逐对验证文本与 1.4.11 非文本对比度及 8 项快捷键 | 领域/应用服务真实实例（零外部依赖） | 纯内存 |
-| `S-03` | AC-2 | `AccessibilityAdapter` 9 态双重编码（含高对比切换）、未知码回退 `unknown` 与 400/422 屏幕阅读器错误摘要 | 接口适配器真实实例（零外部依赖） | 纯内存 |
+| `S-03` | AC-2 | `AccessibilityAdapter` 9 态双重编码（含高对比切换）、未知码回退 `unknown` 与四级屏幕阅读器错误摘要（400/422/领域 `ValidationError`/`EntityValidationError`） | 接口适配器真实实例（零外部依赖） | 纯内存 |
 | `S-04` | AC-2 | 异常处理器 422（`PydanticValidationError`）响应头含 `X-Error-Code: EXCEPTION_201` 探针验收 | 最小真实 `FastAPI` + `ExceptionContextMiddleware` + `register_exception_handlers`（零 mock） | `ASGITransport` |
 | `S-05` | AC-2 | 异常处理器 500（未预期异常）响应体含 `request_id` + `error.context={}` 且头含 `X-Error-Code: EXCEPTION_999` + `X-Request-ID` | 同上最小真实探针应用（零 mock） | **必须 `ASGITransport(raise_app_exceptions=False)`** |
-| `S-06` | AC-3 | 合规完整 HTML 文档通过全部 10 条规则（含 H67 装饰图 `alt=""` 与 `:focus:not(:focus-visible)` 豁免）返回 `passed=True`、`pass_rate=100.0` | 真实 `BeautifulSoupHtmlAccessibilityAuditor`（零外部依赖） | 纯内存 |
-| `S-07` | AC-3 | 违规 HTML 文档精准检出缺 `alt`、空表单标签、仅 `<caption>` 无 `<th>`、裸 `:focus { outline: none }` 与低对比度内联样式，标题跳级报 `WARNING` 不阻断 | 真实审计器（零外部依赖） | 纯内存 |
-| `S-08` | AC-3 | HTML 片段（无 `<html>`/`<head>`/`<table>`）按 EARL 三态计入 `inapplicable_rules`，纯文本 `<p>ok</p>` 不除零返回 `pass_rate=100.0` | 真实审计器（零外部依赖） | 纯内存 |
-| `S-09` | AC-4 | 首次未配置用户读取偏好返回默认态（`is_default=True` 且数据库零写入），局部更新后持久化并保留 `created_at`、重置后恢复默认 | 真实 PG + 真实 `AccessibilityService`（`@pytest.mark.database`） | 随机 `user_id` + teardown 按 `user_id` 清理 |
-| `S-10` | AC-4 | 实体不变量拦截非法 `font_scale_percent`（99/201）、`focus_ring_width_px`（1/7）与非法 `ColorVisionMode` 抛 `EXCEPTION_242` | 领域实体真实构造（零外部依赖） | 纯内存 |
-| `S-11` | AC-5 | 已认证用户端到端调用 `GET`/`PUT`/`DELETE /api/v1/accessibility/preferences` 并验证用户 A/B 严格隔离 | 真实 `create_app()` + PG + Redis（`@database` + `@redis`） | 独立 `_fresh_peer()` + 随机双 `user_id` + teardown 清理 |
-| `S-12` | AC-5 | 已认证用户调用 `GET /tokens`、`POST /validate/contrast`（含 `pairs` 与 `brand_colors`）、`POST /validate/html`（含 body `<script>` 不误杀）均返回 200 | 真实 `create_app()` + PG + Redis（`@database` + `@redis`） | 独立 `_fresh_peer()` + 清理限流键 |
-| `S-13` | AC-5 | 异常路径 401：未携带 Bearer Token 访问受保护端点返回 401 `EXCEPTION_205` + `WWW-Authenticate: Bearer` | 真实 `create_app()` + Redis（`@redis`） | 独立 `_fresh_peer()` |
-| `S-14` | AC-5 | 异常路径 400：PUT 空对象 `{}` / 显式 `null` / 非法 `theme` / 空 HTML 均返回 400 `EXCEPTION_201` 及完整 `error`/`request_id`/`X-Error-Code` | 真实 `create_app()` + Redis（`@redis`） | 独立 `_fresh_peer()` |
-| `S-15` | AC-5 | 异常路径 403：带有效 Bearer Token 请求 `?theme=<script>alert(1)</script>` 被网关拦截返回 403 `EXCEPTION_503` | 真实 `create_app()` + Redis（`@redis`） | 独立 `_fresh_peer()` + 有效 JWT |
-| `S-16` | AC-6 | `NO_COLOR=1` 与 `FORCE_COLOR=1` 并存下 `create_cli_app()` 帮助与命令输出零 `\x1b[`（配 `NO_COLOR=""` 阳性对照） | `create_cli_app` + `CliRunner`（零外部依赖，禁 `main_cli.main()`） | `monkeypatch` 隔离环境变量 |
-| `S-17` | AC-6 | `--format accessible` 屏幕阅读器线性输出（零竖线/空值转「无」/序号前缀）与 `sisys accessibility tokens`/`check-contrast`/`audit-html` 真实执行 | `create_cli_app(resolve)` + `CliRunner`（零外部依赖） | `tmp_path` 临时 HTML 文件 |
-| `S-18` | AC-6 | `sisys accessibility audit-html --file` 不存在抛 `NotFoundError(202)`、`--dry-run` 零 resolve | `create_cli_app` + `CliRunner`（零外部依赖） | `result.exception` 断言 |
-| `S-19` | AC-7 | ReportLab 渲染默认与三套白标 PDF 均含 `/Lang (zh-CN)` 与 `/DisplayDocTitle true`，且 `audit_brand_colors()` 三套预设全部 AA 通过 | 真实 `ReportLabPdfRenderer` + `AccessibilityService`（零外部依赖） | 纯内存 bytes |
-| `S-20` | AC-8 | 50KB 典型 HTML 审计与 `GET /tokens` P95 < `100ms * SISYS_TEST_PARALLELISM` 及 50 路并发 100% 成功 | 真实 `create_app()` + PG + Redis（`@database` + `@redis`） | 独立 `_fresh_peer()` + 池检出归位断言 |
-| `S-21` | AC-9 | 收尾验收场景 1：新增源码/迁移（18+1）、修改既有源码（8）与修改既有文档（3）清单与 Story `File List` 双向一致 | 仓库文件系统只读核验 | 非空与下限计数守卫 |
-| `S-22` | AC-9 | 收尾验收场景 2：新增测试（14 `.py` + 1 `.feature`）与修改既有测试（3）清单双向一致、14 个新增 `.py` 收集用例数 > 0、`.feature` 全量绑定 | 子进程 `pytest --collect-only` + AST 核验 | 严禁把 `.feature` 送入 `--collect-only` |
+| `S-06` | AC-3 | 合规完整 HTML 文档通过全部 10 条规则（含 H67 装饰图 `alt=""` 与 `:focus:not(:focus-visible)` 豁免）返回 `passed=True`、`pass_rate=100.0`、`len(checked_rules)==10`、`inapplicable_rules==()` | 真实 `BeautifulSoupHtmlAccessibilityAuditor`（零外部依赖） | 纯内存 |
+| `S-07` | AC-3 | 含 5 类 `ERROR` 违规（缺 `alt`、空表单标签、仅 `<caption>` 无 `<th>`、裸 `:focus { outline: none }`、低对比度内联样式）的 HTML 文档返回 `passed=False` 并精准定位违规规则 | 真实审计器（零外部依赖） | 纯内存 |
+| `S-08` | AC-3 | **独立 `WARNING` 场景（防 ERROR 互掩）**：仅含标题跳级（`<h1>`→`<h3>`）其余全项合规的 HTML 文档返回 `passed=True`、`pass_rate=100.0` 且 `issues` 含 `AuditSeverity.WARNING` | 真实审计器（零外部依赖） | 纯内存 |
+| `S-09` | AC-3 | HTML 片段（无 `<html>`/`<head>`/`<table>`）按 EARL 三态计入 `inapplicable_rules`，纯文本 `<p>ok</p>` 不除零返回 `pass_rate=100.0` | 真实审计器（零外部依赖） | 纯内存 |
+| `S-10` | AC-4 | 首次未配置用户读取偏好返回默认态（`is_default=True`、`created_at == updated_at` 且数据库零写入），局部更新后持久化并保留 `created_at`、重置后恢复默认 | 真实 PG + 真实 `AccessibilityService`（`@pytest.mark.database`） | 随机 `user_id` + teardown 按 `user_id` 清理 |
+| `S-11` | AC-4 | 实体不变量拦截非法 `font_scale_percent`（99/201）、`focus_ring_width_px`（1/7）、4 值闭集拒旧值 `"high_contrast"` 与裸 `str`、及 `updated_at < created_at` 抛 `EXCEPTION_242`；非 UTC `+08:00` 归一 UTC | 领域实体真实构造（零外部依赖） | 纯内存 |
+| `S-12` | AC-5 | 已认证用户端到端调用 `GET`/`PUT`/`DELETE /api/v1/accessibility/preferences` 并验证用户 A/B 严格隔离与 `Z` 结尾 UTC 时间戳 | 真实 `create_app()` + PG + Redis（`@database` + `@redis`） | 独立 `_fresh_peer()` + 随机双 `user_id` + teardown 清理 |
+| `S-13` | AC-5 | 已认证用户调用 `GET /tokens`、`POST /validate/contrast`（含 `pairs` 与 `brand_colors`）、`POST /validate/html`（含 body `<script>` 不误杀）均返回 200 | 真实 `create_app()` + PG + Redis（`@database` + `@redis`） | 独立 `_fresh_peer()` + 清理限流键 |
+| `S-14` | AC-5 | 异常路径 401：未携带 Bearer Token 访问受保护端点返回 401 `EXCEPTION_205` + `WWW-Authenticate: Bearer` | 真实 `create_app()` + Redis（`@redis`） | 独立 `_fresh_peer()` |
+| `S-15` | AC-5 | 异常路径 400：PUT 空对象 `{}` / 显式 `null` / 未知键 / 非法 `theme` / 空 HTML 返回 400 `EXCEPTION_201`，数值越界返回 400 `EXCEPTION_242` 及完整 `error`/`request_id`/`X-Error-Code` | 真实 `create_app()` + Redis（`@redis`） | 独立 `_fresh_peer()` |
+| `S-16` | AC-5 | 异常路径 403：带有效 Bearer Token 请求 `?theme=<script>alert(1)</script>` 被网关拦截返回 403 `EXCEPTION_503` | 真实 `create_app()` + Redis（`@redis`） | 独立 `_fresh_peer()` + 有效 JWT |
+| `S-17` | AC-6 | `NO_COLOR=1` 与 `FORCE_COLOR=1` 并存下 `create_cli_app()` 帮助与命令输出零 `\x1b[`（配 `NO_COLOR=""` 阳性对照） | `create_cli_app` + `CliRunner`（零外部依赖，禁 `main_cli.main()`） | `monkeypatch` 隔离环境变量 |
+| `S-18` | AC-6 | `--format accessible` 屏幕阅读器线性输出（零竖线/空值转「无」/序号前缀）与 `sisys accessibility tokens`/`check-contrast`/`audit-html` 真实执行 | `create_cli_app(resolve)` + `CliRunner`（零外部依赖） | `tmp_path` 临时 HTML 文件 |
+| `S-19` | AC-6 | `sisys accessibility audit-html --file /missing.html --dry-run` 零磁盘 IO 零 resolve 短路；真实执行不存在文件或目录抛 `NotFoundError(202)`，超 2 MiB 或非 UTF-8 抛 `ValidationError(201)` | `create_cli_app` + `CliRunner`（零外部依赖） | `result.exception` 断言 |
+| `S-20` | AC-7 | ReportLab 渲染默认与三套白标 PDF 均含 `/Lang (zh-CN)` 与 `/DisplayDocTitle true`，且 `audit_brand_colors()` 三套预设全部 AA 通过 | 真实 `ReportLabPdfRenderer` + `AccessibilityService`（零外部依赖） | 纯内存 bytes |
+| `S-21` | AC-8 | 50KB 典型 HTML 审计与 `GET /tokens` P95 < `100ms * SISYS_TEST_PARALLELISM` 及 50 路并发（含 PG 偏好读取）100% 成功 | 真实 `create_app()` + PG + Redis（`@database` + `@redis`） | 独立 `_fresh_peer()` + 池检出归位断言 |
+| `S-22` | AC-9 | 收尾验收场景 1：新增源码/迁移（18+1）、修改既有源码（8）与修改既有文档（3）清单与 Story `File List` 双向一致 | 仓库文件系统只读核验 | 非空与下限计数守卫 |
+| `S-23` | AC-9 | 收尾验收场景 2：新增测试（14 `.py` + 1 `.feature`）与修改既有测试（3）清单双向一致、14 个新增 `.py` 收集用例数 > 0、`.feature` 全量绑定 | 子进程 `pytest --collect-only` + AST 核验 | 严禁把 `.feature` 送入 `--collect-only` |
 
 ### 最新技术与业界标准参考（Sources）
 
@@ -1055,8 +1089,8 @@
 │   ├── api/
 │   │   └── openapi.yaml                                     # [修改] 新增 4 路径（去 /api/v1 前缀）6 operation 与 OpenAPI 3.1 Schema
 │   └── architecture/
-│       ├── architecture.md                                  # [修改] §13.5 同步扁平适配器路径（OD-9）
-│       └── interface-design.md                              # [修改] §4.3/§8.2/§13.4 同步 accessible 格式、6 端点与 WCAG 引擎
+│       ├── architecture.md                                  # [修改] §13.5 同步扁平适配器路径（OD-9）及新增 CLI/API 模块
+│       └── interface-design.md                              # [修改] §4.3/§4.5/§8.2/§13.3/§13.4 同步命令、accessible 格式、端点与 WCAG 引擎
 │
 ├── src/
 │   ├── composition_root.py                                  # [修改] 注册 3 个无障碍端口（全部指向 config 工厂）
@@ -1141,7 +1175,7 @@
     ├── integration/
     │   └── test_integration_accessibility.py                # [新增] 真实 PG/ASGI/PDF 集成与 P95<100ms / 50 并发测试
     └── acceptance/
-        ├── test_acceptance_accessibility.feature            # [新增] Gherkin 中文验收场景（AC-1~AC-9，22 场景）
+        ├── test_acceptance_accessibility.feature            # [新增] Gherkin 中文验收场景（AC-1~AC-9，23 场景）
         └── test_acceptance_accessibility.py                 # [新增] 显式 @scenario BDD 步骤实现与收尾清单对账
 ```
 
@@ -1198,7 +1232,7 @@
 - [x] 关键技术事实（W3C WCAG 2.1 色值实算与 ACT/H67/SC 2.4.7 对标、ReportLab 4.5.1 `lang`/`displayDocTitle` API、Alembic 020 head 与 `env.py` 覆写机制、CLI/API 联动守卫）均经独立运行与源码核验
 - [x] 三项立项分歧经用户明确裁定并落档「用户裁定（2026-12-12）」
 - [x] 前一个故事（Story 7-4）与 Epic 7 学习经验整合完成
-- [x] SDD+TDD 融合开发要求、R1–R4 端口清单与方法契约、异常契约、API/CLI 契约、链路接线断言清单、治理四表与偏离声明（OD-1~OD-10）定义完成
+- [x] SDD+TDD 融合开发要求、R1–R4 端口清单与方法契约、9 态/8 快捷键真源表、异常契约、API/CLI 契约、链路接线断言清单、五张治理表（五维一致性校验 + 范围边界 + 回归面 + 文档同步 + 23 场景 BDD 规划）与偏离声明（OD-1~OD-10）定义完成
 - [x] 状态设置为 `ready-for-dev`
 
 ### 文件清单 File List
@@ -1239,16 +1273,16 @@
 - `src/interfaces/api/exception_handlers.py` - 修复 422 补 `X-Error-Code` 与 500 补 `context`/`request_id`/`X-Request-ID`
 - `src/interfaces/cli/_params.py` - `OutputFormat` 新增 `ACCESSIBLE = "accessible"`
 - `src/interfaces/cli/formatters/__init__.py` - 注册 `accessible` 分发并同步 `__all__`/报错提示/`allowed`
-- `src/interfaces/cli/main.py` - 感知 `NO_COLOR` 抑制 rich 色彩、更新 `_APP_HELP` 八模块文案并挂载 `accessibility` 命令组
+- `src/interfaces/cli/main.py` - 感知 `NO_COLOR` 抑制 rich 色彩、更新 `_APP_HELP` 与 docstring 八模块文案并挂载 `accessibility` 命令组
 
 **待修改既有契约与架构文档/To Be Modified Docs (Dev Story 实施 — 3 项):**
 - `docs/api/openapi.yaml` - 增补 4 路径（去 `/api/v1` 前缀）6 operation 与 OpenAPI 3.1 Schema
-- `docs/architecture/architecture.md` - §13.5 同步扁平适配器路径（OD-9）
-- `docs/architecture/interface-design.md` - §4.3/§8.2/§13.4 同步 `accessible` 格式、6 端点与 WCAG 引擎说明
+- `docs/architecture/architecture.md` - §13.5 同步扁平适配器路径（OD-9）及新增 CLI/API 模块
+- `docs/architecture/interface-design.md` - §4.3/§4.5/§8.2/§13.3/§13.4 同步命令、`accessible` 格式、端点与 WCAG 引擎说明
 
 **待创建测试文件/To Be Created Tests (Dev Story 实施 — 15 项：14 个 `.py` + 1 个 `.feature`):**
 - `tests/contracts/test_port_contract_accessibility.py` - 端口契约与接线测试
-- `tests/contracts/test_api_contract_accessibility.py` - OpenAPI 3.1 契约与运行时递归对账测试
+- `tests/contracts/test_api_contract_accessibility.py` - OpenAPI 3.1 契约与运行时四维递归对账测试
 - `tests/unit/domain/services/test_wcag_compliance_service.py` - 对比度、三套色板自证与双重编码单测
 - `tests/unit/domain/entities/test_accessibility_preference.py` - 偏好实体不变量与 R1 端口单测
 - `tests/unit/infrastructure/storage/test_accessibility_preference_repository.py` - PG 仓储单测
@@ -1260,7 +1294,7 @@
 - `tests/unit/interfaces/cli/test_accessibility_commands.py` - CLI 格式化器、`NO_COLOR`、子命令与轻量启动守卫单测
 - `tests/integration/test_integration_accessibility.py` - 真实 PG/ASGI/PDF 集成与 P95<100ms / 50 并发测试
 - `tests/unit/architecture/test_arch_accessibility.py` - SDD 架构、零事件、判环、验证器自检与接线清单对账
-- `tests/acceptance/test_acceptance_accessibility.feature` - Gherkin 中文验收场景（22 条）
+- `tests/acceptance/test_acceptance_accessibility.feature` - Gherkin 中文验收场景（23 条）
 - `tests/acceptance/test_acceptance_accessibility.py` - 显式 `@scenario` BDD 步骤实现与收尾清单对账
 
 **待修改既有测试文件/To Be Modified Tests (Dev Story 实施 — 3 项):**
@@ -1323,16 +1357,41 @@
 | R1-22 | 缺 `OD-9`（`architecture.md §13.5` 扁平化）与 `OD-10`（`epics` 可用性 ≥99% / E2E ≥80%）；前置留项漏 `7-1-DF3`/`7-4-OD-2` 且 `7-4-DF7` 偏窄 | P1 | 增补 `OD-9`/`OD-10` 与 `DC-10`，补全前置留项表 9 项（含 `ci.yaml` 无并行因子事实），同步更新 `deferred-work.md`（OD 表、前置留项表、`deferred-work.md`） |
 | R1-23 | `AC → Task → Subtask` 追溯矩阵遗漏 `0.1`/`0.2`/`2.8`/`6.6`/`8.4` 且多行错挂 | P1 | 全量校正追溯矩阵，63 个 Subtask 与全部测试文件 100% 闭合（追溯矩阵） |
 | R1-24 | 既有 PDF 端口名笔误 `pdf_report_renderer` / `PdfReportRendererPort` | P1 | 核对 `composition_root.py:3842` 与 `pdf_report.py:143` 更正为 `pdf_renderer` / `PdfRendererPort`（端口注记、AC 一致性表） |
-| R1-25 | Task 1–5 变异实证存在公式同向漂移、`created_at` 误覆写、`model_fields_set` 撤除与子 app 硬编码 `rich_markup_mode` 盲区 | P2 | 增补 5 处高价值突变实证（独立 W3C 参考值 `#767676` 锚住 sRGB 系数突变、双时间戳、10 规则逐条突变、PUT `model_fields_set` 突变、子 app `rich_markup_mode` 守卫）（Task 1–5 🟡 行） |
-| R1-26 | 403 注入场景未明示携带有效 Bearer Token 与精确断言 `EXCEPTION_503` | P2 | 冻结带有效 Token 并发 `?theme=<script>alert(1)</script>` 断言 403 `EXCEPTION_503`（AC-5、BDD 约束、S-15） |
+| R1-25 | Task 1–5 变异实证存在公式同向漂移、`created_at` 误覆写、`model_fields_set` 撤除与子 app 硬编码 `rich_markup_mode` 盲区 | P2 | 增补 5 处高价值突变实证（独立 W3C 参考值 `#767676` 锚住 sRGB 系数突变、双时间戳、10 规则逐条突变、PUT `model_fields_set` 突变、子 app `rich_markup_mode` 守卫）（Task 1/2/4/5 🟡 行；**R2 勘误**：原注「Task 1–5」未改 Task 3，且子 app 经根调用的 `rich_markup_mode` 变异经实测为等价突变体，已在 R2-14 改订为独立 `build_app()` 变异） |
+| R1-26 | 403 注入场景未明示携带有效 Bearer Token 与精确断言 `EXCEPTION_503` | P2 | 冻结带有效 Token 并发 `?theme=<script>alert(1)</script>` 断言 403 `EXCEPTION_503`（AC-5、BDD 约束、S-16[原 S-15]） |
 | R1-27 | AC-7 `grid_color` 豁免依据与 AC-1 `UI_COMPONENT` AAA 阈值来源未注记标准条文 | P2 | 明注 WCAG 2.1 SC 1.4.11 纯装饰豁免条款与无独立 AAA 阈值基线 `3.0`（AC-1、AC-7、数据模型、DC-1） |
 | R1-28 | `test_arch_api_gateway.py` 双向对账零影响前提未显式声明 | P2 | 在 AC-5、Task 4、Task 7.2、DC-4 与回归面清单明确 6 端点禁调 `has_role("admin")`/`has_any_role("admin")` |
 | R1-29 | 测试分类表与 Task 8.4 漏列 `test_error_code_uniqueness.py`/`test_code_ranges.py`/`test_cli_formatters.py` 回归 | P2 | 测试分类表与 Subtask 8.4 补齐上述三套既有守护回归项（测试分类表、Task 8.4） |
 | R1-30 | 存量 `test_sqlalchemy_architecture.py:62` 扫描旧路径 `alembic/versions` 对新迁移空转 | P2 | Subtask 6.1 补 `021_accessibility_preferences.py` 独立 `ast.parse` 语法与 CHECK 静态同源校验（Task 6.1） |
 | R1-31 | CLI 验收场景未明示规避 `main_cli.main()` 与文件级 `xdist_group` | P3 | BDD 约束与 Task 8 显式规定 `create_cli_app(resolve)` + `CliRunner` 与 `pytest.mark.xdist_group("accessibility-acceptance")`（BDD 约束、测试隔离、Task 8） |
-| R1-32 | 相对 `architecture.md`/`interface-design.md` 扩展未纳入 Task 0 文档同步子任务 | P3 | 新增 Subtask 0.8 并在 File List 独立分节列出 3 份待修改文档（Task 0.8、文档同步清单、File List） |
+| R1-32 | 相对 `architecture.md`/`interface-design.md` 扩展未纳入 Task 0 文档同步子任务 | P3 | 新增 Subtask 0.8 并在 File List 独立分节列出 3 份待修改文档（Task 0.8、文档同步清单、File List；**R2 勘误**：`interface-design.md` 章节号已在 R2-10 校正为 §4.3/§4.5/§8.2/§13.3/§13.4） |
 | R1-33 | OD-2 规划计数修订动作与 API 首版向后兼容口径未闭环 | P3 | OD-2 补 `epics_v1.0.md:687` 计数修订注记；API 契约补首版 v1.0.0 零回归兼容口径（API 契约、OD-2） |
 | R1-34 | 缺少权威外部标准参考链接与 `AccessibilityTokenPalette.colors` 未定稿 | P3 | 冻结 `MappingProxyType` 不可变映射并增补「最新技术与业界标准参考（Sources）」7 条权威链接（数据模型、Sources 节） |
+
+#### Round 2（2026-12-12 — 2 路运行态/源码实证调研 + 2 路回归传播与契约精密度对抗审查，累计 20 项：P0×7 / P1×8 / P2×5）
+
+| 编号 | 问题 | 严重度 | 修复方案（对标实测与业界最佳实践） |
+|---|---|---|---|
+| R2-01 | `DualEncodedStatus` 9 态真源映射（含 `unknown`/`unavailable` 色键）与 `KeyboardShortcutSpec` 8 项快捷键目录未冻结，且缺 `DUAL_ENCODED_STATUS_CODES`/`HTML_AUDIT_RULE_IDS` 常量 | P0 | Task 0 增补「9 态双重编码冻结真源表」（`unknown` 映射 `text_secondary`/`bg_surface`、`unavailable` 映射 `status_danger_fg`/`status_danger_bg`）与「8 项快捷键冻结真源表」，并新增 2 项领域单一真源常量 |
+| R2-02 | Pydantic 2 请求体四重缺陷：宽容强转、模型级 `strict=True` 实测误杀合法 JSON 枚举、字段 `ge`/`le`/`min_length` 抢跑领域 `EXCEPTION_242`、缺 `extra="forbid"` | P0 | 冻结请求模型四原则：`ConfigDict(extra="forbid")` + 字段级 `StrictBool`/`StrictInt`/`StrictStr`（禁模型级 `strict=True`、禁 `ge`/`le`/`min_length`/`max_length`）+ 明确入口 201 vs 领域 242 分工 + `pairs`/`brand_colors` 强制 `is not None` 判空（AC-5、API 契约、DC-4、Task 4C） |
+| R2-03 | `AccessibilityAdapter.format_error_for_screen_reader()` 漏解析本 Story 自产领域 `ValidationError`（`{field, reason}`）与 `EntityValidationError`（`{entity, field, value}`）顶层单字段结构 | P0 | 升级冻结四级解析链：① `context.validation_errors` → ② `context.errors` → ③ 领域顶层 `context.field` → ④ 空元组兜底（AC-2、方法契约、Task 4A、S-03） |
+| R2-04 | `AccessibilityPreference` 非 UTC aware `datetime`（如 `+08:00`）经 Pydantic 2 序列化输出 `+08:00` 击穿 `Z` 结尾契约，且缺 `updated_at >= created_at` 守卫 | P0 | `__post_init__` 强校验 `utcoffset() is not None`、强制 `.astimezone(UTC)` 归一 UTC、增 `updated_at >= created_at` 守卫；`with_updates()` 复用 `src/domain/value_objects/timestamps.py::utc_now_after`（AC-4、数据模型、Task 1B、DC-5、S-11） |
+| R2-05 | SQLAlchemy 2.0 `AsyncSession.expire_all()` 同步/顺序陷阱（早于 `_to_entity` 触发 `MissingGreenlet`）与 `returning(*table.c)` 在 `mypy warn_return_any=true` 存 `Any` 隐患 | P0 | 冻结零 `Any` 写法：`returning(Model).execution_options(populate_existing=True)` → `self._to_entity(scalar_one())` → 同步 `session.expire_all()`（禁 `await`），`get`/`delete` 同同步刷新（方法契约、Task 2、DC-5） |
+| R2-06 | CLI `audit-html` 缺超大文件 OOM 保护与目录 `is_file()` 守卫、缺 6 共享选项全声明（`cost_budget`/`session`）、`--file /missing --dry-run` 优先级与参数大小写归一未冻结 | P0 | 3 子命令显式声明完整 6 共享选项（`to_decimal` 捕 `InvalidOperation` 转 201）；`audit-html` 文件校验落位 `real_runner`（`--dry-run`/`--mock` 零磁盘 IO 短路）并冻结 `is_file()`/`2 MiB`/UTF-8 三步守卫；`--theme`/`--target`/`--level` 白名单归一抛 201（AC-6、CLI 契约、Task 5B、DC-6、S-19） |
+| R2-07 | 修改 `exception_handlers.py` 500 出口补 `"context": {}` 后，同仓 `api_gateway.py:397-401` 独立 500 兜底分支（被 `test_api_gateway_middleware.py:871` 精确等值锁）未说明边界 | P0 | 明确严守用户裁定 3c 范围不动 7-3 已收敛的 `api_gateway.py`，将该独立 500 兜底缺 `"context": {}` 作为 `7-5-DF1` 登记于 `deferred-work.md` 并在 `AC-2`/`DC-8`/回归面清单明示 |
+| R2-08 | `W-01`~`W-12` 10/12 条承载符号未传播至对应 Task 正文；`W-06` 单路径子串漏检 5/6 端点且裸符号易被注释误命中 | P1 | 全部 12 条精确符号传播至 Task 0/2/4/5/6/7；第 5 列升级为 `def`/`class` AST 定义锚，`W-06` 改为 AST 解析 `_PROTECTED_OPERATIONS` 全量验 6 条 `(method, path)` 二元组（接线清单、Task 0/2/4/5/6/7） |
+| R2-09 | `DC-2` 三套色板标注对比度存在 20 处小数偏差（最大差 0.70）+ 1 处 `#C53030`/`#B91C1C` 混写 | P1 | 经本机 `poetry run python` W3C `0.04045` 公式逐对复算，全部 20 处校正并删 `#C53030` 混写，补齐 `high-contrast` 在 `#F5F5F5` 上实测值（DC-2） |
+| R2-10 | `docs/architecture/interface-design.md` 章节引用错位（格式表在 `§4.5` 非 `§4.3`、`§8.2` 端点不带 `/api/v1`、带前缀在 `§13.3`） | P1 | 4 处同步更正为 `§4.3` 补命令、`§4.5` 补格式表、`§8.2` 补无前缀端点、`§13.3` 补 `/api/v1` 端点、`§13.4` 补 WCAG 引擎；`architecture.md §13.5` 同步补注 CLI/API 模块（Task 0.8、文档同步清单、结构树、File List） |
+| R2-11 | `bs4_html_auditor.py` 规则 8 缺 CSS `/*...*/` 注释剥离与逗号多选择器拆分、规则 9 缺 `background:` 简写跳过说明、`element` 缺 120 字符截断与禁递归守卫 | P1 | 冻结上述四项安全与解析边界，新增 `MAX_AUDIT_ELEMENT_SNIPPET_CHARS = 120` 常量与迭代 `soup.find_all` 强制要求（AC-3、数据模型、Task 2B、DC-3） |
+| R2-12 | `test_api_contract_accessibility.py` 沿用 7-4 仅覆盖 `GET 200` 响应，遗漏 3 个 `requestBody`、`?theme` `parameters` 与 `additionalProperties: false` | P1 | Task 0.4 升级为四维递归对账（路径方法集 + 3 `requestBody` + `parameters` + `200/400/401/403` 响应）并注记 FastAPI `0.111.1` 剥离 `default: null`（Task 0.4、API 契约、File List） |
+| R2-13 | `GET`/`PUT`/`DELETE /preferences` 默认态时间戳、等值更新落库与并发双 `PUT` LWW 语义未冻结 | P1 | 方法契约冻结：默认态当次 UTC `created_at == updated_at` 零写库；`PUT` 恒视为显式保存置 `is_default=False`；并发双写为全行 read-merge-upsert LWW 幂等语义（方法契约、Task 3A、S-10） |
+| R2-14 | Task 5A 变异「子命令硬编码 `rich_markup_mode="rich"`」经 `create_cli_app()` 实测为不可杀死等价突变体 | P1 | 删除假变异；改由 `accessibility_commands.build_app()` 自身透传 `is_no_color_enabled()`，分别对根 `create_cli_app()` 与独立 `build_app()` 执行真红变异（AC-6、Task 5A、DC-6） |
+| R2-15 | BDD `S-07` 将 5 个 `ERROR` 与标题跳级 `WARNING` 混放同一文档，导致 `WARNING` 不阻断 `passed=True` 契约被互掩 | P1 | 拆分为独立 `S-07`（5 `ERROR` 返 `passed=False`）与 `S-08`（仅标题跳级 `WARNING` 返 `passed=True`、`pass_rate=100.0`），场景数 22→23；`S-06` 补 `inapplicable_rules==()`；`S-11` 点名旧值 `"high_contrast"`（BDD 场景清单、Task 0.6/8、OD-10、File List） |
+| R2-16 | `POST /validate/html` 网关 2 MiB 原始字节上限（413）与服务 `512_000` 字符上限（400）交互边界未明示 | P2 | 在 AC-5 与 API 契约显式标注两级防线分工（网关 >2 MiB→413 `EXCEPTION_504`；服务 >`512_000` 字符→400 `EXCEPTION_201`） |
+| R2-17 | `AccessibilityService.update_preferences()` 缺少不依赖 REST 路由层的应用层独立白名单/非空/禁 `None` 守卫 | P2 | 新增 `UPDATABLE_PREFERENCE_FIELDS` 常量，服务层独立执行非空/白名单/禁 `None` 校验抛 `ValidationError(201)`（数据模型、方法契约、Task 3A） |
+| R2-18 | 追溯矩阵与 Task 0/2/8 标题 `**关联 AC:**` 存在 3 处反向不一致 | P2 | Task 2 标题补 `AC-8`；追溯矩阵 AC-7 补 Task 0 `0.6, 0.8`，全量 AC-1~8 统一闭合 `Task 8 / Subtask 8.3`（追溯矩阵、Task 2） |
+| R2-19 | `src/interfaces/cli/main.py` 文件头与工厂 docstring 仍写「七模块」漏同步 | P2 | Task 5.2 与 File List 显式同步更新 `_APP_HELP` 与 docstring 为「八模块」 |
+| R2-20 | Round 1 台账 `R1-25`/`R1-32` 局部措辞修正与 Completion Notes「治理表」计数统一 | P2 | 在 `R1-25`/`R1-32` 内联标注 Round 2 勘误；统一 Completion Notes 表述为「五张治理表」 |
 
 ---
 
@@ -1358,7 +1417,7 @@
 ### 下一步 Next Steps
 
 - [x] Story created with `ready-for-dev` status
-- [ ] 完成五轮文档对抗审查修订（Round 1 已完成 → 推进 Round 2 ~ Round 5）
+- [ ] 完成五轮文档对抗审查修订（Round 1–2 已完成 → 推进 Round 3 ~ Round 5）
 - [ ] 运行 `dev-story` 开始按 Task 0 → Task 8 SDD+TDD 实施
 - [ ] 运行 `code-review` 进行多轮代码审查收敛并推进至 `done`
 
@@ -1390,9 +1449,10 @@
 
 ---
 
-**故事版本/Story Version:** v1.1.0
+**故事版本/Story Version:** v1.2.0
 **创建日期/Created:** 2026-12-12
 **最后更新/Last Updated:** 2026-12-12
 **更新说明/Description:**
+- v1.2.0: 文档审查 Round 2 修订——基于 2 路源码/运行态实证调研与 2 路回归传播及契约精密度审查，系统修正 20 项问题（P0×7 / P1×8 / P2×5）：冻结 9 态双重编码与 8 项快捷键真源表、Pydantic 请求体四原则（`extra="forbid"` + 字段级 Strict、禁模型级 strict 与范围抢跑）、`AccessibilityAdapter` 四级错误解析链、非 UTC `datetime` 归一与 `utc_now_after`、SQLAlchemy 2.0 零 `Any` `returning(Model)` + 同步 `expire_all()` 时序、CLI 6 共享选项与 `real_runner` 文件三步 OOM 守卫、校正 DC-2 全部 20 处小数与 `interface-design.md` 章节锚点、消除 `S-07` 场景互掩（22→23 条）与 Task 5A 假变异、将 12 条接线 AST 符号传播至 Task 全文并登记网关 500 留项 `7-5-DF1`
 - v1.1.0: 文档审查 Round 1 修订——基于 4 路代码/规范调研与 4 路多视角对抗审查，系统修正 34 项问题（P0×12 / P1×12 / P2×6 / P3×4）：对齐 W3C H67/ACT `23a2a8`/SC 2.4.7 `:focus:not(:focus-visible)`/axe-core `heading-order`/EARL 三态计分，收窄 `ColorVisionMode` 为 4 值消除双真源冲突，补齐 20 行核心方法契约/REST Schema/CLI 命令契约/5 张治理表与 22 条 BDD 场景规划，修复 OpenAPI 路径前缀、PUT `model_fields_set` 路由校验、Alembic `env.py` 临时库隔离、PG Core UPSERT 缓存与 `OSError`、500 `context`/`X-Request-ID` 与 `raise_app_exceptions=False` 探针、File List 五节拆分与 `deferred-work.md` 同步
 - v1.0.0: 基于多视角代码调研、实测验证与 2026-12-12 用户三项立项裁定创建 Story 7.5 完整 SDD+TDD 故事文件（Status: `ready-for-dev`）
