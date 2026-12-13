@@ -79,8 +79,9 @@ class TestWcagContrastEngine:
         """验证黑白端点、低段线性通道（#0A0A0A 锚定 12.92 除数）与纯三原色相对亮度。"""
         assert self.service.relative_luminance("#000000") == pytest.approx(0.0, abs=1e-9)
         assert self.service.relative_luminance("#FFFFFF") == pytest.approx(1.0, abs=1e-9)
-        # 通道 10/255 ≈ 0.0392157 <= 0.04045 走 sRGB 低段线性分支，精确锁死 12.92 除数
+        # 通道 10/255 <= 0.04045 走低段线性分支（锁死 12.92）；通道 11/255 > 0.04045 走高段 gamma 2.4（夹逼 0.04045 阈值）
         assert self.service.relative_luminance("#0A0A0A") == pytest.approx(10 / 255 / 12.92, abs=1e-9)
+        assert self.service.relative_luminance("#0B0B0B") == pytest.approx(((11 / 255 + 0.055) / 1.055) ** 2.4, abs=1e-9)
         assert self.service.relative_luminance(ColorHex("#00FF00")) == pytest.approx(0.7152, abs=1e-6)
         assert self.service.relative_luminance("#FF0000") == pytest.approx(0.2126, abs=1e-6)
         assert self.service.relative_luminance("#0000FF") == pytest.approx(0.0722, abs=1e-6)
@@ -115,26 +116,43 @@ class TestWcagContrastEngine:
         assert warn.passes_aa is False
 
     def test_unrounded_exact_ratio_prevents_rounding_false_pass(self) -> None:
-        """精确比值 4.496... 四舍五入为 4.50，但按未舍入精确比值必须判定 passes_aa=False。"""
-        # #777676 on #FFFFFF 实测精确比值为 ~4.499... (< 4.50) 或 #767776 (~4.496)
+        """精确比值 4.496 / 6.9951 舍入后为 4.5 / 7.0，但按未舍入精确比值必须判 AA / AAA 失败。"""
         result = self.service.evaluate_contrast("#767776", "#FFFFFF", ContrastTarget.NORMAL_TEXT)
+        assert (result.required_aa_ratio, result.required_aaa_ratio) == (4.5, 7.0)
         assert 4.495 <= result.exact_ratio < 4.5
         assert result.ratio == 4.5
         assert result.passes_aa is False
 
+        # AAA 边界双侧夹逼：#575A56 精确 6.9951（舍入 7.0 须失败） vs #595959 精确 7.0047（通过）
+        aaa_fail = self.service.evaluate_contrast("#575A56", "#FFFFFF", ContrastTarget.NORMAL_TEXT)
+        assert 6.995 <= aaa_fail.exact_ratio < 7.0
+        assert aaa_fail.ratio == 7.0
+        assert aaa_fail.passes_aa is True
+        assert aaa_fail.passes_aaa is False
+
+        aaa_pass = self.service.evaluate_contrast("#595959", "#FFFFFF", ContrastTarget.NORMAL_TEXT)
+        assert aaa_pass.exact_ratio >= 7.0
+        assert aaa_pass.passes_aaa is True
+
     def test_target_thresholds_large_text_and_ui_component(self) -> None:
-        """验证 LARGE_TEXT(AA 3.0/AAA 4.5) 与 UI_COMPONENT(SC 1.4.11 AA/AAA 基线均 3.0)。"""
+        """验证 LARGE_TEXT(AA 3.0/AAA 4.5) 与 UI_COMPONENT(SC 1.4.11 AA/AAA 基线均 3.0) 的正负双侧判定。"""
         large = self.service.evaluate_contrast("#1890FF", "#FFFFFF", ContrastTarget.LARGE_TEXT)
         assert large.required_aa_ratio == 3.0
         assert large.required_aaa_ratio == 4.5
         assert large.passes_aa is True
         assert large.passes_aaa is False
 
+        large_fail = self.service.evaluate_contrast("#959595", "#FFFFFF", ContrastTarget.LARGE_TEXT)
+        assert large_fail.exact_ratio < 3.0 and large_fail.passes_aa is False
+
         ui = self.service.evaluate_contrast("#1890FF", "#FFFFFF", ContrastTarget.UI_COMPONENT)
         assert ui.required_aa_ratio == 3.0
         assert ui.required_aaa_ratio == 3.0
         assert ui.passes_aa is True
         assert ui.passes_aaa is True
+
+        ui_fail = self.service.evaluate_contrast("#959595", "#FFFFFF", ContrastTarget.UI_COMPONENT)
+        assert ui_fail.exact_ratio < 3.0 and ui_fail.passes_aa is False and ui_fail.passes_aaa is False
 
     def test_invalid_target_raises_entity_validation_error(self) -> None:
         """非 ContrastTarget 枚举入参（含裸字符串）抛出 EntityValidationError(242)。"""

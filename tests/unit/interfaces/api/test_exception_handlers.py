@@ -1679,7 +1679,10 @@ class TestAccessibilityErrorConsistency:
         assert resp.json()["request_id"] == expected_id
 
     def test_build_domain_error_response_sanitizes_request_id_and_emits_x_request_id_header(self) -> None:
-        """直调 build_domain_error_response 对非法 request_id 同源清洗，且全出口附带 X-Request-ID 响应头。"""
+        """直调 build_domain_error_response 清洗非法 id、放行 128 字符边界，且无中间件时 400/422/423 恒带 X-Request-ID。"""
+        from pydantic import BaseModel
+
+        from src.domain.exceptions import AuthenticationError as DomainAuthError
         from src.domain.exceptions import ValidationError as DomainValidationError
         from src.interfaces.api.exception_handlers import build_domain_error_response
 
@@ -1687,8 +1690,44 @@ class TestAccessibilityErrorConsistency:
         assert resp_bad.headers.get("x-request-id") == "unknown"
         assert resp_bad.headers.get("x-error-code") == "EXCEPTION_201"
 
-        resp_ok = build_domain_error_response(DomainValidationError("ok"), "trace-75-ok")
-        assert resp_ok.headers.get("x-request-id") == "trace-75-ok"
+        exact_128 = "x" * 128
+        resp_ok = build_domain_error_response(DomainValidationError("ok"), exact_128)
+        assert resp_ok.headers.get("x-request-id") == exact_128
+
+        # 无 ExceptionContextMiddleware 下，验证 400 / 422 / 423 处理器自身均附带 X-Request-ID 响应头
+        class _ProbeBody(BaseModel):
+            count: int
+
+        app = FastAPI()
+        register_exception_handlers(app)
+
+        @app.post("/probe-400")
+        def _probe_400(body: _ProbeBody) -> dict[str, int]:
+            return {"count": body.count}
+
+        @app.get("/probe-422-hdr")
+        def _probe_422_hdr(request: Request) -> dict[str, int]:
+            request.state.request_id = exact_128
+            _ProbeBody.model_validate({"count": "bad"})
+            return {"count": 0}
+
+        @app.get("/probe-423-hdr")
+        def _probe_423_hdr(request: Request) -> dict[str, str]:
+            request.state.request_id = "trace-locked-423"
+            raise DomainAuthError("账号已锁定", context={"locked": True})
+
+        client = TestClient(app, raise_server_exceptions=False)
+        r400 = client.post("/probe-400", json={"count": "bad"})
+        assert r400.status_code == status.HTTP_400_BAD_REQUEST
+        assert r400.headers.get("x-request-id") == "unknown"
+
+        r422 = client.get("/probe-422-hdr")
+        assert r422.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert r422.headers.get("x-request-id") == exact_128
+
+        r423 = client.get("/probe-423-hdr")
+        assert r423.status_code == status.HTTP_423_LOCKED
+        assert r423.headers.get("x-request-id") == "trace-locked-423"
 
 
 # ---------------------------------------------------------------------------

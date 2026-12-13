@@ -27,7 +27,7 @@ from src.application.ports.accessibility import (
     PreferenceView,
 )
 from src.domain.entities.accessibility_preference import AccessibilityPreference
-from src.domain.exceptions import ValidationError
+from src.domain.exceptions import EntityValidationError, ValidationError
 from src.domain.ports.accessibility_preference_repository import AccessibilityPreferenceRepositoryPort
 from src.domain.ports.html_accessibility_auditor import HtmlAccessibilityAuditorPort
 from src.domain.services.wcag_compliance_service import WcagComplianceService
@@ -63,6 +63,19 @@ class AccessibilityService:
         self._html_auditor = html_auditor
         self._wcag_service = wcag_service or WcagComplianceService()
 
+    @staticmethod
+    def _ensure_user_uuid(user_id: Any) -> None:
+        """前置校验 user_id 必须为有效 UUID，防非 UUID 直击底层仓储抛出 500 StorageError。"""
+        if not isinstance(user_id, UUID):
+            raise EntityValidationError(
+                message="user_id 必须为有效 UUID",
+                context={
+                    "entity": "AccessibilityPreference",
+                    "field": "user_id",
+                    "value": repr(user_id),
+                },
+            )
+
     async def get_preferences(self, user_id: UUID) -> PreferenceView:
         """读取用户无障碍偏好；首次未配置返回当次 UTC 默认配置且零写库。
 
@@ -71,7 +84,12 @@ class AccessibilityService:
 
         Returns:
             包含偏好实体及 ``is_default`` 标记的 ``PreferenceView``。
+
+        Raises:
+            EntityValidationError: ``user_id`` 非有效 UUID 时抛出（``EXCEPTION_242``）。
+            StorageError: 底层存储故障时抛出（``EXCEPTION_103``）。
         """
+        self._ensure_user_uuid(user_id)
         existing = await self._preference_repository.get_by_user_id(user_id)
         if existing is None:
             return PreferenceView(
@@ -99,6 +117,7 @@ class AccessibilityService:
             EntityValidationError: 字段类型或取值违背领域不变量时抛出（``EXCEPTION_242``）。
             StorageError: 底层持久化失败时抛出（``EXCEPTION_103``）。
         """
+        self._ensure_user_uuid(user_id)
         if not isinstance(updates, Mapping):
             raise ValidationError(
                 message="更新偏好参数 updates 必须为字段映射",
@@ -142,6 +161,7 @@ class AccessibilityService:
         Returns:
             默认态 ``PreferenceView(is_default=True)``。
         """
+        self._ensure_user_uuid(user_id)
         await self._preference_repository.delete_by_user_id(user_id)
         return PreferenceView(
             preference=AccessibilityPreference.create_default(user_id),

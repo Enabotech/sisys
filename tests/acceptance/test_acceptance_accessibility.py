@@ -207,6 +207,8 @@ _ACCESSIBILITY_ISOLATED_PORTS: tuple[str, ...] = (
     "accessibility_preference_repository",
     "accessibility_service",
     "html_accessibility_auditor",
+    "exception_metrics",
+    "metrics",
 )
 
 
@@ -237,11 +239,10 @@ async def _close_new_pools_only(stashed: dict[str, Any]) -> None:
             pass
 
 
-def _restore_isolated_singletons(stashed: dict[str, Any], *, close_new_pools: bool) -> None:
-    """按需关闭本场景新建连接池，随后精确恢复 14 端口原单例映射（禁全量 clear_singleton/clear_scoped）。"""
+def _restore_isolated_singletons(stashed: dict[str, Any]) -> None:
+    """统一关闭本场景新建的连接池（cur is not saved），随后精确恢复 16 端口原单例映射。"""
     try:
-        if close_new_pools:
-            _shared_loop().run_until_complete(_close_new_pools_only(stashed))
+        _shared_loop().run_until_complete(_close_new_pools_only(stashed))
     finally:
         instances: dict[str, Any] = getattr(get_resolver(), "_instances", {})
         for name in _ACCESSIBILITY_ISOLATED_PORTS:
@@ -299,14 +300,13 @@ def _delete_redis_keys_sync(keys: list[str]) -> None:
     _shared_loop().run_until_complete(_do())
 
 
-def _prepare_live_app(context: dict[str, Any], *, uses_external_io: bool = True) -> FastAPI:
-    """按固定顺序：兜底 JWT_SECRET_KEY -> 定向暂存弹出 14 端口 -> create_app() 装配真实应用。"""
+def _prepare_live_app(context: dict[str, Any]) -> FastAPI:
+    """按固定顺序：兜底 JWT_SECRET_KEY -> 定向暂存弹出 16 端口 -> create_app() 装配真实应用。"""
     mp: pytest.MonkeyPatch = context["mp"]
     if len(os.environ.get("JWT_SECRET_KEY", "")) < 32:
         mp.setenv("JWT_SECRET_KEY", _TEST_JWT_SECRET)
     if context["stashed_singletons"] is None:
         context["stashed_singletons"] = _stash_isolated_singletons()
-    context["close_new_pools"] = context["close_new_pools"] or uses_external_io
     from src.entrypoints.api_app import create_app
 
     return create_app()
@@ -359,13 +359,12 @@ def _parse_file_list_section(heading_prefix: str) -> list[str]:
 
 @pytest.fixture
 def context() -> Iterator[dict[str, Any]]:
-    """每场景独立上下文与确定性逆序清理夹具（14 端口定向暂存恢复，零污染同 worker 其他测试）。"""
+    """每场景独立上下文与确定性逆序清理夹具（16 端口定向暂存恢复，零污染同 worker 其他测试）。"""
     mp = pytest.MonkeyPatch()
     ctx: dict[str, Any] = {
         "mp": mp,
         "cleanup": [],
         "stashed_singletons": None,
-        "close_new_pools": False,
         "used_cli_asyncio_run": False,
     }
     try:
@@ -379,7 +378,7 @@ def context() -> Iterator[dict[str, Any]]:
                 errors.append(exc)
         mp.undo()
         if ctx["stashed_singletons"] is not None:
-            _restore_isolated_singletons(ctx["stashed_singletons"], close_new_pools=ctx["close_new_pools"])
+            _restore_isolated_singletons(ctx["stashed_singletons"])
         if ctx["used_cli_asyncio_run"]:
             asyncio.set_event_loop(_shared_loop())
         if errors:
@@ -1005,7 +1004,7 @@ def then_verify_invalid_and_tz_entities(context: dict[str, Any]) -> None:
 @when("用户 A 与用户 B 分别经真实 HTTP 端点读写与重置无障碍偏好")
 def when_rest_preferences_isolation(context: dict[str, Any]) -> None:
     """When 步骤：用户 A 与用户 B 分别经真实 HTTP 端点读写与重置无障碍偏好。"""
-    app = _prepare_live_app(context, uses_external_io=True)
+    app = _prepare_live_app(context)
     ua, ub = uuid4(), uuid4()
     context["cleanup"].append(lambda ids=[ua, ub]: _delete_pg_rows_sync(ids))
     peer = _fresh_peer()
@@ -1050,7 +1049,7 @@ def then_verify_rest_preferences_isolation(context: dict[str, Any]) -> None:
 @when("已认证用户依次调用 tokens、pairs 与 brand_colors 对比度校验及含 script 标签的 HTML 审计端点")
 def when_rest_tokens_contrast_html(context: dict[str, Any]) -> None:
     """When 步骤：已认证用户依次调用 tokens、pairs 与 brand_colors 对比度校验及含 script 标签的 HTML 审计端点。"""
-    app = _prepare_live_app(context, uses_external_io=True)
+    app = _prepare_live_app(context)
     peer = _fresh_peer()
     headers = _issue_token_headers(context, uuid4(), peer, username="acc_s13")
     graphite = COLOR_SCHEME_PRESETS["graphite"]
@@ -1115,7 +1114,7 @@ def then_verify_rest_tokens_contrast_html(context: dict[str, Any]) -> None:
 @when("未携带 Bearer Token 访问无障碍偏好端点")
 def when_rest_unauth_401(context: dict[str, Any]) -> None:
     """When 步骤：未携带 Bearer Token 访问无障碍偏好端点。"""
-    app = _prepare_live_app(context, uses_external_io=True)
+    app = _prepare_live_app(context)
     peer = _fresh_peer()
     ip_key = build_key("gateway_ratelimit", f"ip:{peer}")
     context["cleanup"].append(lambda ks=[ip_key]: _delete_redis_keys_sync(ks))
@@ -1142,7 +1141,7 @@ def then_verify_rest_unauth_401(context: dict[str, Any]) -> None:
 @when("已认证用户分别提交未知键、非法主题、空对象、显式 null、空 HTML 与越界缩放值")
 def when_rest_400_cases(context: dict[str, Any]) -> None:
     """When 步骤：已认证用户分别提交未知键、非法主题、空对象、显式 null、空 HTML 与越界缩放值。"""
-    app = _prepare_live_app(context, uses_external_io=True)
+    app = _prepare_live_app(context)
     peer = _fresh_peer()
     headers = _issue_token_headers(context, uuid4(), peer, username="acc_s15")
 
@@ -1195,7 +1194,7 @@ def then_verify_rest_400_cases(context: dict[str, Any]) -> None:
 def when_rest_gateway_403(context: dict[str, Any]) -> None:
     # S-16：网关阶段 3 拦截零外部 IO，不登记 Redis/PG 清理
     """When 步骤：已认证用户携带 script 注入查询串访问令牌端点。"""
-    app = _prepare_live_app(context, uses_external_io=False)
+    app = _prepare_live_app(context)
     peer = _fresh_peer()
     headers = _issue_token_headers(context, uuid4(), peer, register_redis_cleanup=False, username="acc_s16")
 
@@ -1420,7 +1419,7 @@ def then_verify_pdf_and_brand_audit(context: dict[str, Any]) -> None:
 @when("采样 50KB HTML 静态审计与令牌接口 P95 并执行 50 路并发偏好读取")
 def when_perf_and_concurrency(context: dict[str, Any]) -> None:
     """When 步骤：采样 50KB HTML 静态审计与令牌接口 P95 并执行 50 路并发偏好读取。"""
-    app = _prepare_live_app(context, uses_external_io=True)
+    app = _prepare_live_app(context)
     auditor = BeautifulSoupHtmlAccessibilityAuditor(WcagComplianceService())
     html_50kb = build_benchmark_50kb_html()
     peer_tok = _fresh_peer()

@@ -138,7 +138,7 @@ class AccessibilityAdapter:
         """按四级解析链归一提取字段错误元组（跳过空 dict，对字段与 loc 做空白归一）。"""
         # 级别 1：FastAPI 400 RequestValidationError -> context.validation_errors
         val_errors = context.get("validation_errors")
-        if isinstance(val_errors, Sequence) and not isinstance(val_errors, (str, bytes)):
+        if isinstance(val_errors, Sequence) and not isinstance(val_errors, (str, *_LIKE_BYTES)):
             items: list[dict[str, str]] = []
             for entry in val_errors:
                 if not isinstance(entry, Mapping) or not entry:
@@ -155,13 +155,13 @@ class AccessibilityAdapter:
 
         # 级别 2：Pydantic 422 PydanticValidationError -> context.errors (loc/msg)
         pyd_errors = context.get("errors")
-        if isinstance(pyd_errors, Sequence) and not isinstance(pyd_errors, (str, bytes)):
+        if isinstance(pyd_errors, Sequence) and not isinstance(pyd_errors, (str, *_LIKE_BYTES)):
             items = []
             for entry in pyd_errors:
                 if not isinstance(entry, Mapping) or not entry:
                     continue
                 raw_loc = entry.get("loc")
-                if isinstance(raw_loc, Sequence) and not isinstance(raw_loc, (str, bytes)):
+                if isinstance(raw_loc, Sequence) and not isinstance(raw_loc, (str, *_LIKE_BYTES)):
                     loc_parts = [str(part).strip() for part in raw_loc if str(part).strip()]
                     loc_clean = ".".join(loc_parts)
                 elif raw_loc is not None:
@@ -244,15 +244,15 @@ class AccessibilityAdapter:
         prefix = "  " * indent
         if self._is_scalar(value):
             return [f"{prefix}{self._scalar_text(value, no_color)}"]
+        if self._is_empty_container(value):
+            return [f"{prefix}{_EMPTY_LABEL}"]
+        if id(value) in active_ids:
+            return [f"{prefix}{_CYCLE_LABEL}"]
         if depth >= _MAX_RENDER_DEPTH:
             return [f"{prefix}{_MAX_DEPTH_LABEL}"]
 
         if isinstance(value, Mapping):
-            if not value:
-                return [f"{prefix}{_EMPTY_LABEL}"]
             obj_id = id(value)
-            if obj_id in active_ids:
-                return [f"{prefix}{_CYCLE_LABEL}"]
             active_ids.add(obj_id)
             try:
                 lines: list[str] = []
@@ -284,11 +284,7 @@ class AccessibilityAdapter:
 
         if isinstance(value, (Sequence, set, frozenset)):
             items = self._stable_items(value)
-            if not items:
-                return [f"{prefix}{_EMPTY_LABEL}"]
             obj_id = id(value)
-            if obj_id in active_ids:
-                return [f"{prefix}{_CYCLE_LABEL}"]
             active_ids.add(obj_id)
             try:
                 lines = []

@@ -53,9 +53,9 @@ _POSITIVE_LENGTH_TOKEN_RE = re.compile(
 )
 _HEX_INLINE_RE = re.compile(r"#[0-9A-Fa-f]{3}|#[0-9A-Fa-f]{6}")
 _HEX_ALPHA_ZERO_RE = re.compile(r"^#[0-9A-Fa-f]{3}0$|^#[0-9A-Fa-f]{6}00$")
-# 双支路零 alpha 透明色正则：逗号语法强制 4 参（3 逗号，不误杀 rgb(255,0,0)），斜杠语法覆盖 CSS Color 4 全家族
+# 双支路零 alpha 透明色正则：逗号语法强制 4 参且支持一层嵌套括号，斜杠语法覆盖 CSS Color 4 全家族
 _COMMA_ALPHA_ZERO_RE = re.compile(
-    r"^(?:rgba?|hsla?)\((?:[^,()]+,){3}\s*[+-]?(?:0(?:\.0+)?|\.0+)%?\s*\)$",
+    r"^(?:rgba?|hsla?)\((?:(?:[^,()]|\([^()]*\))+,){3}\s*[+-]?(?:0(?:\.0+)?|\.0+)%?\s*\)$",
     re.IGNORECASE,
 )
 _SLASH_ALPHA_ZERO_RE = re.compile(
@@ -68,6 +68,11 @@ _IMPORTANT_RE = re.compile(r"\s*!\s*important\s*$", re.IGNORECASE)
 _LEGACY_PSEUDO_ELEMENT_RE = re.compile(r"(?<!:):(?:before|after|first-line|first-letter)(?![a-z0-9_-])")
 _FOCUS_ONLY_RE = re.compile(r":focus(?![a-z0-9_-])")
 _FOCUS_VISIBLE_RE = re.compile(r":focus-visible(?![a-z0-9_-])")
+_SIMPLE_PSEUDO_RE = re.compile(r"^:[a-z0-9_-]+$")
+_PAREN_RE = re.compile(r"[()]")
+_COMPOUND_TYPE_HEAD_RE = re.compile(r"^(\*|[a-z][a-z0-9_-]*)(.*)$")
+_MAX_SELECTOR_EXPAND_DEPTH = 8
+_MAX_SELECTOR_CANDIDATES = 64
 
 _EXCLUDED_INPUT_TYPES = frozenset({"hidden", "submit", "button", "reset"})
 _LABELABLE_TAGS = frozenset({"button", "input", "meter", "output", "progress", "select", "textarea"})
@@ -278,9 +283,9 @@ def _find_explicit_root_tags(html: str) -> tuple[bool, bool]:
             idx += 1
             continue
 
-        # 解析开标签名
+        # 解析开标签名（HTML5 §13.2.5.8：扫描至 ASCII 空白 / '/' / '>' 终止，防止 <html_custom>/<head_widget> 截断误报）
         j = idx + 1
-        while j < n and (html[j].isalnum() or html[j] in ("-", ":")):
+        while j < n and html[j] not in (" ", "\t", "\n", "\r", "\f", "/", ">"):
             j += 1
         tag_name = html[idx + 1 : j].lower()
         idx = j
@@ -831,19 +836,20 @@ def _is_valid_alt_value(prop: str, value: str) -> bool:
         return False
 
     if prop == "background":
-        # 独立处理 background 简写：过滤布局/repeat 关键字与 none（background-image: none），校验残留有效色/图/渐变
+        # 独立处理 background 简写：先用顶层 '/' 拆解 pos/size（不切碎 url() 与 rgb(0 0 0 / 0)），过滤布局关键字后校验有效色/图
         layers = _split_top_level(low, sep=",")
         for layer in layers:
-            tokens = _split_top_level(layer)
-            for tok in tokens:
-                if (
-                    tok in _BG_NON_COLOR_KEYWORDS
-                    or tok in _ALT_VALUE_BLACKLIST
-                    or _is_transparent_color(tok)
-                    or _LENGTH_TOKEN_RE.fullmatch(tok) is not None
-                ):
-                    continue
-                return True
+            for tok in _split_top_level(layer):
+                sub_tokens = _split_top_level(tok, sep="/") if "/" in tok and not tok.startswith("url(") else [tok]
+                for sub in sub_tokens:
+                    if (
+                        sub in _BG_NON_COLOR_KEYWORDS
+                        or sub in _ALT_VALUE_BLACKLIST
+                        or _is_transparent_color(sub)
+                        or _LENGTH_TOKEN_RE.fullmatch(sub) is not None
+                    ):
+                        continue
+                    return True
         return False
 
     tokens = _split_top_level(low)
@@ -933,9 +939,27 @@ def _evaluate_focus_declarations(
             elif low not in _CSS_RESET_KEYWORDS:
                 _set_color("visible", is_imp)
         elif prop in _ALT_FOCUS_PROPS and allow_alt_styles:
-            prev_imp = alt_state[prop][1] if prop in alt_state else False
-            if is_imp or not prev_imp:
-                alt_state[prop] = (_is_valid_alt_value(prop, val), is_imp)
+            if prop == "border":
+                # 含非法负宽度时按 CSS 规范整条丢弃，不覆写先前合法单边边框
+                if any(_is_negative_length(tok) for tok in _split_top_level(low)):
+                    continue
+                valid_border = _is_valid_alt_value(prop, val)
+                for target_prop in _BORDER_ALT_PROPS | {"border-color"}:
+                    prev_imp = alt_state[target_prop][1] if target_prop in alt_state else False
+                    if is_imp or not prev_imp:
+                        alt_state[target_prop] = (valid_border if target_prop == "border" else False, is_imp)
+            elif prop == "background":
+                valid_bg = _is_valid_alt_value(prop, val)
+                for target_prop in ("background", "background-color"):
+                    prev_imp = alt_state[target_prop][1] if target_prop in alt_state else False
+                    if is_imp or not prev_imp:
+                        alt_state[target_prop] = (valid_bg if target_prop == "background" else False, is_imp)
+            else:
+                if prop in _BORDER_ALT_PROPS and any(_is_negative_length(tok) for tok in _split_top_level(low)):
+                    continue
+                prev_imp = alt_state[prop][1] if prop in alt_state else False
+                if is_imp or not prev_imp:
+                    alt_state[prop] = (_is_valid_alt_value(prop, val), is_imp)
 
     outline_suppressed = style_state == "none" or width_state == "zero" or color_state == "transparent"
     # 必须 style_state == "visible" 才构成显式可见轮廓恢复（仅 outline-width: 2px 不恢复 outline: none）
@@ -1211,33 +1235,138 @@ def _split_compound_tail(norm: str, masked: str) -> tuple[str, str, str, str]:
     return norm[:last_sep_end], masked[:last_sep_end], norm[last_sep_end:], masked[last_sep_end:]
 
 
-def _classify_focus_selector(norm: str) -> list[tuple[str, str]]:
-    """对规范化选择器执行复合主体、函数伪类与伪元素分类，返回 ``[(kind, base), ...]``。
+def _find_matching_paren(masked: str, open_idx: int) -> int:
+    """利用 C 级正则扫描查找配对 ``)`` 的后一位置（未闭合返回字符串尾，避免 Python 逐字符循环慢退化）。"""
+    depth = 1
+    for match in _PAREN_RE.finditer(masked, open_idx + 1):
+        if match.group(0) == "(":
+            depth += 1
+        else:
+            depth -= 1
+            if depth == 0:
+                return match.end()
+    return len(masked)
 
-    ``kind`` 为 ``"focus_not_fv"`` / ``"focus_visible"`` / ``"focus"``；
-    对伪元素（``::after``/``:after``）、祖先聚焦（``button:focus .icon``/``a:focus :not(:focus-visible)``）
-    与非焦点伪类（``button:not(:focus)``/``div:has(:focus)``）返回空列表。
-    """
-    masked = _mask_selector(norm)
+
+def _merge_compound_branch(
+    anc_prefix: str,
+    before_tail: str,
+    branch_raw: str,
+    after_tail: str,
+) -> str | None:
+    """按 CSS compound 结构合并 ``:is()``/``:where()`` 分支（类型前置、同型合并、互斥剪枝，杜绝 ``.btn:focusbutton`` 粘连）。"""
+    branch_norm = _normalize_selector(branch_raw)
+    if not branch_norm:
+        return None
+    b_masked = _mask_selector(branch_norm)
+    b_anc_raw, _, b_tail, _ = _split_compound_tail(branch_norm, b_masked)
+    b_anc = b_anc_raw.strip()
+
+    # 合并祖先前缀
+    if anc_prefix and b_anc:
+        merged_anc = f"{anc_prefix} {b_anc}"
+    else:
+        merged_anc = anc_prefix or b_anc
+
+    host_tail = f"{before_tail}{after_tail}"
+    m_host = _COMPOUND_TYPE_HEAD_RE.match(host_tail)
+    host_type, host_rest = (m_host.group(1), m_host.group(2)) if m_host else ("", host_tail)
+    m_br = _COMPOUND_TYPE_HEAD_RE.match(b_tail)
+    br_type, br_rest = (m_br.group(1), m_br.group(2)) if m_br else ("", b_tail)
+
+    # 互斥具体类型剪枝（如 button 与 a 不可能同时命中同一元素）
+    if host_type and br_type and host_type != "*" and br_type != "*" and host_type != br_type:
+        return None
+    if host_type and host_type != "*":
+        merged_type = host_type
+    elif br_type and br_type != "*":
+        merged_type = br_type
+    else:
+        merged_type = host_type or br_type
+
+    merged_tail = f"{merged_type}{host_rest}{br_rest}"
+    combined = f"{merged_anc} {merged_tail}".strip() if merged_anc else merged_tail
+    return _normalize_selector(combined)
+
+
+def _expand_is_where_bounded(norm: str) -> list[tuple[str, str]]:
+    """阶段一：按总候选数与深度双上限有界 BFS 展开最末 compound 中的 ``:is()``/``:where()``（超限保原串防丢焦点）。"""
+    queue: list[tuple[str, str, int]] = [(norm, _mask_selector(norm), 0)]
+    expanded: list[tuple[str, str]] = []
+    seen: set[str] = {norm}
+
+    while queue:
+        cur_sel, cur_masked, depth = queue.pop(0)
+        anc_raw, anc_masked, tail_raw, tail_masked = _split_compound_tail(cur_sel, cur_masked)
+        anc_prefix = anc_raw.strip()
+
+        if _FOCUS_ONLY_RE.search(anc_masked) is not None or _FOCUS_VISIBLE_RE.search(anc_masked) is not None:
+            continue
+        if "::" in tail_masked or _LEGACY_PSEUDO_ELEMENT_RE.search(tail_masked) is not None:
+            continue
+
+        # 查找最末 compound 中首个需要展开的 :is(...) / :where(...)
+        m = len(tail_raw)
+        i = 0
+        did_expand = False
+        while i < m:
+            if tail_masked[i] != ":":
+                i += 1
+                continue
+            j = i + 1
+            while j < m and (tail_masked[j].isalnum() or tail_masked[j] in ("-", "_")):
+                j += 1
+            pseudo_name = tail_masked[i + 1 : j]
+            if j < m and tail_masked[j] == "(":
+                k = _find_matching_paren(tail_masked, j)
+                if pseudo_name in ("is", "where"):
+                    inner_raw = tail_raw[j + 1 : k - 1 if k > j + 1 and tail_masked[k - 1] == ")" else k].strip()
+                    branches = [b for b in _split_selectors(inner_raw) if b.strip()]
+                    # 快路径：全部非空分支均为单一非函数伪类（bool(branches) 防空 :is() 触发 all([])==True）
+                    is_simple_pseudo_list = bool(branches) and all(
+                        _SIMPLE_PSEUDO_RE.fullmatch(_normalize_selector(b)) is not None for b in branches
+                    )
+                    if not is_simple_pseudo_list and branches:
+                        if depth >= _MAX_SELECTOR_EXPAND_DEPTH or (
+                            len(expanded) + len(queue) + len(branches) > _MAX_SELECTOR_CANDIDATES
+                        ):
+                            # 预算耗尽或超深：保守保留原选择器进入阶段二，绝不静默丢弃 :focus
+                            break
+                        before_tail = tail_raw[:i]
+                        after_tail = tail_raw[k:]
+                        for branch in branches:
+                            merged = _merge_compound_branch(anc_prefix, before_tail, branch, after_tail)
+                            if merged and merged not in seen:
+                                seen.add(merged)
+                                queue.append((merged, _mask_selector(merged), depth + 1))
+                        did_expand = True
+                        break
+                i = k
+                continue
+            i = j
+
+        if not did_expand:
+            expanded.append((cur_sel, cur_masked))
+
+    return expanded
+
+
+def _classify_single_focus_selector(norm: str, masked: str) -> list[tuple[str, str]]:
+    """阶段二：对已展开（或超预算保守保留）的单条选择器执行焦点伪类分类与规范化 base 提取。"""
     anc_raw, anc_masked, tail_raw, tail_masked = _split_compound_tail(norm, masked)
     anc_prefix = anc_raw.strip()
 
-    # 若祖先段本身含独立 :focus（排除 :focus-within），目标主体不是聚焦宿主本身（如 button:focus .icon）
     if _FOCUS_ONLY_RE.search(anc_masked) is not None or _FOCUS_VISIBLE_RE.search(anc_masked) is not None:
         return []
-
-    # 目标主体附着伪元素（::* 或旧式单冒号伪元素）时不隐藏宿主元素焦点轮廓
     if "::" in tail_masked or _LEGACY_PSEUDO_ELEMENT_RE.search(tail_masked) is not None:
         return []
 
-    # 扫描最末 compound 内的顶层伪类 token
     m = len(tail_raw)
     i = 0
     keep_chunks: list[str] = []
     has_focus = False
     has_fv = False
     has_not_fv = False
-    expanded_results: list[tuple[str, str]] = []
 
     while i < m:
         if tail_masked[i] != ":":
@@ -1245,57 +1374,40 @@ def _classify_focus_selector(norm: str) -> list[tuple[str, str]]:
             i += 1
             continue
 
-        # 解析伪类名
         j = i + 1
         while j < m and (tail_masked[j].isalnum() or tail_masked[j] in ("-", "_")):
             j += 1
         pseudo_name = tail_masked[i + 1 : j]
 
         if j < m and tail_masked[j] == "(":
-            # 查找配对 ')'
-            depth = 1
-            k = j + 1
-            while k < m and depth > 0:
-                if tail_masked[k] == "(":
-                    depth += 1
-                elif tail_masked[k] == ")":
-                    depth -= 1
-                k += 1
-            inner_raw = tail_raw[j + 1 : k - 1 if depth == 0 else m].strip()
-            inner_clean = _normalize_selector(inner_raw)
+            k = _find_matching_paren(tail_masked, j)
+            inner_raw = tail_raw[j + 1 : k - 1 if k > j + 1 and tail_masked[k - 1] == ")" else k].strip()
 
             if pseudo_name == "not":
-                if inner_clean == ":focus-visible":
+                not_branches = [_normalize_selector(b) for b in _split_selectors(inner_raw) if b.strip()]
+                # :not(...) 含 :focus（如 button:not(:focus-visible, :focus)）永不匹配聚焦元素，直接跳过
+                if ":focus" in not_branches:
+                    return []
+                if ":focus-visible" in not_branches:
                     has_not_fv = True
+                    remaining_not = [b for b in not_branches if b != ":focus-visible"]
+                    if remaining_not:
+                        keep_chunks.append(f":not({', '.join(remaining_not)})")
                 else:
                     keep_chunks.append(tail_raw[i:k])
             elif pseudo_name in ("is", "where"):
-                branches = _split_selectors(inner_raw)
-                simple_pseudos = all(b.strip().startswith(":") for b in branches if b.strip())
-                if simple_pseudos:
-                    branch_norms = [_normalize_selector(b) for b in branches]
-                    if ":focus-visible" in branch_norms:
-                        has_fv = True
-                    elif ":focus" in branch_norms:
-                        has_focus = True
-                    else:
-                        keep_chunks.append(tail_raw[i:k])
+                branches = [_normalize_selector(b) for b in _split_selectors(inner_raw) if b.strip()]
+                if ":focus-visible" in branches:
+                    has_fv = True
+                elif ":focus" in branches:
+                    has_focus = True
                 else:
-                    # 含具体宿主的 :is(button:focus-visible) 等：逐分支递归分类，禁剥空成全局 ""
-                    prefix_before = (f"{anc_prefix} " if anc_prefix else "") + "".join(keep_chunks)
-                    suffix_after = tail_raw[k:]
-                    for branch in branches:
-                        sub_sel = _normalize_selector(f"{prefix_before}{branch.strip()}{suffix_after}")
-                        if sub_sel and sub_sel != norm:
-                            expanded_results.extend(_classify_focus_selector(sub_sel))
-                    return expanded_results
+                    keep_chunks.append(tail_raw[i:k])
             else:
-                # :has(...) 等其他函数伪类原样保留，绝不视作当前元素焦点状态
                 keep_chunks.append(tail_raw[i:k])
             i = k
             continue
 
-        # 普通非函数伪类
         if pseudo_name == "focus-visible":
             has_fv = True
         elif pseudo_name == "focus":
@@ -1305,7 +1417,11 @@ def _classify_focus_selector(norm: str) -> list[tuple[str, str]]:
         i = j
 
     cleaned_tail = "".join(keep_chunks).strip()
-    base = _normalize_selector(f"{anc_prefix} {cleaned_tail}".strip()) if anc_prefix else _normalize_selector(cleaned_tail)
+    if anc_prefix:
+        # 后代尾空（如 .modal :focus / * :focus）显式保留通配目标，防止与 .modal:focus 或全局 * 碰撞
+        base = _normalize_selector(f"{anc_prefix} {cleaned_tail or '*'}")
+    else:
+        base = _normalize_selector(cleaned_tail)
 
     if has_not_fv and not has_fv:
         return [("focus_not_fv", base)]
@@ -1314,6 +1430,18 @@ def _classify_focus_selector(norm: str) -> list[tuple[str, str]]:
     if has_focus:
         return [("focus", base)]
     return []
+
+
+def _classify_focus_selector(norm: str) -> list[tuple[str, str]]:
+    """对规范化选择器执行两阶段有界展开与焦点伪类分类，返回 ``[(kind, base), ...]``。
+
+    ``kind`` 为 ``"focus_not_fv"`` / ``"focus_visible"`` / ``"focus"``；
+    对伪元素、祖先聚焦、``:not(:focus)``/``:has(:focus)`` 返回空列表，且免疫指数分支爆炸与深度栈溢出。
+    """
+    results: list[tuple[str, str]] = []
+    for cand_sel, cand_masked in _expand_is_where_bounded(norm):
+        results.extend(_classify_single_focus_selector(cand_sel, cand_masked))
+    return results
 
 
 def _expand_inline_hex(raw_val: str) -> str | None:
@@ -1882,25 +2010,37 @@ class BeautifulSoupHtmlAccessibilityAuditor:
                     )
                 )
 
-        # 3. 对每个出现过的 :focus base 按 CSS Cascade L4 合成键盘焦点声明流（同 base :focus + 同/全局 :focus-visible）
+        # 3. 按 base 预分桶执行 CSS Cascade L4 合成键盘焦点声明流（O(B + E) 消除大样式表 O(B×E) 退化）
         focus_bases_order: list[str] = []
-        seen_focus_bases: set[str] = set()
-        for _, kind, base, _, _, _ in events:
-            if kind == "focus" and base not in seen_focus_bases:
-                seen_focus_bases.add(base)
-                focus_bases_order.append(base)
+        focus_events_by_base: dict[str, list[tuple[int, list[tuple[str, str, bool]], str, str]]] = {}
+        global_fv_events: list[tuple[int, list[tuple[str, str, bool]]]] = []
+        for ev_ord, kind, ev_base, decls, norm, snippet in events:
+            if kind == "focus":
+                if ev_base not in focus_events_by_base:
+                    focus_bases_order.append(ev_base)
+                    focus_events_by_base[ev_base] = []
+                focus_events_by_base[ev_base].append((ev_ord, decls, norm, snippet))
+            elif kind == "focus_visible" and ev_base in _GLOBAL_FOCUS_BASES:
+                global_fv_events.append((ev_ord, decls))
 
         for base in focus_bases_order:
+            focus_list = focus_events_by_base[base]
+            last_focus_norm = focus_list[-1][2]
+            last_focus_snippet = focus_list[-1][3]
+            merged_stream: list[tuple[int, list[tuple[str, str, bool]]]] = [
+                (ev_ord, decls) for ev_ord, decls, _, _ in focus_list
+            ]
+            # base 自身在全局集合时仅取 global_fv_events，避免同一全局 :focus-visible 事件合流两次
+            if base in _GLOBAL_FOCUS_BASES:
+                merged_stream.extend(global_fv_events)
+            else:
+                merged_stream.extend(global_fv_events)
+                for ev_ord, decls, _, _ in fv_events_by_base.get(base, ()):
+                    merged_stream.append((ev_ord, decls))
+            merged_stream.sort(key=lambda item: item[0])
             combined_decls: list[tuple[str, str, bool]] = []
-            last_focus_norm = ""
-            last_focus_snippet = "<style>"
-            for _, kind, ev_base, decls, norm, snippet in events:
-                if kind == "focus" and ev_base == base:
-                    combined_decls.extend(decls)
-                    last_focus_norm = norm
-                    last_focus_snippet = snippet
-                elif kind == "focus_visible" and (ev_base == base or ev_base in _GLOBAL_FOCUS_BASES):
-                    combined_decls.extend(decls)
+            for _, decls in merged_stream:
+                combined_decls.extend(decls)
             suppressed, has_alt, _ = _evaluate_focus_declarations(combined_decls, allow_alt_styles=True)
             if suppressed and not has_alt:
                 issues.append(

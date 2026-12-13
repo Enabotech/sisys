@@ -113,41 +113,44 @@ def _read_html_file_bounded(file_path: str, max_bytes: int) -> str:
         ) from exc
 
     try:
-        st = os.fstat(fd)
-    except OSError as exc:
-        os.close(fd)
-        raise ValidationError(
-            message=f"无法获取待审计 HTML 文件状态: {file_path}",
-            context={"field": "file", "reason": "file_unreadable"},
-        ) from exc
+        try:
+            st = os.fstat(fd)
+        except OSError as exc:
+            raise ValidationError(
+                message=f"无法获取待审计 HTML 文件状态: {file_path}",
+                context={"field": "file", "reason": "file_unreadable"},
+            ) from exc
 
-    if not stat.S_ISREG(st.st_mode):
-        os.close(fd)
-        raise NotFoundError(
-            message=f"待审计 HTML 文件不存在或不是普通文件: {file_path}",
-            context={"resource": "html_file", "identifier": file_path},
-        )
+        if not stat.S_ISREG(st.st_mode):
+            raise NotFoundError(
+                message=f"待审计 HTML 文件不存在或不是普通文件: {file_path}",
+                context={"resource": "html_file", "identifier": file_path},
+            )
 
-    if st.st_size > max_bytes:
-        os.close(fd)
-        raise ValidationError(
-            message=f"HTML 文件体积 {st.st_size} 字节超过上限 {max_bytes} 字节",
-            context={"field": "file", "reason": "file_too_large"},
-        )
+        if st.st_size > max_bytes:
+            raise ValidationError(
+                message=f"HTML 文件体积 {st.st_size} 字节超过上限 {max_bytes} 字节",
+                context={"field": "file", "reason": "file_too_large"},
+            )
 
-    try:
-        with os.fdopen(fd, "rb") as fh:
-            raw = fh.read(max_bytes + 1)
-    except PermissionError as exc:
-        raise PermissionDeniedError(
-            message=f"无权限读取待审计 HTML 文件: {file_path}",
-            context={"resource": "html_file", "identifier": file_path},
-        ) from exc
-    except OSError as exc:
-        raise ValidationError(
-            message=f"读取待审计 HTML 文件失败: {file_path}",
-            context={"field": "file", "reason": "file_unreadable"},
-        ) from exc
+        try:
+            fh = os.fdopen(fd, "rb")
+            fd = -1
+            with fh:
+                raw = fh.read(max_bytes + 1)
+        except PermissionError as exc:
+            raise PermissionDeniedError(
+                message=f"无权限读取待审计 HTML 文件: {file_path}",
+                context={"resource": "html_file", "identifier": file_path},
+            ) from exc
+        except OSError as exc:
+            raise ValidationError(
+                message=f"读取待审计 HTML 文件失败: {file_path}",
+                context={"field": "file", "reason": "file_unreadable"},
+            ) from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
     if len(raw) > max_bytes:
         raise ValidationError(

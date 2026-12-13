@@ -204,6 +204,8 @@ _ACCESSIBILITY_ISOLATED_PORTS: tuple[str, ...] = (
     "accessibility_preference_repository",
     "accessibility_service",
     "html_accessibility_auditor",
+    "exception_metrics",
+    "metrics",
 )
 
 
@@ -296,11 +298,15 @@ def _find_unbound_loopback_port() -> int:
 
 @pytest.fixture
 async def live_env(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[dict[str, Any]]:
-    """真实 PG + Redis + create_app() 隔离环境夹具（逆序清理 + 14 端口定向暂存/关新池/恢复）。"""
+    """真实 PG + Redis + create_app() 隔离环境夹具（逆序清理 + 16 端口定向暂存/关新池/恢复 + 零残留双向断言）。"""
+    from src.domain.ports.resolver import get_resolver
+
     await _ensure_accessibility_table_ready()
     await _ensure_redis_ready()
     if len(os.environ.get("JWT_SECRET_KEY", "")) < 32:
         monkeypatch.setenv("JWT_SECRET_KEY", _TEST_JWT_SECRET)
+    instances: dict[str, Any] = getattr(get_resolver(), "_instances", {})
+    before_keys = set(instances.keys())
     stashed = _stash_isolated_singletons()
 
     cleanup_actions: list[Callable[[], Awaitable[None]]] = []
@@ -322,6 +328,10 @@ async def live_env(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[dict[str, A
         await _close_new_and_restore_singletons(stashed)
         if errors:
             raise errors[0]
+        assert set(instances.keys()) == before_keys, (
+            f"resolver 单例集合未恢复原状: extra={set(instances.keys()) - before_keys}, "
+            f"missing={before_keys - set(instances.keys())}"
+        )
 
 
 def _sign_token(
@@ -489,15 +499,33 @@ class TestAccessibilityPreferenceMigrationAndPersistence:
             assert saved1.font_scale_percent == 125
             assert saved1.created_at == t1
 
-            # 同会话立即二次 upsert 并回读，验证无 Identity Map 脏读且 created_at 保持 t1
-            p2 = saved1.with_updates(high_contrast=True, font_scale_percent=150, now=t2)
+            # 同会话立即二次 upsert 并全 8 字段翻转回读，验证无 Identity Map 脏读、8 字段全落库且 created_at 保持 t1
+            from src.domain.value_objects.accessibility import ColorVisionMode
+
+            p2 = saved1.with_updates(
+                color_vision_mode=ColorVisionMode.TRITANOPIA,
+                high_contrast=True,
+                reduced_motion=True,
+                font_scale_percent=150,
+                screen_reader_optimized=True,
+                keyboard_shortcuts_enabled=False,
+                focus_ring_width_px=5,
+                cli_no_color=True,
+                now=t2,
+            )
             saved2 = await repo.upsert(p2)
             assert saved2.created_at == t1
             assert saved2.updated_at == t2
             reloaded = await repo.get_by_user_id(uid)
             assert reloaded is not None
+            assert reloaded.color_vision_mode is ColorVisionMode.TRITANOPIA
             assert reloaded.high_contrast is True
+            assert reloaded.reduced_motion is True
             assert reloaded.font_scale_percent == 150
+            assert reloaded.screen_reader_optimized is True
+            assert reloaded.keyboard_shortcuts_enabled is False
+            assert reloaded.focus_ring_width_px == 5
+            assert reloaded.cli_no_color is True
             assert reloaded.created_at == t1
 
             assert await repo.delete_by_user_id(uid) is True
@@ -554,10 +582,12 @@ class TestAccessibilityPreferenceMigrationAndPersistence:
         """分拆验证：原生 SQL 违背 3 条 DB CHECK 抛 IntegrityError；缺表与坏端口均包装 StorageError(103)。"""
         await _ensure_accessibility_table_ready()
         now = datetime.now(UTC)
-        # 1. 原生 SQL 分别违背 3 条 CHECK 约束（经 savepoint 回滚互不干扰）
+        # 1. 原生 SQL 分别违背 3 条 CHECK 约束的双侧紧边界（99/201、1/7 与非法 5 值枚举）
         violations = [
-            ("ck_accessibility_pref_font_scale", 50, 2, "standard"),
-            ("ck_accessibility_pref_focus_ring", 100, 10, "standard"),
+            ("ck_accessibility_pref_font_scale", 99, 2, "standard"),
+            ("ck_accessibility_pref_font_scale", 201, 2, "standard"),
+            ("ck_accessibility_pref_focus_ring", 100, 1, "standard"),
+            ("ck_accessibility_pref_focus_ring", 100, 7, "standard"),
             ("ck_accessibility_pref_color_mode", 100, 2, "high_contrast"),
         ]
         for check_name, scale, ring, mode in violations:

@@ -127,6 +127,23 @@ class TestAccessibilityServicePreferences:
         assert view.is_default is False
         assert view.preference == existing
 
+    async def test_preference_methods_reject_non_uuid_user_id_before_repository(self) -> None:
+        """非 UUID user_id 在偏好三方法入口即抛 EntityValidationError(242)，零触碰仓储。"""
+        service, repo, _ = _make_service()
+        bad_uid = cast(Any, "not-a-uuid")
+        for coro in (
+            service.get_preferences(bad_uid),
+            service.update_preferences(bad_uid, {"high_contrast": True}),
+            service.reset_preferences(bad_uid),
+        ):
+            with pytest.raises(EntityValidationError) as exc_info:
+                await coro
+            assert exc_info.value.code == "EXCEPTION_242"
+            assert exc_info.value.context.get("field") == "user_id"
+        repo.get_by_user_id.assert_not_awaited()
+        repo.upsert.assert_not_awaited()
+        repo.delete_by_user_id.assert_not_awaited()
+
 
 class TestAccessibilityServiceTokensAndValidation:
     """令牌目录、对比度批校验、白标五色审计与 HTML 长度守卫测试。"""
@@ -184,6 +201,22 @@ class TestAccessibilityServiceTokensAndValidation:
         assert batch.all_passed_aaa is False
         assert len(batch.results) == 2
         assert batch.results[0].label == "primary"
+
+        # 混合批次含失败项须置 all_passed_aa=False；全 AAA 批次置 all_passed_aaa=True；恰好 100 组上限放行
+        mixed = service.validate_contrast_batch(
+            [
+                ContrastPairInput("#000000", "#FFFFFF", ContrastTarget.NORMAL_TEXT, "pass"),
+                ContrastPairInput("#1890FF", "#FFFFFF", ContrastTarget.NORMAL_TEXT, "fail"),
+            ]
+        )
+        assert mixed.all_passed_aa is False
+        assert mixed.all_passed_aaa is False
+
+        all_aaa = service.validate_contrast_batch([ContrastPairInput("#000000", "#FFFFFF", ContrastTarget.NORMAL_TEXT, "bw")])
+        assert all_aaa.all_passed_aa is True and all_aaa.all_passed_aaa is True
+
+        exact_max = [ContrastPairInput("#000000", "#FFFFFF") for _ in range(MAX_CONTRAST_BATCH_PAIRS)]
+        assert len(service.validate_contrast_batch(exact_max).results) == MAX_CONTRAST_BATCH_PAIRS
 
     @pytest.mark.parametrize(
         ("preset_name", "expected_aa", "expected_aaa"),
@@ -286,3 +319,7 @@ class TestAccessibilityServiceTokensAndValidation:
         report = await service.audit_html("<p>合法片段</p>", level=WcagLevel.AA)
         assert report == expected_report
         auditor.audit.assert_awaited_once_with("<p>合法片段</p>", level=WcagLevel.AA)
+
+        # 恰好等于 MAX_HTML_AUDIT_CHARS (512_000) 字符边界放行（mock auditor 零开销）
+        exact_html = "a" * MAX_HTML_AUDIT_CHARS
+        assert await service.audit_html(exact_html, level=WcagLevel.AA) == expected_report

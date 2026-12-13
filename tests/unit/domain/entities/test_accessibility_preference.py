@@ -165,6 +165,16 @@ class TestAccessibilityPreferenceEntity:
         assert pref.created_at == datetime(2026, 12, 13, 12, 0, 0, tzinfo=UTC)
         assert pref.updated_at == pref.created_at
 
+        # 直调实体构造器传入 updated_at < created_at 必须由 __post_init__ 独立拦截抛 EXCEPTION_242
+        with pytest.raises(EntityValidationError) as exc_direct_order:
+            AccessibilityPreference(
+                user_id=uid,
+                created_at=pref.created_at,
+                updated_at=pref.created_at - timedelta(seconds=1),
+            )
+        assert exc_direct_order.value.code == "EXCEPTION_242"
+        assert exc_direct_order.value.context.get("field") == "updated_at"
+
         # 显式传入早于 created_at 的 updated_at 必须拒绝
         earlier = pref.created_at - timedelta(seconds=1)
         with pytest.raises(EntityValidationError) as exc_order:
@@ -235,6 +245,23 @@ class TestAccessibilityTokenPaletteInvariants:
                 colors=valid_colors,
                 focus_ring_color="#000000",
                 shortcuts=cast(Any, "invalid-str"),
+            )
+        # 缺少必填色键与非法 focus_ring_color 均抛 EXCEPTION_242
+        missing_key_colors = dict(valid_colors)
+        del missing_key_colors["border_ui"]
+        with pytest.raises(EntityValidationError):
+            AccessibilityTokenPalette(
+                theme="bad",
+                wcag_level=WcagLevel.AA,
+                colors=missing_key_colors,
+                focus_ring_color="#000000",
+            )
+        with pytest.raises(EntityValidationError):
+            AccessibilityTokenPalette(
+                theme="bad",
+                wcag_level=WcagLevel.AA,
+                colors=valid_colors,
+                focus_ring_color="bad-focus-hex",
             )
         with pytest.raises(EntityValidationError):
             AccessibilityTokenPalette(

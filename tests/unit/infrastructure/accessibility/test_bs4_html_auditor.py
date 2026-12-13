@@ -674,3 +674,133 @@ class TestHtmlAuditorRound2Hardening:
         assert (
             await auditor.audit("<style>a:focus{outline:none} :focus-visible{outline:2px solid #0958D9}</style>")
         ).passed is True
+
+
+class TestHtmlAuditorRound3AntiDosAndMutationKillers:
+    """Round 3 加固：防指数爆炸/栈溢出、compound 合并、自定义标签、简写覆盖与 4 项核心突变体击杀。"""
+
+    async def test_selector_expansion_anti_dos_recursion_guard_and_linear_bucketing(
+        self, auditor: BeautifulSoupHtmlAccessibilityAuditor
+    ) -> None:
+        """134B 链式 :is(a,b)*16+:focus、8.4KB 1200 层嵌套与 2000 不同 base 均在毫秒级完成且不丢告警。"""
+        import time
+
+        # 1. 134B 指数分支炸弹必须在 50ms 内返回且保守检出 :focus 禁用
+        chain_sel = ":is(a,b)" * 16 + ":focus"
+        t0 = time.perf_counter()
+        r_chain = await auditor.audit(f"<style>{chain_sel}{{outline:none}}</style>")
+        assert (time.perf_counter() - t0) * 1000.0 < 100.0
+        assert r_chain.passed is False
+
+        # 2. 1200 层嵌套 :is(...) 绝不抛 RecursionError 且在 50ms 内返回
+        deep_sel = ":is(x " * 1200 + "a" + ")" * 1200 + ":focus"
+        t1 = time.perf_counter()
+        r_deep = await auditor.audit(f"<style>{deep_sel}{{outline:none}}</style>")
+        assert (time.perf_counter() - t1) * 1000.0 < 100.0
+        assert r_deep.passed is False
+
+        # 3. 2000 个不同 base 的大样式表经按 base 预分桶保持 O(B+E) 线性耗时
+        many_bases = "".join(f".b{i}:focus{{outline:none}}" for i in range(2000))
+        t2 = time.perf_counter()
+        r_many = await auditor.audit(f"<style>{many_bases}</style>")
+        assert (time.perf_counter() - t2) * 1000.0 < 500.0
+        assert r_many.passed is False and len(r_many.issues) == 2000
+
+    async def test_compound_merge_not_list_descendant_base_shorthand_and_custom_tags(
+        self, auditor: BeautifulSoupHtmlAccessibilityAuditor
+    ) -> None:
+        """compound 防粘连、后代尾空隔离、:not 逗号列表、简写覆写长写、自定义标签名与 rgba(calc())。"""
+        # 必判 ERROR 的违规场景
+        for bad_html in (
+            "<style>.btn:focus:is(button, a){outline:none}</style>",
+            "<style>button:focus:is(.primary, .secondary){outline:none}</style>",
+            "<style>button:focus-visible:where(.btn){outline:none}</style>",
+            "<style>:is(:is(a):focus){outline:none}</style>",
+            "<style>button:is(:focus:hover){outline:none}</style>",
+            "<style>div :focus{outline:none} div:focus-visible{outline:2px solid #0958D9}</style>",
+            "<style>* :focus{outline:none} a:focus{outline:none}</style>",
+            "<style>button:focus{outline:none;border-top:2px solid #0958D9;border:none}</style>",
+            "<style>button:focus{outline:none;background-color:#0958D9;background:transparent}</style>",
+            "<style>button:focus{outline:none;background:center/cover no-repeat}</style>",
+            "<style>button:focus{outline:none;background:rgb(0 0 0 / 0) center/cover}</style>",
+            "<style>a:focus{outline:2px solid rgba(calc(10 + 20), 0, 0, 0)}</style>",
+            "<style>a:focus:is(){outline:none}</style>",
+        ):
+            res = await auditor.audit(bad_html)
+            assert res.passed is False, f"应判 ERROR 但被放行: {bad_html}"
+
+        # 必判 PASS 的合法场景
+        for good_html in (
+            "<style>button:focus:not(:focus-visible, .disabled){outline:none}</style>",
+            "<style>button:not(:focus-visible, :focus){outline:none}</style>",
+            "<style>button:is(:focus:not(:focus-visible)){outline:none}</style>",
+            "<style>button:focus{outline:none;border-top:2px solid #0958D9 !important;border:none}</style>",
+            "<style>button:focus{outline:none;border-top:2px solid #0958D9;border:-2px solid #000}</style>",
+            "<style>button:focus{outline:none;background:#0958D9 center/cover no-repeat}</style>",
+            "<style>button:focus{outline:none;background:url(https://ex.com/a/b.png) no-repeat}</style>",
+            "<style>a:focus{outline:2px solid rgb(calc(10 + 20), 0, 0)}</style>",
+        ):
+            res = await auditor.audit(good_html)
+            assert res.passed is True, f"合法样式误报: {good_html}"
+
+        # 自定义标签 <html_custom>/<html.foo>/<head_widget> 不误触规则 1/2
+        for custom_frag in (
+            "<html_custom>hi</html_custom>",
+            "<html.foo>hi</html.foo>",
+            '<meta charset="utf-8"><head_widget>hi</head_widget>',
+            "<style>p{color:red}</style><head_widget>hi</head_widget>",
+        ):
+            r_c = await auditor.audit(custom_frag)
+            assert "wcag-3.1.1-html-lang" in r_c.inapplicable_rules
+            assert "wcag-2.4.2-page-title" in r_c.inapplicable_rules
+
+    async def test_mutation_killers_pass_rate_large_text_skip_link_and_aria_table_headers(
+        self, auditor: BeautifulSoupHtmlAccessibilityAuditor
+    ) -> None:
+        """击杀 4 项真实存活突变体：EARL 非 100% pass_rate、大字号 5 分支、skip-link 位置边界与 ARIA 表头正例。"""
+        # 1. EARL pass_rate 精确 2/3 = 66.67 与 0/1 = 0.0（杀死 pass_rate=100.0 与去 round 突变）
+        r_partial = await auditor.audit('<img src="a.png" alt="好"><h1>主标题</h1><button></button>')
+        assert r_partial.passed is False
+        assert r_partial.total_checks == 3
+        assert r_partial.passed_checks == 2
+        assert r_partial.pass_rate == 66.67
+
+        r_zero = await auditor.audit("<button></button>")
+        assert r_zero.total_checks == 1 and r_zero.passed_checks == 0 and r_zero.pass_rate == 0.0
+
+        # 2. 规则 9 大字号 5 分支正反例矩阵（#1890FF on #FFFFFF 实测 3.24:1：LARGE_TEXT 过、NORMAL_TEXT 败）
+        large_pass_cases = (
+            '<p style="color:#1890FF;background-color:#FFFFFF;font-size:24px;">24px</p>',
+            '<p style="color:#1890FF;background-color:#FFFFFF;font-size:18pt;">18pt</p>',
+            '<p style="color:#1890FF;background-color:#FFFFFF;font-size:14pt;font-weight:bold;">14pt bold</p>',
+            '<p style="color:#1890FF;background-color:#FFFFFF;font-size:18.66px;font-weight:bolder;">18.66px bolder</p>',
+            '<h2 style="color:#1890FF;background-color:#FFFFFF;">默认 h2 大字号</h2>',
+        )
+        for html_ok in large_pass_cases:
+            assert (await auditor.audit(html_ok, level=WcagLevel.AA)).passed is True, f"大字号应过 AA: {html_ok}"
+
+        large_fail_cases = (
+            '<p style="color:#1890FF;background-color:#FFFFFF;font-size:23.9px;">23.9px</p>',
+            '<p style="color:#1890FF;background-color:#FFFFFF;font-size:17.9pt;">17.9pt</p>',
+            '<p style="color:#1890FF;background-color:#FFFFFF;font-size:18.65px;font-weight:700;">18.65px 700</p>',
+            '<p style="color:#1890FF;background-color:#FFFFFF;font-size:18.66px;font-weight:600;">18.66px 600</p>',
+            '<p style="color:#1890FF;background-color:#FFFFFF;font-size:13.9pt;font-weight:700;">13.9pt 700</p>',
+        )
+        for html_ng in large_fail_cases:
+            assert (await auditor.audit(html_ng, level=WcagLevel.AA)).passed is False, f"小字号应败 AA: {html_ng}"
+
+        # 3. 规则 10 Skip-Link 第 3 链接（PASS）、第 4 链接（FAIL）、位于 <main> 后但满足 <nav 前与前 3（FAIL）及空文本（FAIL）
+        third_link_ok = '<nav><a href="/1">1</a><a href="/2">2</a><a href="#m">跳主区</a></nav><main id="m">正文</main>'
+        fourth_link_ng = (
+            '<nav><a href="/1">1</a><a href="/2">2</a><a href="/3">3</a><a href="#m">跳主区</a></nav><main id="m">正文</main>'
+        )
+        after_main_ng = '<main id="m">正文</main><a href="#m">跳至正文</a><nav><a href="/1">1</a></nav>'
+        empty_text_ng = '<a href="#m"></a><nav><a href="/1">1</a></nav><main id="m">正文</main>'
+        assert (await auditor.audit(third_link_ok)).passed is True
+        assert (await auditor.audit(fourth_link_ng)).passed is False
+        assert (await auditor.audit(after_main_ng)).passed is False
+        assert (await auditor.audit(empty_text_ng)).passed is False
+
+        # 4. 规则 7 ARIA 表头正例（columnheader / rowheader）杀死删 eff_role in _HEADER_ROLES 突变
+        assert (await auditor.audit('<table><tr><td role="columnheader">列</td></tr></table>')).passed is True
+        assert (await auditor.audit('<table><tr><td role="rowheader">行</td></tr></table>')).passed is True

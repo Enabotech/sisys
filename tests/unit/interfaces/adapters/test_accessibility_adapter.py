@@ -210,6 +210,25 @@ class TestAccessibilityAdapter:
             deep_list = [deep_list]
         assert "嵌套深度超限" in self.adapter.format_cli_accessible(deep_list, screen_reader=False)
 
+        # 深度 64 空容器与深度 63 自环在 screen_reader=True/False 下行为一致（空容器/环优先于深度截断）
+        nested_empty: list[Any] = []
+        for _ in range(64):
+            nested_empty = [nested_empty]
+        assert self.adapter.format_cli_accessible(nested_empty, screen_reader=False).strip() == "无"
+        assert self.adapter.format_cli_accessible(nested_empty, screen_reader=True).endswith("无")
+
+        r_bytes_loc = self.adapter.format_error_for_screen_reader(
+            {
+                "error": {
+                    "code": "EXCEPTION_201",
+                    "message": "校验错",
+                    "context": {"errors": [{"loc": bytearray(b"ab"), "msg": "bad"}]},
+                },
+                "request_id": "req-b",
+            }
+        )
+        assert r_bytes_loc["field_errors"][0]["field"] != "97.98"
+
     def test_format_error_edge_cases_empty_dict_blank_loc_and_scalar_loc(self) -> None:
         """级别 1/2 跳过空 dict 不遮蔽级别 3；过滤空白 loc；标量 loc=0 与仅 field 回退正确处理。"""
         # 空 dict 不遮蔽同 context 下的级别 3 field

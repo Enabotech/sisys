@@ -61,6 +61,7 @@ class TestCliAccessibleOutputAndNoColor:
         monkeypatch.setenv("FORCE_COLOR", "1")
         monkeypatch.setenv("NO_COLOR", no_color_val)
         app = create_cli_app(lambda _: None)
+        assert app.pretty_exceptions_enable is False
         runner = CliRunner()
 
         r_root = runner.invoke(app, ["--help"], color=True)
@@ -79,6 +80,7 @@ class TestCliAccessibleOutputAndNoColor:
         monkeypatch.setenv("FORCE_COLOR", "1")
         monkeypatch.setenv("NO_COLOR", "")
         app = create_cli_app(lambda _: None)
+        assert app.pretty_exceptions_enable is True
         runner = CliRunner()
 
         r_root = runner.invoke(app, ["--help"], color=True)
@@ -95,6 +97,7 @@ class TestCliAccessibleOutputAndNoColor:
         monkeypatch.setenv("FORCE_COLOR", "1")
         monkeypatch.setenv("NO_COLOR", "1")
         sub_app = build_app(lambda _: None)
+        assert sub_app.pretty_exceptions_enable is False
         runner = CliRunner()
         res = runner.invoke(sub_app, ["--help"], color=True)
         assert res.exit_code == 0
@@ -421,11 +424,40 @@ class TestAccessibilitySubcommands:
             )
             assert r_ok.exit_code == 0
 
-        for bad_budget in ("abc", "NaN", "Infinity", "-1"):
+        for bad_budget in ("abc", "NaN", "Infinity", "-1", "-0.01"):
             r_bad = runner.invoke(app, ["accessibility", "tokens", "--yes", "--cost-budget", bad_budget, "--dry-run"])
             assert r_bad.exit_code == 1
             assert isinstance(r_bad.exception, ValidationError)
             assert r_bad.exception.code == "EXCEPTION_201"
+
+    def test_read_html_file_bounded_exact_limit_and_fdopen_error_closes_fd(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """恰好等于 max_bytes 放行，且 os.fdopen 自身抛 OSError 时严格关闭已打开 fd 零泄漏。"""
+        from src.interfaces.cli.controllers.accessibility_controller import _read_html_file_bounded
+
+        exact = tmp_path / "exact.html"
+        exact.write_bytes(b"<p>exact-16b</p>")
+        assert _read_html_file_bounded(str(exact), 16) == "<p>exact-16b</p>"
+
+        closed_fds: list[int] = []
+        real_close = os.close
+
+        def _spy_close(fd: int) -> None:
+            closed_fds.append(fd)
+            real_close(fd)
+
+        def _fail_fdopen(fd: int, mode: str) -> Any:
+            raise OSError("fdopen failed")
+
+        monkeypatch.setattr("src.interfaces.cli.controllers.accessibility_controller.os.close", _spy_close)
+        monkeypatch.setattr("src.interfaces.cli.controllers.accessibility_controller.os.fdopen", _fail_fdopen)
+        with pytest.raises(ValidationError) as exc_info:
+            _read_html_file_bounded(str(exact), 64)
+        assert exc_info.value.code == "EXCEPTION_201"
+        assert len(closed_fds) == 1
 
 
 class TestAccessibilityCliStartupLightweight:

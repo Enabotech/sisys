@@ -247,6 +247,25 @@ class TestAccessibilityTokensContrastAndHtmlEndpoints:
         assert b_brand["grid_advisory"]["target"] == "ui_component"
         assert b_brand["grid_exemption_note"] is not None
 
+        # 三组严格互斥（双非空合法、空 pairs + 合法 brand、合法 pairs + 空 brand）均须由互斥分支拦截
+        valid_pair_list = [{"foreground": "#000000", "background": "#FFFFFF"}]
+        valid_brand = {
+            "title_color": graphite.title_color,
+            "header_bg_color": graphite.header_bg_color,
+            "grid_color": graphite.grid_color,
+            "callout_bg_color": graphite.callout_bg_color,
+            "callout_text_color": graphite.callout_text_color,
+        }
+        for mutex_payload in (
+            {"pairs": valid_pair_list, "brand_colors": valid_brand},
+            {"pairs": [], "brand_colors": valid_brand},
+            {"pairs": valid_pair_list, "brand_colors": {}},
+        ):
+            r_mutex = client.post("/api/v1/accessibility/validate/contrast", json=mutex_payload)
+            assert r_mutex.status_code == 400
+            assert r_mutex.json()["error"]["code"] == "EXCEPTION_201"
+            assert r_mutex.json()["error"]["context"].get("reason") == "mutually_exclusive_required"
+
         # 互斥冲突、皆空、空字典 {} 与嵌套 ContrastPairSchema 未知字段
         bad_payloads: tuple[dict[str, Any], ...] = (
             {},
