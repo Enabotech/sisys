@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -150,6 +151,9 @@ class TestAccessibilitySubcommands:
             r_fmt = runner.invoke(app, ["accessibility", "tokens", "--theme", "dark", "--format", fmt_name])
             assert r_fmt.exit_code == 0
             assert "WCAG 2.1 AA" in r_fmt.output
+            # 扁平摘要杜绝 2000+ 字符 Python dict/list repr 炸屏
+            assert max(len(line) for line in r_fmt.output.splitlines()) < 300
+            assert "{'bg_primary':" not in r_fmt.output
 
         r_bad = runner.invoke(app, ["accessibility", "tokens", "--theme", "neon"])
         assert r_bad.exit_code == 1
@@ -315,10 +319,77 @@ class TestAccessibilitySubcommands:
         assert r_perm.exception.code == "EXCEPTION_204"
         monkeypatch.undo()
 
+        # 守卫 5：含 NUL 字节或空路径 -> ValidationError(201) 防泄漏内置 ValueError
+        for invalid_path in ("", f"{bad_file}\x00.html"):
+            r_nul = runner.invoke(app, ["accessibility", "audit-html", "--file", invalid_path])
+            assert r_nul.exit_code == 1
+            assert isinstance(r_nul.exception, ValidationError)
+            assert r_nul.exception.code == "EXCEPTION_201"
+            assert r_nul.exception.context.get("reason") == "invalid_path"
+
+        # 守卫 6：TOCTOU 有界读超限（fstat 报 0 字节但实际流超 2 MiB）-> ValidationError(201)
+        real_fstat = os.fstat
+
+        class _ZeroSizeStat:
+            def __init__(self, orig: os.stat_result) -> None:
+                self.st_mode = orig.st_mode
+                self.st_size = 0
+
+        monkeypatch.setattr(
+            "src.interfaces.cli.controllers.accessibility_controller.os.fstat",
+            lambda fd: _ZeroSizeStat(real_fstat(fd)),
+        )
+        r_toctou = runner.invoke(app, ["accessibility", "audit-html", "--file", str(huge_file)])
+        assert r_toctou.exit_code == 1
+        assert isinstance(r_toctou.exception, ValidationError)
+        assert r_toctou.exception.code == "EXCEPTION_201"
+        assert r_toctou.exception.context.get("reason") == "file_too_large"
+        monkeypatch.undo()
+
+        # 守卫 7：os.open 通用 OSError -> ValidationError(201)
+        def _fail_oserror(path: Any, flags: int) -> int:
+            raise OSError("io failure")
+
+        monkeypatch.setattr("src.interfaces.cli.controllers.accessibility_controller.os.open", _fail_oserror)
+        r_io = runner.invoke(app, ["accessibility", "audit-html", "--file", str(bad_file)])
+        assert r_io.exit_code == 1
+        assert isinstance(r_io.exception, ValidationError)
+        assert r_io.exception.code == "EXCEPTION_201"
+        monkeypatch.undo()
+
+        # table / pretty 扁平摘要渲染无 Python repr 噪声（合规空列表以 "-" 占位）
+        for fmt_name in ("table", "pretty"):
+            r_bad_tbl = runner.invoke(
+                app,
+                ["accessibility", "audit-html", "--file", str(bad_file), "--format", fmt_name],
+            )
+            assert r_bad_tbl.exit_code == 0
+            assert "wcag-1.1.1-img-alt" in r_bad_tbl.output
+            assert "{'rule_id':" not in r_bad_tbl.output
+
+            r_good_tbl = runner.invoke(
+                app,
+                ["accessibility", "audit-html", "--file", str(good_file), "--format", fmt_name],
+            )
+            assert r_good_tbl.exit_code == 0
+            assert "[通过] PASS" in r_good_tbl.output
+
         # 非法 --level -> ValidationError(201)
         r_lvl = runner.invoke(app, ["accessibility", "audit-html", "--file", str(bad_file), "--level", "A"])
         assert r_lvl.exit_code == 1
         assert isinstance(r_lvl.exception, ValidationError)
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="当前平台不支持 POSIX FIFO 命名管道")
+    def test_audit_html_fifo_nonblocking_returns_not_found_immediately(self, tmp_path: Path) -> None:
+        """真实 POSIX FIFO 管道经 O_NONBLOCK 打开立即返回 NotFoundError(202) 零阻塞。"""
+        fifo_path = tmp_path / "pipe.html"
+        os.mkfifo(fifo_path)
+        app = create_cli_app(_make_offline_resolver())
+        runner = CliRunner()
+        res = runner.invoke(app, ["accessibility", "audit-html", "--file", str(fifo_path)])
+        assert res.exit_code == 1
+        assert isinstance(res.exception, NotFoundError)
+        assert res.exception.code == "EXCEPTION_202"
 
     async def test_run_coro_inside_running_loop_raises_without_unawaited_warning(self) -> None:
         """在已运行事件循环内调用 _run_coro 提前抛 RuntimeError，不构造未 await 协程。"""

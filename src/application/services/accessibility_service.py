@@ -99,10 +99,20 @@ class AccessibilityService:
             EntityValidationError: 字段类型或取值违背领域不变量时抛出（``EXCEPTION_242``）。
             StorageError: 底层持久化失败时抛出（``EXCEPTION_103``）。
         """
+        if not isinstance(updates, Mapping):
+            raise ValidationError(
+                message="更新偏好参数 updates 必须为字段映射",
+                context={"field": "updates", "reason": "invalid_type"},
+            )
         if not updates:
             raise ValidationError(
                 message="更新偏好请求至少需要包含一个有效字段",
                 context={"field": "updates", "reason": "empty_updates"},
+            )
+        if not all(isinstance(k, str) for k in updates.keys()):
+            raise ValidationError(
+                message="更新偏好字段键名必须为字符串",
+                context={"field": "updates", "reason": "invalid_key_type"},
             )
         unknown_fields = sorted(set(updates.keys()) - UPDATABLE_PREFERENCE_FIELDS)
         if unknown_fields:
@@ -167,6 +177,11 @@ class AccessibilityService:
             ValidationError: 序列为空或超过 ``MAX_CONTRAST_BATCH_PAIRS`` 时抛出（``EXCEPTION_201``）。
             EntityValidationError: 色值或目标枚举非法时抛出（``EXCEPTION_242``）。
         """
+        if not isinstance(pairs, Sequence) or isinstance(pairs, (str, bytes, bytearray)):
+            raise ValidationError(
+                message="对比度校验列表 pairs 必须为 ContrastPairInput 序列",
+                context={"field": "pairs", "reason": "invalid_type"},
+            )
         if len(pairs) == 0:
             raise ValidationError(
                 message="对比度校验列表 pairs 不能为空",
@@ -176,6 +191,11 @@ class AccessibilityService:
             raise ValidationError(
                 message=f"单次最多校验 {MAX_CONTRAST_BATCH_PAIRS} 组色值对，当前收到 {len(pairs)} 组",
                 context={"field": "pairs", "reason": "batch_limit_exceeded"},
+            )
+        if not all(isinstance(pair, ContrastPairInput) for pair in pairs):
+            raise ValidationError(
+                message="pairs 列表中每一项必须为 ContrastPairInput 实例",
+                context={"field": "pairs", "reason": "invalid_item_type"},
             )
         items = tuple(
             ContrastBatchItem(
@@ -207,6 +227,16 @@ class AccessibilityService:
             ValidationError: 缺键或含多余未知键时抛出（``EXCEPTION_201``）。
             EntityValidationError: 任一色值非法时抛出（``EXCEPTION_242``）。
         """
+        if not isinstance(colors, Mapping):
+            raise ValidationError(
+                message="白标配色方案 brand_colors 必须为颜色映射",
+                context={"field": "brand_colors", "reason": "invalid_type"},
+            )
+        if not all(isinstance(k, str) for k in colors.keys()):
+            raise ValidationError(
+                message="白标配色方案键名必须为字符串",
+                context={"field": "brand_colors", "reason": "invalid_key_type"},
+            )
         expected_keys = set(BRAND_COLOR_REQUIRED_KEYS)
         actual_keys = set(colors.keys())
         missing = sorted(expected_keys - actual_keys)
@@ -271,8 +301,8 @@ class AccessibilityService:
         """
         if not isinstance(html, str):
             raise ValidationError(
-                message="待审计 HTML 内容不能为空或仅包含空白字符",
-                context={"field": "html", "reason": "empty_html"},
+                message="待审计 HTML 内容必须为字符串",
+                context={"field": "html", "reason": "invalid_type"},
             )
         if len(html) > MAX_HTML_AUDIT_CHARS:
             raise ValidationError(

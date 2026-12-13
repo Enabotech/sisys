@@ -239,3 +239,58 @@ class TestPostgreSQLAccessibilityPreferenceRepository:
         assert commit_exc.value.code == "EXCEPTION_103"
         assert commit_exc.value.cause is raw_exc
         assert commit_exc.value.context.get("operation") == "upsert"
+
+        # 场景 3：ContextVar 活动会话路径下抛出底层异常同样包装为 StorageError(103)
+        session_ctx = _make_mock_session()
+        session_ctx.execute.side_effect = raw_exc
+        repo_ctx = PostgreSQLAccessibilityPreferenceRepository(session_factory_provider=None)
+        async with with_session(cast(AsyncSession, session_ctx)):
+            with pytest.raises(StorageError) as ctx_exc:
+                await repo_ctx.get_by_user_id(uid)
+            assert ctx_exc.value.code == "EXCEPTION_103"
+            assert ctx_exc.value.cause is raw_exc
+
+
+class TestAccessibilityConfigFactories:
+    """无障碍 3 个端口装配工厂单元测试（CR2-10，覆盖惰性导入与 session_factory_provider lambda）。"""
+
+    def test_three_builders_wire_dependencies_and_lazy_provider(self) -> None:
+        """build_* 3 工厂正确装配各层适配器，且仓储工厂惰性 lambda 仅在调用时解析 session_factory。"""
+        from src.application.services.accessibility_service import AccessibilityService
+        from src.infrastructure.accessibility.bs4_html_auditor import BeautifulSoupHtmlAccessibilityAuditor
+        from src.infrastructure.config.accessibility import (
+            build_accessibility_preference_repository,
+            build_accessibility_service,
+            build_html_accessibility_auditor,
+        )
+
+        resolved: list[str] = []
+        sentinel_sf = MagicMock()
+
+        class _StubResolver:
+            def resolve(self, name: str) -> object:
+                resolved.append(name)
+                if name == "session_factory":
+                    return sentinel_sf
+                if name == "accessibility_preference_repository":
+                    return repo
+                if name == "html_accessibility_auditor":
+                    return auditor
+                raise KeyError(name)
+
+        resolver = _StubResolver()
+        repo = build_accessibility_preference_repository(resolver)
+        assert isinstance(repo, PostgreSQLAccessibilityPreferenceRepository)
+        assert resolved == []
+        # 显式调用惰性 provider lambda，覆盖延迟解析分支
+        assert repo._session_factory_provider is not None
+        assert repo._session_factory_provider() is sentinel_sf
+        assert resolved == ["session_factory"]
+
+        auditor = build_html_accessibility_auditor(resolver)
+        assert isinstance(auditor, BeautifulSoupHtmlAccessibilityAuditor)
+
+        service = build_accessibility_service(resolver)
+        assert isinstance(service, AccessibilityService)
+        assert "accessibility_preference_repository" in resolved
+        assert "html_accessibility_auditor" in resolved

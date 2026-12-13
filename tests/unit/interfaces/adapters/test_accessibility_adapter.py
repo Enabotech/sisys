@@ -152,18 +152,25 @@ class TestAccessibilityAdapter:
         assert "\x1b[31m" in plain_out
 
     def test_strip_ansi_osc8_st_c1_and_mixed_sequences(self) -> None:
-        """strip_ansi 完整剥除 OSC 8 ST 超链接、C1 CSI/OSC，且混合 OSC 绝不跨 ST 吞噬正文。"""
+        """strip_ansi 完整剥除 OSC 8 ST、未闭合 OSC、DCS/SOS/PM/APC 与 C1 序列，绝不吞噬正文。"""
         osc8_st = "\x1b]8;;https://example.com\x1b\\Click\x1b]8;;\x1b\\"
         assert self.adapter.strip_ansi(osc8_st) == "Click"
         mixed = "\x1b]8;;https://a\x1b\\hello\x1b]0;title\x07world"
         assert self.adapter.strip_ansi(mixed) == "helloworld"
         assert self.adapter.strip_ansi("\x9b31mred\x9b0m") == "red"
         assert self.adapter.strip_ansi("\x9d0;title\x9cplain") == "plain"
+        # 未闭合 OSC 与接续 CSI、以及 DCS/APC（DCS 不认 BEL）
+        assert self.adapter.strip_ansi("pre\x1b]8;;https://example.com") == "pre"
+        assert self.adapter.strip_ansi("A\x1b]0;bad\x1b[31mKEEP\x1b[0m") == "AKEEP"
+        assert self.adapter.strip_ansi("A\x1bPfoo\x07bar\x1b\\B") == "AB"
+        assert self.adapter.strip_ansi("x\x1b_Gi=1;AAAA\x1b\\y") == "xy"
 
     def test_format_cli_accessible_edge_types_dag_and_cycles(self) -> None:
-        """覆盖纯 ANSI 串回退「无」、Decimal/UUID 单行展示、bytearray/memoryview、set 确定排序、DAG 共享与真环保护。"""
+        """覆盖纯 ANSI 键/值回退「无」、None 键、Decimal/UUID、bytearray/memoryview、set 排序、DAG、环与 1500 层深度截断。"""
         assert self.adapter.format_cli_accessible("\x1b[31m\x1b[0m", no_color=True) == "无"
         assert self.adapter.format_cli_accessible({"k": "\x1b[31m\x1b[0m"}, no_color=True) == "k: 无"
+        assert self.adapter.format_cli_accessible({"\x1b[31m\x1b[0m": "val"}, no_color=True) == "无: val"
+        assert self.adapter.format_cli_accessible({None: "val"}, no_color=True) == "无: val"
 
         uid = UUID("3fa85f64-5717-4562-b3fc-2c963f66afa6")
         scalars = self.adapter.format_cli_accessible({"cost": Decimal("1.50"), "id": uid})
@@ -191,6 +198,51 @@ class TestAccessibilityAdapter:
         cyclic_list: list[Any] = []
         cyclic_list.append(cyclic_list)
         assert "循环引用" in self.adapter.format_cli_accessible(cyclic_list)
+
+        # 1500 层非环深嵌套（dict 与 screen_reader=False list）均安全截断不抛 RecursionError
+        deep_dict: dict[str, Any] = {"leaf": "ok"}
+        for _ in range(1500):
+            deep_dict = {"n": deep_dict}
+        assert "嵌套深度超限" in self.adapter.format_cli_accessible(deep_dict)
+
+        deep_list: list[Any] = ["leaf"]
+        for _ in range(1500):
+            deep_list = [deep_list]
+        assert "嵌套深度超限" in self.adapter.format_cli_accessible(deep_list, screen_reader=False)
+
+    def test_format_error_edge_cases_empty_dict_blank_loc_and_scalar_loc(self) -> None:
+        """级别 1/2 跳过空 dict 不遮蔽级别 3；过滤空白 loc；标量 loc=0 与仅 field 回退正确处理。"""
+        # 空 dict 不遮蔽同 context 下的级别 3 field
+        p_fallthrough = {
+            "error": {
+                "code": "EXCEPTION_201",
+                "message": "顶层错误",
+                "context": {"validation_errors": [{}], "field": "theme"},
+            },
+            "request_id": "req-fallthrough",
+        }
+        r_ft = self.adapter.format_error_for_screen_reader(p_fallthrough)
+        assert r_ft["field_errors"] == ({"field": "theme", "message": "顶层错误"},)
+
+        # 空白 loc=["", " "] 过滤后回退 unknown；标量 loc=0 保留 "0"
+        p_loc = {
+            "error": {
+                "code": "EXCEPTION_201",
+                "message": "校验错",
+                "context": {
+                    "errors": [
+                        {"loc": ["", "   "], "msg": "bad"},
+                        {"loc": 0, "msg": "zero_idx"},
+                    ]
+                },
+            },
+            "request_id": "req-loc",
+        }
+        r_loc = self.adapter.format_error_for_screen_reader(p_loc)
+        assert r_loc["field_errors"] == (
+            {"field": "unknown", "message": "bad"},
+            {"field": "0", "message": "zero_idx"},
+        )
 
     @pytest.mark.parametrize(
         ("env", "expected"),

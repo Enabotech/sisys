@@ -189,41 +189,76 @@ async def _ensure_redis_ready() -> None:
         await mgr.close()
 
 
-async def _close_and_evict_resolver() -> None:
-    """经公开 API ``peek_singleton`` 真实关闭已实例化连接池并驱逐 SINGLETON/SCOPED 缓存。"""
+_ACCESSIBILITY_ISOLATED_PORTS: tuple[str, ...] = (
+    "redis_connection_manager",
+    "redis_client",
+    "redis_adapter",
+    "rate_limiter",
+    "token_blacklist",
+    "auth_service",
+    "api_security_service",
+    "injection_detector",
+    "postgresql_connection_manager",
+    "postgresql_async_engine",
+    "session_factory",
+    "accessibility_preference_repository",
+    "accessibility_service",
+    "html_accessibility_auditor",
+)
+
+
+def _stash_isolated_singletons() -> dict[str, Any]:
+    """暂存受 env/连接池影响的 14 个 SINGLETON 并从 resolver 弹出（绝不关闭既有旧池、绝不触碰事件处理器）。"""
+    from src.domain.ports.resolver import get_resolver
+
+    instances: dict[str, Any] = getattr(get_resolver(), "_instances", {})
+    stashed: dict[str, Any] = {}
+    for name in _ACCESSIBILITY_ISOLATED_PORTS:
+        if name in instances:
+            stashed[name] = instances.pop(name)
+    return stashed
+
+
+async def _close_new_and_restore_singletons(stashed: dict[str, Any]) -> None:
+    """仅关闭本用例新建的 Redis/PG 连接池（cur is not saved），随后精确恢复原单例映射。"""
     from src.domain.ports.resolver import get_resolver
 
     resolver = get_resolver()
-    redis_mgr = resolver.peek_singleton("redis_connection_manager")
-    if redis_mgr is not None and hasattr(redis_mgr, "close"):
+    instances: dict[str, Any] = getattr(resolver, "_instances", {})
+    new_redis = resolver.peek_singleton("redis_connection_manager")
+    if new_redis is not None and new_redis is not stashed.get("redis_connection_manager") and hasattr(new_redis, "close"):
         try:
-            await redis_mgr.close()
+            await new_redis.close()
         except Exception:
             pass
-    pg_engine = resolver.peek_singleton("postgresql_async_engine")
-    if pg_engine is not None and hasattr(pg_engine, "dispose"):
+    new_pg = resolver.peek_singleton("postgresql_async_engine")
+    if new_pg is not None and new_pg is not stashed.get("postgresql_async_engine") and hasattr(new_pg, "dispose"):
         try:
-            await pg_engine.dispose()
+            await new_pg.dispose()
         except Exception:
             pass
-    resolver.clear_singleton()
-    resolver.clear_scoped()
+    for name in _ACCESSIBILITY_ISOLATED_PORTS:
+        if name in stashed:
+            instances[name] = stashed[name]
+        else:
+            instances.pop(name, None)
 
 
-async def _acquire_every_redis_pool_connection() -> None:
-    """从共享 Redis 连接池取满 max_connections 条连接并全部归还，验证在用连接数归零。"""
+async def _assert_redis_pool_clean() -> None:
+    """轻量校验共享 Redis 连接池在用连接数归零并验证池健康可用（避免拉满 100 条 TCP 连接）。"""
     from src.domain.ports.resolver import get_resolver
 
-    pool = get_resolver().resolve("redis_connection_manager").get_client().connection_pool
-    held: list[Any] = []
-    try:
-        for _ in range(pool.max_connections):
-            held.append(await pool.get_connection())
-    finally:
-        for connection in held:
-            await pool.release(connection)
+    client = get_resolver().resolve("redis_connection_manager").get_client()
+    pool = client.connection_pool
     in_use: set[Any] = getattr(pool, "_in_use_connections", set())
     assert len(in_use) == 0, f"Redis 连接池存在未归还连接: {len(in_use)}"
+    conn = await pool.get_connection()
+    try:
+        assert conn is not None
+    finally:
+        await pool.release(conn)
+    assert await client.ping() is True
+    assert len(in_use) == 0
 
 
 async def _delete_preference_rows(user_ids: list[UUID]) -> None:
@@ -261,12 +296,12 @@ def _find_unbound_loopback_port() -> int:
 
 @pytest.fixture
 async def live_env(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[dict[str, Any]]:
-    """真实 PG + Redis + create_app() 隔离环境夹具（逆序清理 + 关池双清缓存）。"""
+    """真实 PG + Redis + create_app() 隔离环境夹具（逆序清理 + 14 端口定向暂存/关新池/恢复）。"""
     await _ensure_accessibility_table_ready()
     await _ensure_redis_ready()
     if len(os.environ.get("JWT_SECRET_KEY", "")) < 32:
         monkeypatch.setenv("JWT_SECRET_KEY", _TEST_JWT_SECRET)
-    await _close_and_evict_resolver()
+    stashed = _stash_isolated_singletons()
 
     cleanup_actions: list[Callable[[], Awaitable[None]]] = []
     state: dict[str, Any] = {"cleanup": cleanup_actions}
@@ -284,7 +319,7 @@ async def live_env(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[dict[str, A
             except Exception as exc:
                 errors.append(exc)
         monkeypatch.undo()
-        await _close_and_evict_resolver()
+        await _close_new_and_restore_singletons(stashed)
         if errors:
             raise errors[0]
 
@@ -816,4 +851,4 @@ class TestAccessibilityPerformanceAndConcurrency:
         # 让 SessionMiddleware.finally 异步收尾完成，再断言 PG 与 Redis 连接池双归位无泄漏
         await asyncio.sleep(0)
         assert int(pg_engine.pool.checkedout()) == checked_out_before
-        await _acquire_every_redis_pool_connection()
+        await _assert_redis_pool_clean()

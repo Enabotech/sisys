@@ -476,3 +476,201 @@ class TestHtmlAuditorRound1Hardening:
         assert (await auditor.audit('<html lang="en-x-custom"></html>')).passed is True
         assert (await auditor.audit('<html lang="zh-Hans-CN-u-ca-chinese"></html>')).passed is True
         assert (await auditor.audit('<html lang="en-x"></html>')).passed is False
+
+
+class TestHtmlAuditorRound2Hardening:
+    """Round 2 代码审查加固：EOF 闭合、复合主体与合成声明流、双支路透明色、HTML5 扫描器与覆盖率补齐。"""
+
+    async def test_css_eof_unclosed_blocks_url_lexing_and_opaque_frames(
+        self, auditor: BeautifulSoupHtmlAccessibilityAuditor
+    ) -> None:
+        """CSS Syntax L3 EOF 自动闭合开放 decls 块、无引号 url() 保护与 @keyframes opaque 跳过。"""
+        # EOF 未闭合块（含嵌套 @media 内未闭合块）
+        assert (await auditor.audit("<style>button:focus{outline:none</style>")).passed is False
+        assert (await auditor.audit("<style>@media screen{button:focus{outline:none</style>")).passed is False
+
+        # 无引号 url(...) 内含 } 或 /* 不得提前闭合或吞注释，带引号 url("a)b") 不误伤
+        assert (
+            await auditor.audit("<style>a:focus{list-style-image:url(https://ex.com/a}b);outline:none;}</style>")
+        ).passed is False
+        assert (
+            await auditor.audit("<style>a:focus{background-image:url(https://ex.com/a/*b);outline:none;}</style>")
+        ).passed is False
+        assert (
+            await auditor.audit('<style>a:focus{background-image:url("https://ex.com/a)b");outline:none;}</style>')
+        ).passed is False
+        assert (
+            await auditor.audit("<style>@font-face{src:url(https://ex.com/a}b)} button:focus{outline:none;}</style>")
+        ).passed is False
+
+        # @keyframes opaque 跳过 + @scope 分组解包 + 声明内嵌套 {} 不退化
+        assert (
+            await auditor.audit(
+                "<style>@keyframes spin{from{outline:none}to{outline:none}} @scope (.card){a:focus{outline:none}}</style>"
+            )
+        ).passed is False
+
+    async def test_css_cascade_l4_synthetic_flow_compound_selectors_and_color4(
+        self, auditor: BeautifulSoupHtmlAccessibilityAuditor
+    ) -> None:
+        """合成键盘焦点流消除 4 类级联错判；复合主体/伪元素不误杀；双支路透明色不误杀 rgb(255,0,0)。"""
+        # 1. 合法写法绝不误报
+        for good_html in (
+            "<style>button:not(:focus-visible){outline:none}</style>",
+            "<style>button:not(:focus){outline:none}</style>",
+            "<style>button:focus::after{outline:none}</style>",
+            "<style>button:focus:after{outline:none}</style>",
+            "<style>button:focus .icon{outline:none}</style>",
+            "<style>div:has(:focus){outline:none}</style>",
+            "<style>a:focus :not(:focus-visible){outline:none}</style>",
+            "<style>button:focus{outline:none} button:focus{outline:2px solid #0958D9}</style>",
+            "<style>button:focus-visible{outline:none} button:focus-visible{outline:2px solid #0958D9}</style>",
+            "<style>button:focus{outline:none}</style><style>button:focus-visible{outline:2px solid #0958D9}</style>",
+            "<style>button:focus{outline:none} button:focus-visible{outline:2px solid #0958D9} button:focus{color:red}</style>",
+            "<style>button:is(:focus, :hover){outline:none} button:focus-visible{outline:2px solid #0958D9}</style>",
+            "<style>.card>button:focus{outline:none} .card > button:focus-visible{outline:2px solid #0958D9}</style>",
+            "<style>a:focus{outline:none;border-bottom:2px solid #0958D9}</style>",
+            "<style>a:focus{outline:none;background:#0958D9 none}</style>",
+            "<style>a:focus{outline:none;box-shadow:-2px 0 0 0 #0958D9}</style>",
+            "<style>a:focus{outline:2px solid rgb(255, 0, 0)}</style>",
+            "<style>a:focus{outline:2px solid hsl(120, 100%, 0%)}</style>",
+            "<style>a:focus{outline:var(--focus-ring)}</style>",
+            "<style>a:focus{outline:none;border-color:#0958D9}</style>",
+            "<style>a:focus{outline:none;background-color:#E6F4FF}</style>",
+        ):
+            res = await auditor.audit(good_html)
+            assert res.passed is True, f"合法样式误报: {good_html}"
+
+        # 2. 确定性违规绝不漏报
+        for bad_html in (
+            "<style>button:focus-visible{outline:2px solid #0958D9} button:focus{outline:none}</style>",
+            (
+                "<style>button:focus-visible{outline:2px solid #0958D9} "
+                "button:focus{outline:none} button:focus-visible{color:red}</style>"
+            ),
+            "<style>button:focus{outline:none !important} button:focus-visible{outline:2px solid #0958D9}</style>",
+            "<style>button:focus{outline-width:0} button:focus-visible{outline-style:solid}</style>",
+            "<style>button:focus{outline:none} button:focus-visible{outline-width:2px}</style>",
+            "<style>a:focus{outline:2px solid rgb(0 0 0 / 0)}</style>",
+            "<style>a:focus{outline:2px solid hsl(0 0% 0% / 0%)}</style>",
+            "<style>a:focus{outline:2px solid rgba(0, 0, 0, .0)}</style>",
+            "<style>a:focus{outline:2px solid rgb(calc(255 - 10) 0 0 / 0)}</style>",
+            "<style>a:focus{outline:2px solid #0000}</style>",
+            "<style>a:focus{outline-color:transparent}</style>",
+            "<style>a:focus{outline:initial}</style>",
+            "<style>a:focus{outline:revert-layer}</style>",
+            "<style>a:focus{outline-width:0;outline-width:-2px}</style>",
+            "<style>a:focus{outline:none;border-bottom:0 solid #0958D9}</style>",
+            "<style>a:focus{outline:none;background:none no-repeat center}</style>",
+            "<style>a:focus{outline:none;background:transparent none}</style>",
+            "<style>:is(button:focus-visible){outline:2px solid #0958D9} a:focus{outline:none}</style>",
+        ):
+            res = await auditor.audit(bad_html)
+            assert res.passed is False, f"违规样式漏报: {bad_html}"
+
+    async def test_html5_scanner_label_association_hidden_headings_and_snippet_list_attrs(
+        self, auditor: BeautifulSoupHtmlAccessibilityAuditor
+    ) -> None:
+        """HTML5 §13.2.5 标签扫描、HTML5 §4.10.4 label 绑定、隐藏标题/表过滤、img ARIA 与多值属性摘要。"""
+        # 1. HTML5 扫描器：属性值内 <html>/<head>、data-x="<"、反斜杠引号与 raw text script 均准确判定
+        for frag in (
+            '<div title="<html>">ok</div>',
+            '<div title="<head>">ok</div>',
+            '<script data-x="<">var x="<html>";</script><p>ok</p>',
+            '<div data-path="C:\\"><p>ok</p></div>',
+            "<!--><p>ok</p>",
+            "<!---><p>ok</p>",
+            '<div title="<html>unclosed',
+        ):
+            r = await auditor.audit(frag)
+            assert "wcag-3.1.1-html-lang" in r.inapplicable_rules, f"误触发 html-lang: {frag}"
+            assert "wcag-2.4.2-page-title" in r.inapplicable_rules, f"误触发 page-title: {frag}"
+
+        # 反斜杠后引号即闭合属性、script 内引号不阻止 </script>、data-x=a'b 不误吞 <html>
+        for doc_missing_lang in (
+            '<div data-path="C:\\"><html></html></div>',
+            '<script>var x="</script>";</script><html></html>',
+            "<div data-x=a'b><html></html></div>",
+        ):
+            r = await auditor.audit(doc_missing_lang)
+            assert "wcag-3.1.1-html-lang" in r.checked_rules
+            assert r.passed is False
+
+        # 2. 隐藏标题/展示角色标题与隐藏表格均不误报，隐藏 <th> 不替数据表过关
+        assert (await auditor.audit('<h1 aria-hidden="true"></h1><h1 role="presentation"></h1>')).passed is True
+        assert (await auditor.audit('<table aria-hidden="true"><tr><td>A</td></tr></table>')).passed is True
+        assert (await auditor.audit('<table><tr><th aria-hidden="true">隐</th><td>A</td></tr></table>')).passed is False
+
+        # 3. _accessible_text 的 img 支持 aria-label 与 aria-labelledby
+        assert (await auditor.audit('<button><img src="x.png" aria-label="Search"></button>')).passed is True
+
+        # 4. HTML5 §4.10.4 label 绑定：重复 ID 第二控件、带 for="" 的包裹 label、双控件第二控件均须判未标记
+        assert (await auditor.audit('<label for="x">N</label><input id="x"><input id="x">')).passed is False
+        assert (await auditor.audit('<label for="other">O<input></label>')).passed is False
+        assert (await auditor.audit('<label for="">O<input></label>')).passed is False
+        assert (await auditor.audit("<label>F<input><input></label>")).passed is False
+        assert (await auditor.audit('<label for="f1" aria-hidden="true">隐藏</label><input id="f1">')).passed is False
+
+        # 5. _element_snippet 多值 list 属性（class 含大量类名）截断 ≤ 120 字符
+        many_classes = " ".join(f"cls-{i:03d}" for i in range(40))
+        r_cls = await auditor.audit(f'<button class="{many_classes}"></button>')
+        assert r_cls.passed is False
+        assert len(r_cls.issues[0].element) <= MAX_AUDIT_ELEMENT_SNIPPET_CHARS
+        assert r_cls.issues[0].element.endswith("...")
+
+    async def test_remaining_lexical_and_aria_edge_branches(self, auditor: BeautifulSoupHtmlAccessibilityAuditor) -> None:
+        """补齐词法扫描、CSS 转义/url/var() 与 ARIA 嵌套回退的剩余边界分支（覆盖率 ≥95%）。"""
+        # HTML5 扫描器：裸 '<'、末尾孤立 '<'、未闭合 <script>、自闭合 <script/>、空格围绕 '=' 的属性引号、未闭合注释
+        for frag in (
+            "1 < 2 <p>ok</p><",
+            "<script>unclosed script <html>",
+            "<script /> <p>ok</p>",
+            '<div title = "<html>">ok</div>',
+            "<!-- unclosed comment <html>",
+        ):
+            r = await auditor.audit(frag)
+            assert "wcag-3.1.1-html-lang" in r.inapplicable_rules
+
+        # AccName 1.1：aria-labelledby 指向 <svg><title>、img 经 aria-labelledby 取名、包裹 <label> 跳过 hidden input
+        rich_aria = """
+        <svg id="ic"><title>导出</title></svg>
+        <button aria-labelledby="ic"></button>
+        <span id="pic-lbl">架构图</span>
+        <button><img src="arch.png" aria-labelledby="pic-lbl"></button>
+        <button><svg aria-labelledby="pic-lbl"></svg></button>
+        <label>用户名 <input type="hidden" name="h"><input type="text"></label>
+        <p><!-- comment --><script>1</script></p>
+        """
+        assert (await auditor.audit(rich_aria)).passed is True
+
+        # CSS 词法与选择器边界：无引号 url() 含转义 \) 与未闭合 url(、引号内转义 \"、属性选择器含引号、
+        # 替代样式 var(--ring)、box-shadow 含空层与多层、:is(:hover) 非焦点、孤立 '}' 与空块 '{}'、带注释 prelude
+        css_edges = r"""
+        <style>
+          /* leading */ @media (min-width: 1px) {
+            button[data-x="a\"b"]:focus {
+              content: "a\"b";
+              background-image: url(https://ex.com/a\)b);
+              outline: none;
+              border: var(--focus-border);
+            }
+            a:focus:is(:hover) { outline: none; box-shadow: , 0 0 0 2px #0958D9; }
+            .plain:is(:hover, :active) { outline: none; }
+            .weird\:cls { color: red; }
+          }
+          }
+          { outline: none; }
+          @import "a.css";
+          @font-face { src: url(https://ex.com/font\)a.woff2); }
+          div:focus { background: url(https://ex.com/unclosed
+        </style>
+        """
+        r_css = await auditor.audit(css_edges)
+        assert r_css.passed is True
+
+        # 规则 8 非法负 outline 简写忽略 + 孤立 outline-style 恢复 + focus-visible 仅由全局恢复
+        assert (await auditor.audit("<style>a:focus{outline:none;outline:-2px solid #0958D9}</style>")).passed is False
+        assert (await auditor.audit("<style>a:focus{outline:none;text-decoration:underline}</style>")).passed is True
+        assert (
+            await auditor.audit("<style>a:focus{outline:none} :focus-visible{outline:2px solid #0958D9}</style>")
+        ).passed is True

@@ -11,6 +11,7 @@ Run with:
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import math
@@ -191,51 +192,78 @@ def _pg_url() -> URL:
     )
 
 
-async def _close_connection_pools() -> None:
-    """经公开 API ``peek_singleton`` 真实关闭全局 resolver 中已创建的 Redis/PG 连接池。"""
+_ACCESSIBILITY_ISOLATED_PORTS: tuple[str, ...] = (
+    "redis_connection_manager",
+    "redis_client",
+    "redis_adapter",
+    "rate_limiter",
+    "token_blacklist",
+    "auth_service",
+    "api_security_service",
+    "injection_detector",
+    "postgresql_connection_manager",
+    "postgresql_async_engine",
+    "session_factory",
+    "accessibility_preference_repository",
+    "accessibility_service",
+    "html_accessibility_auditor",
+)
+
+
+def _stash_isolated_singletons() -> dict[str, Any]:
+    """暂存受 env/连接池影响的 14 个 SINGLETON 并从 resolver 弹出（绝不关闭旧池、不触碰事件处理器）。"""
+    instances: dict[str, Any] = getattr(get_resolver(), "_instances", {})
+    stashed: dict[str, Any] = {}
+    for name in _ACCESSIBILITY_ISOLATED_PORTS:
+        if name in instances:
+            stashed[name] = instances.pop(name)
+    return stashed
+
+
+async def _close_new_pools_only(stashed: dict[str, Any]) -> None:
+    """仅关闭本场景新建的 Redis/PG 连接池（cur is not saved）。"""
     resolver = get_resolver()
-    redis_mgr = resolver.peek_singleton("redis_connection_manager")
-    if redis_mgr is not None and hasattr(redis_mgr, "close"):
+    new_redis = resolver.peek_singleton("redis_connection_manager")
+    if new_redis is not None and new_redis is not stashed.get("redis_connection_manager") and hasattr(new_redis, "close"):
         try:
-            await redis_mgr.close()
+            await new_redis.close()
         except Exception:
             pass
-    pg_engine = resolver.peek_singleton("postgresql_async_engine")
-    if pg_engine is not None and hasattr(pg_engine, "dispose"):
+    new_pg = resolver.peek_singleton("postgresql_async_engine")
+    if new_pg is not None and new_pg is not stashed.get("postgresql_async_engine") and hasattr(new_pg, "dispose"):
         try:
-            await pg_engine.dispose()
+            await new_pg.dispose()
         except Exception:
             pass
 
 
-async def _acquire_every_redis_pool_connection() -> None:
-    """从共享 Redis 连接池取满 max_connections 条连接并全部归还，验证在用连接数归零。"""
-    pool = get_resolver().resolve("redis_connection_manager").get_client().connection_pool
-    held: list[Any] = []
+def _restore_isolated_singletons(stashed: dict[str, Any], *, close_new_pools: bool) -> None:
+    """按需关闭本场景新建连接池，随后精确恢复 14 端口原单例映射（禁全量 clear_singleton/clear_scoped）。"""
     try:
-        for _ in range(pool.max_connections):
-            held.append(await pool.get_connection())
+        if close_new_pools:
+            _shared_loop().run_until_complete(_close_new_pools_only(stashed))
     finally:
-        for connection in held:
-            await pool.release(connection)
+        instances: dict[str, Any] = getattr(get_resolver(), "_instances", {})
+        for name in _ACCESSIBILITY_ISOLATED_PORTS:
+            if name in stashed:
+                instances[name] = stashed[name]
+            else:
+                instances.pop(name, None)
+
+
+async def _assert_redis_pool_clean() -> None:
+    """轻量校验共享 Redis 连接池在用连接数归零并验证池健康可用（避免拉满 100 条 TCP 连接）。"""
+    client = get_resolver().resolve("redis_connection_manager").get_client()
+    pool = client.connection_pool
     in_use: set[Any] = getattr(pool, "_in_use_connections", set())
     assert len(in_use) == 0, f"Redis 连接池存在未归还连接: {len(in_use)}"
-
-
-def _evict_resolver_caches() -> None:
-    """零 IO 裸双清 resolver 缓存（供 S-16 及 CLI 场景使用）。"""
-    resolver = get_resolver()
-    resolver.clear_singleton()
-    resolver.clear_scoped()
-
-
-def _clear_resolver_caches() -> None:
-    """带关池的双清 resolver 缓存（供 PG/Redis 场景使用）。"""
-    loop = _shared_loop()
+    conn = await pool.get_connection()
     try:
-        loop.run_until_complete(_close_connection_pools())
+        assert conn is not None
     finally:
-        _evict_resolver_caches()
+        await pool.release(conn)
+    assert await client.ping() is True
+    assert len(in_use) == 0
 
 
 def _delete_pg_rows_sync(user_ids: list[UUID]) -> None:
@@ -272,16 +300,13 @@ def _delete_redis_keys_sync(keys: list[str]) -> None:
 
 
 def _prepare_live_app(context: dict[str, Any], *, uses_external_io: bool = True) -> FastAPI:
-    """按固定顺序：兜底 JWT_SECRET_KEY -> 清缓存 -> create_app() 装配真实应用。"""
+    """按固定顺序：兜底 JWT_SECRET_KEY -> 定向暂存弹出 14 端口 -> create_app() 装配真实应用。"""
     mp: pytest.MonkeyPatch = context["mp"]
     if len(os.environ.get("JWT_SECRET_KEY", "")) < 32:
         mp.setenv("JWT_SECRET_KEY", _TEST_JWT_SECRET)
-    if uses_external_io:
-        context["needs_pool_close"] = True
-        _clear_resolver_caches()
-    else:
-        context["needs_evict_only"] = True
-        _evict_resolver_caches()
+    if context["stashed_singletons"] is None:
+        context["stashed_singletons"] = _stash_isolated_singletons()
+    context["close_new_pools"] = context["close_new_pools"] or uses_external_io
     from src.entrypoints.api_app import create_app
 
     return create_app()
@@ -334,13 +359,13 @@ def _parse_file_list_section(heading_prefix: str) -> list[str]:
 
 @pytest.fixture
 def context() -> Iterator[dict[str, Any]]:
-    """每场景独立上下文与确定性逆序清理夹具。"""
+    """每场景独立上下文与确定性逆序清理夹具（14 端口定向暂存恢复，零污染同 worker 其他测试）。"""
     mp = pytest.MonkeyPatch()
     ctx: dict[str, Any] = {
         "mp": mp,
         "cleanup": [],
-        "needs_pool_close": False,
-        "needs_evict_only": False,
+        "stashed_singletons": None,
+        "close_new_pools": False,
         "used_cli_asyncio_run": False,
     }
     try:
@@ -353,10 +378,8 @@ def context() -> Iterator[dict[str, Any]]:
             except Exception as exc:
                 errors.append(exc)
         mp.undo()
-        if ctx["needs_pool_close"]:
-            _clear_resolver_caches()
-        elif ctx["needs_evict_only"] or ctx["used_cli_asyncio_run"]:
-            _evict_resolver_caches()
+        if ctx["stashed_singletons"] is not None:
+            _restore_isolated_singletons(ctx["stashed_singletons"], close_new_pools=ctx["close_new_pools"])
         if ctx["used_cli_asyncio_run"]:
             asyncio.set_event_loop(_shared_loop())
         if errors:
@@ -640,6 +663,7 @@ def when_run_accessibility_adapter(context: dict[str, Any]) -> None:
     """When 步骤：使用无障碍入站适配器编码 9 种标准状态与未知状态并格式化四级错误载荷。"""
     adapter = AccessibilityAdapter()
     context["s03_statuses"] = [adapter.encode_status(c) for c in DUAL_ENCODED_STATUS_CODES]
+    context["s03_dark"] = [adapter.encode_status(c, theme="dark") for c in DUAL_ENCODED_STATUS_CODES]
     context["s03_hc"] = [adapter.encode_status(c, high_contrast=True) for c in DUAL_ENCODED_STATUS_CODES]
     context["s03_unknown"] = adapter.encode_status("unrecognized")
     context["s03_errors"] = [
@@ -692,6 +716,8 @@ def then_verify_accessibility_adapter(context: dict[str, Any]) -> None:
     for st in context["s03_statuses"]:
         assert st.symbol and st.label_zh and st.label_en and st.contrast_ratio >= 4.5
         assert st.aria_role in ("status", "alert") and st.aria_live in ("polite", "assertive")
+    assert all(st.contrast_ratio >= 6.85 for st in context["s03_dark"])
+    assert context["s03_dark"][0].background == "#162312"
     assert all(st.contrast_ratio >= 7.0 for st in context["s03_hc"])
     assert context["s03_unknown"].status_code == "unknown" and context["s03_unknown"].symbol == "?"
     for err in context["s03_errors"]:
@@ -1072,7 +1098,11 @@ def when_rest_tokens_contrast_html(context: dict[str, Any]) -> None:
 def then_verify_rest_tokens_contrast_html(context: dict[str, Any]) -> None:
     """Then 步骤：全部端点返回 200 且白标响应映射与布尔聚合符合契约且 HTML 审计不被网关误杀。"""
     d = context["s13"]
-    assert d["tok"].status_code == 200 and d["tok"].json()["theme"] == "dark"
+    assert d["tok"].status_code == 200
+    tok_body = d["tok"].json()
+    assert tok_body["theme"] == "dark"
+    assert tok_body["statuses"][0]["foreground"] == tok_body["colors"]["status_success_fg"]
+    assert tok_body["statuses"][0]["background"] == tok_body["colors"]["status_success_bg"]
     assert d["pairs"].status_code == 200 and d["pairs"].json()["all_passed_aa"] is True
     b = d["brand"].json()
     assert d["brand"].status_code == 200
@@ -1288,12 +1318,18 @@ def when_cli_audit_html_guards(context: dict[str, Any], tmp_path: Path) -> None:
     huge.write_bytes(b"x" * (2 * 1024 * 1024 + 1))
     bad_utf8 = tmp_path / "bad_utf8.html"
     bad_utf8.write_bytes(b"\xff\xfe<p>bad</p>")
+    fifo_res = None
+    if hasattr(os, "mkfifo"):
+        fifo_path = tmp_path / "fifo_probe.html"
+        os.mkfifo(fifo_path)
+        fifo_res = runner.invoke(app, ["accessibility", "audit-html", "--file", str(fifo_path)])
 
     context["s19"] = {
         "dry": r_dry,
         "dry_calls": dry_calls,
         "missing": runner.invoke(app, ["accessibility", "audit-html", "--file", str(tmp_path / "none.html")]),
         "dir": runner.invoke(app, ["accessibility", "audit-html", "--file", str(tmp_path)]),
+        "fifo": fifo_res,
         "huge": runner.invoke(app, ["accessibility", "audit-html", "--file", str(huge)]),
         "utf8": runner.invoke(app, ["accessibility", "audit-html", "--file", str(bad_utf8)]),
     }
@@ -1309,6 +1345,9 @@ def then_verify_cli_audit_html_guards(context: dict[str, Any]) -> None:
     for k in ("missing", "dir"):
         assert d[k].exit_code == 1
         assert isinstance(d[k].exception, NotFoundError) and d[k].exception.code == "EXCEPTION_202"
+    if d["fifo"] is not None:
+        assert d["fifo"].exit_code == 1
+        assert isinstance(d["fifo"].exception, NotFoundError) and d["fifo"].exception.code == "EXCEPTION_202"
     for k in ("huge", "utf8"):
         assert d[k].exit_code == 1
         assert isinstance(d[k].exception, ValidationError) and d[k].exception.code == "EXCEPTION_201"
@@ -1423,7 +1462,7 @@ def when_perf_and_concurrency(context: dict[str, Any]) -> None:
             )
         await asyncio.sleep(0)
         checked_after = int(pg_engine.pool.checkedout())
-        await _acquire_every_redis_pool_connection()
+        await _assert_redis_pool_clean()
 
         def _p95(vals: list[float]) -> float:
             ordered = sorted(vals)
@@ -1528,7 +1567,9 @@ def then_verify_tests_deliverables(context: dict[str, Any]) -> None:
 
     assert _FEATURE_PATH.is_file() and _FEATURE_PATH.stat().st_size > 0
     assert '"/api/v1/accessibility/preferences"' in (_REPO_ROOT / _MODIFIED_TESTS[0]).read_text(encoding="utf-8")
-    assert "class TestAccessibilityErrorConsistency" in (_REPO_ROOT / _MODIFIED_TESTS[1]).read_text(encoding="utf-8")
+    eh_tree = ast.parse((_REPO_ROOT / _MODIFIED_TESTS[1]).read_text(encoding="utf-8"))
+    top_level_classes = {node.name for node in eh_tree.body if isinstance(node, ast.ClassDef)}
+    assert "TestAccessibilityErrorConsistency" in top_level_classes
     cli_fw = (_REPO_ROOT / _MODIFIED_TESTS[2]).read_text(encoding="utf-8")
     assert '"accessible"' in cli_fw and "test_format_option_is_enum_choice" in cli_fw
 

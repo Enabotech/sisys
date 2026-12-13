@@ -2,6 +2,8 @@
 
 模块顶层严格零 Web 框架、零领域值对象/服务、零应用服务导入，仅在执行函数体内按需延迟导入，
 守卫统一 CLI 启动开销 P95 < 500ms 与双子进程 ``sys.modules`` 轻量约束。
+``--format json`` 与 ``--format accessible`` 保留完整结构，``--format table`` / ``--format pretty``
+对齐 Story 7-4 ``system_controller.py`` 先例输出面向终端的人类可读扁平摘要（空列表用 ``"-"`` 占位）。
 
 Author: SISYS Team
 """
@@ -32,6 +34,8 @@ _VALID_TARGETS: tuple[str, ...] = ("normal_text", "large_text", "ui_component")
 _VALID_LEVELS: tuple[str, ...] = ("AA", "AAA")
 _VERDICT_OK = "[通过] PASS"
 _VERDICT_NG = "[未通过] FAIL"
+_SUMMARY_FORMATS: frozenset[str] = frozenset({OutputFormat.TABLE.value, OutputFormat.PRETTY.value})
+_EMPTY_LIST_PLACEHOLDER = "-"
 
 _T = TypeVar("_T")
 
@@ -80,8 +84,14 @@ def _normalize_choice(value: str, allowed: tuple[str, ...], field: str, *, upper
 
 
 def _read_html_file_bounded(file_path: str, max_bytes: int) -> str:
-    """原子非阻塞打开并有界读取本地 UTF-8 HTML 文件（防 FIFO 阻塞、TOCTOU 与 OOM）。"""
+    """原子非阻塞打开并有界读取本地 UTF-8 HTML 文件（防 NUL 路径、FIFO 阻塞、TOCTOU 与 OOM）。"""
     from src.domain.exceptions import NotFoundError, PermissionDeniedError, ValidationError
+
+    if not file_path or "\x00" in file_path:
+        raise ValidationError(
+            message="待审计 HTML 文件路径无效（不能为空或包含 NUL 字节）",
+            context={"field": "file", "reason": "invalid_path"},
+        )
 
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     try:
@@ -152,6 +162,56 @@ def _read_html_file_bounded(file_path: str, max_bytes: int) -> str:
             message=f"HTML 文件不是有效的 UTF-8 编码: {file_path}",
             context={"field": "file", "reason": "invalid_utf8"},
         ) from exc
+
+
+def _summarize_tokens_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """将嵌套令牌快照扁平化为适合 ``table`` / ``pretty`` 终端阅读的摘要字典。"""
+    fr = payload["focus_ring"]
+    fs = payload["font_scale"]
+    colors = payload["colors"]
+    shortcuts = payload["shortcuts"]
+    statuses = payload["statuses"]
+    shortcut_keys = ", ".join(item["keys"] for item in shortcuts) or _EMPTY_LIST_PLACEHOLDER
+    status_codes = ", ".join(item["status_code"] for item in statuses) or _EMPTY_LIST_PLACEHOLDER
+    return {
+        "wcag_standard": payload["wcag_standard"],
+        "theme": payload["theme"],
+        "wcag_level": payload["wcag_level"],
+        "color_count": len(colors),
+        "bg_primary": colors.get("bg_primary", _EMPTY_LIST_PLACEHOLDER),
+        "text_primary": colors.get("text_primary", _EMPTY_LIST_PLACEHOLDER),
+        "brand_primary": colors.get("brand_primary", _EMPTY_LIST_PLACEHOLDER),
+        "focus_ring": f"{fr['width_px']}px {fr['style']} {fr['color']}",
+        "font_scale": f"{fs['min_percent']}%-{fs['max_percent']}% (step {fs['step_percent']}%)",
+        "reduced_motion_policy": payload["reduced_motion_policy"],
+        "max_flash_frequency_hz": payload["max_flash_frequency_hz"],
+        "shortcut_count": len(shortcuts),
+        "shortcuts": shortcut_keys,
+        "status_count": len(statuses),
+        "statuses": status_codes,
+    }
+
+
+def _summarize_audit_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """将 HTML 审计报告扁平化为适合 ``table`` / ``pretty`` 终端阅读的摘要字典。"""
+    checked = ", ".join(payload["checked_rules"]) or _EMPTY_LIST_PLACEHOLDER
+    inapplicable = ", ".join(payload["inapplicable_rules"]) or _EMPTY_LIST_PLACEHOLDER
+    issue_summaries = [f"{item['rule_id']}({item['severity']}): {item['message']}" for item in payload["issues"][:5]]
+    if len(payload["issues"]) > 5:
+        issue_summaries.append(f"... 共 {len(payload['issues'])} 项")
+    return {
+        "file": payload["file"],
+        "level": payload["level"],
+        "verdict": payload["verdict"],
+        "passed": payload["passed"],
+        "total_checks": payload["total_checks"],
+        "passed_checks": payload["passed_checks"],
+        "pass_rate": payload["pass_rate"],
+        "issue_count": payload["issue_count"],
+        "checked_rules": checked,
+        "inapplicable_rules": inapplicable,
+        "issues_summary": "; ".join(issue_summaries) if issue_summaries else _EMPTY_LIST_PLACEHOLDER,
+    }
 
 
 def run_tokens(
@@ -227,7 +287,8 @@ def run_tokens(
                 for st in snap.statuses
             ],
         }
-        print(get_formatter(ctx.fmt)(payload))
+        rendered_payload = _summarize_tokens_payload(payload) if ctx.fmt in _SUMMARY_FORMATS else payload
+        print(get_formatter(ctx.fmt)(rendered_payload))
         return 0
 
     return execute_command(ctx, resolve, _real_runner)
@@ -343,7 +404,8 @@ def run_audit_html(
                 for item in report.issues
             ],
         }
-        print(get_formatter(ctx.fmt)(payload))
+        rendered_payload = _summarize_audit_payload(payload) if ctx.fmt in _SUMMARY_FORMATS else payload
+        print(get_formatter(ctx.fmt)(rendered_payload))
         return 0
 
     return execute_command(ctx, resolve, _real_runner)

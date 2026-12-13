@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -80,14 +81,17 @@ class TestAccessibilityServicePreferences:
         assert view.is_default is False
         repo.upsert.assert_awaited_once()
 
-        # 空映射、未知键、显式 None 均抛 201
+        # 空映射、非 Mapping、非 str 键、未知键、显式 None 均抛 201
         for bad_updates in (
             {},
+            ["high_contrast"],
+            {1: True},
+            {1: True, "unknown": True},
             {"unknown_field": True},
             {"high_contrast": None},
         ):
             with pytest.raises(ValidationError) as exc_201:
-                await service.update_preferences(uid, bad_updates)
+                await service.update_preferences(uid, cast(Any, bad_updates))
             assert exc_201.value.code == "EXCEPTION_201"
 
         # 裸字符串 color_vision_mode 不强转，交实体抛 EXCEPTION_242
@@ -151,11 +155,19 @@ class TestAccessibilityServiceTokensAndValidation:
         assert exc_info.value.code == "EXCEPTION_201"
 
     def test_validate_contrast_batch_limits_and_aggregation(self) -> None:
-        """对比度批校验守卫 1..100 上限并正确聚合 AA/AAA 结论。"""
+        """对比度批校验守卫容器/元素类型与 1..100 上限并正确聚合 AA/AAA 结论。"""
         service, _, _ = _make_service()
-        with pytest.raises(ValidationError) as empty_exc:
-            service.validate_contrast_batch([])
-        assert empty_exc.value.code == "EXCEPTION_201"
+        for bad_pairs in (
+            [],
+            None,
+            "abc",
+            b"abc",
+            (ContrastPairInput("#000000", "#FFFFFF") for _ in range(2)),
+            [None],
+        ):
+            with pytest.raises(ValidationError) as bad_exc:
+                service.validate_contrast_batch(cast(Any, bad_pairs))
+            assert bad_exc.value.code == "EXCEPTION_201"
 
         too_many = [ContrastPairInput("#000000", "#FFFFFF") for _ in range(MAX_CONTRAST_BATCH_PAIRS + 1)]
         with pytest.raises(ValidationError) as max_exc:
@@ -212,6 +224,13 @@ class TestAccessibilityServiceTokensAndValidation:
             "callout_bg_color": "#EEF3FA",
             "callout_text_color": "#33517A",
         }
+        # 非 Mapping 与非 str 键均抛 201
+        hetero_colors: dict[Any, str] = {**base, 2: "#FFFFFF"}
+        for bad_colors in (["title_color"], {1: "#FFFFFF"}, hetero_colors):
+            with pytest.raises(ValidationError) as exc_type:
+                service.audit_brand_colors(cast(Any, bad_colors))
+            assert exc_type.value.code == "EXCEPTION_201"
+
         # 缺键
         missing = dict(base)
         del missing["grid_color"]
@@ -235,12 +254,22 @@ class TestAccessibilityServiceTokensAndValidation:
         assert failed_roles == ["title_color"]
 
     async def test_audit_html_guards_empty_whitespace_and_max_length(self) -> None:
-        """空串、全空白、仅不可见格式符（BOM/零宽空格）或超 MAX_HTML_AUDIT_CHARS 抛 201。"""
+        """非 str、空串、全空白、仅不可见格式符、超长或非法 level 均抛 201。"""
         service, _, auditor = _make_service()
+        with pytest.raises(ValidationError) as exc_non_str:
+            await service.audit_html(cast(Any, 123))
+        assert exc_non_str.value.code == "EXCEPTION_201"
+        assert exc_non_str.value.context.get("reason") == "invalid_type"
+
         for bad_html in ("", "   \n\t ", "﻿​⁠", "a" * (MAX_HTML_AUDIT_CHARS + 1)):
             with pytest.raises(ValidationError) as exc_info:
                 await service.audit_html(bad_html)
             assert exc_info.value.code == "EXCEPTION_201"
+
+        with pytest.raises(ValidationError) as exc_lvl:
+            await service.audit_html("<p>ok</p>", level=cast(Any, "AA"))
+        assert exc_lvl.value.code == "EXCEPTION_201"
+        assert exc_lvl.value.context.get("reason") == "invalid_level"
         auditor.audit.assert_not_awaited()
 
         expected_report = HtmlAuditReport(

@@ -2,9 +2,12 @@
 
 严格遵守：
 - 仅导入 ``bs4`` 并以字符串 ``"lxml"`` 指定解析器（严禁直接 ``import lxml``）；
-- 遵循 W3C WCAG 2.1 H67 / ACT Rule 23a2a8 & ffd0e9 / WAI-ARIA 1.2 / AccName 1.1 / CSS Syntax L3 / EARL 三态口径；
+- 遵循 W3C WCAG 2.1 H67 / ACT Rule 23a2a8 & ffd0e9 / WAI-ARIA 1.2 / AccName 1.1 /
+  HTML5 §4.10.4 & §13.2.5 / CSS Syntax L3 / CSS Cascade L4 / CSS Color 4 / EARL 三态口径；
 - 单遍迭代前序 DFS 预建 ``all_tags``/``id_map``/``label_for_map``/``doc_order``/``hidden_tag_ids``/``tables_with_header``；
-- 规则 8 使用严格单遍 O(N) 三态块栈状态机与括号/引号/注释感知声明切分器，防范 O(N²) CPU DoS；
+- 规则 1/2 采用 O(N) HTML5 §13.2.5 引号感知轻量标签扫描器，杜绝属性值与脚本伪标签误报；
+- 规则 8 采用严格单遍 O(N) 三态块栈（含 EOF 自动闭合与无引号 ``url(...)`` 词法态）、
+  跨 ``<style>`` 合成键盘焦点声明流与复合主体选择器分类；
 - 开标签摘要按剩余预算提前截断 ``tag.attrs`` 并限长 ``MAX_AUDIT_ELEMENT_SNIPPET_CHARS``。
 
 Author: SISYS Team
@@ -28,13 +31,11 @@ from src.domain.value_objects.accessibility import (
     WcagLevel,
 )
 
-# 规则 1/2 单遍非 ReDoS 剥离正则：同步剥除 HTML 注释与 <script>/<style>/<textarea> 内容防互吞与误报
-_RAW_STRIP_RE = re.compile(
-    r"<!--[\s\S]*?(?:-->|$)|<(script|style|textarea)(?=[\s>/])[^<>]*>[\s\S]*?(?:</\1\s*>|$)",
-    re.IGNORECASE,
-)
-_RAW_HTML_TAG_RE = re.compile(r"<html(?:\s|>|/)", re.IGNORECASE)
-_RAW_HEAD_TAG_RE = re.compile(r"<head(?:\s|>|/)", re.IGNORECASE)
+# HTML5 raw text / RCDATA 闭合标签模式（不解析引号，遇首个 </tag(?=[\t\n\f\r />]) 即闭合）
+_RAW_TEXT_CLOSE_RES: dict[str, re.Pattern[str]] = {
+    tag: re.compile(rf"</{tag}(?=[\t\n\f\r />])", re.IGNORECASE) for tag in ("script", "style", "textarea", "title")
+}
+
 # RFC 5646 BCP 47（支持扩展与私有子标签如 en-x-a / x-custom / zh-Hans-CN-u-ca-chinese，拒尾随孤立单字符）
 _BCP47_RE = re.compile(
     r"(?:[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*(?:-[0-9A-WY-Za-wy-z](?:-[A-Za-z0-9]{2,8})+)*"
@@ -46,28 +47,34 @@ _LENGTH_TOKEN_RE = re.compile(
     r"^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:px|em|rem|pt|pc|in|cm|mm|vw|vh|vmin|vmax|ch|ex|%)?$",
     re.IGNORECASE,
 )
+_POSITIVE_LENGTH_TOKEN_RE = re.compile(
+    r"^\+?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:px|em|rem|pt|pc|in|cm|mm|vw|vh|vmin|vmax|ch|ex|%)?$",
+    re.IGNORECASE,
+)
 _HEX_INLINE_RE = re.compile(r"#[0-9A-Fa-f]{3}|#[0-9A-Fa-f]{6}")
 _HEX_ALPHA_ZERO_RE = re.compile(r"^#[0-9A-Fa-f]{3}0$|^#[0-9A-Fa-f]{6}00$")
-_RGBA_ALPHA_ZERO_RE = re.compile(
-    r"^(?:rgba|hsla)\([^)]*[,/]\s*0(?:\.0+)?%?\s*\)$",
+# 双支路零 alpha 透明色正则：逗号语法强制 4 参（3 逗号，不误杀 rgb(255,0,0)），斜杠语法覆盖 CSS Color 4 全家族
+_COMMA_ALPHA_ZERO_RE = re.compile(
+    r"^(?:rgba?|hsla?)\((?:[^,()]+,){3}\s*[+-]?(?:0(?:\.0+)?|\.0+)%?\s*\)$",
+    re.IGNORECASE,
+)
+_SLASH_ALPHA_ZERO_RE = re.compile(
+    r"^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\((?:[^()]|\([^()]*\))*/\s*[+-]?(?:0(?:\.0+)?|\.0+)%?\s*\)$",
     re.IGNORECASE,
 )
 _FONT_SIZE_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*(px|pt)$", re.IGNORECASE)
 _IMPORTANT_RE = re.compile(r"\s*!\s*important\s*$", re.IGNORECASE)
 
-# 选择器伪类词边界正则（在等长空白掩码串上匹配，精确切回原选择器）
-_FOCUS_NOT_FV_RE = re.compile(
-    r":focus(?![a-z0-9_-])\s*:not\(\s*:focus-visible\s*\)"
-    r"|:not\(\s*:focus-visible\s*\)\s*:focus(?![a-z0-9_-])"
-)
-_FOCUS_VISIBLE_RE = re.compile(r":focus-visible(?![a-z0-9_-])")
+_LEGACY_PSEUDO_ELEMENT_RE = re.compile(r"(?<!:):(?:before|after|first-line|first-letter)(?![a-z0-9_-])")
 _FOCUS_ONLY_RE = re.compile(r":focus(?![a-z0-9_-])")
+_FOCUS_VISIBLE_RE = re.compile(r":focus-visible(?![a-z0-9_-])")
 
 _EXCLUDED_INPUT_TYPES = frozenset({"hidden", "submit", "button", "reset"})
+_LABELABLE_TAGS = frozenset({"button", "input", "meter", "output", "progress", "select", "textarea"})
 _PRESENTATION_ROLES = frozenset({"presentation", "none"})
 _HEADER_ROLES = frozenset({"columnheader", "rowheader"})
 _INTERACTIVE_ROLES = frozenset({"button", "link"})
-_GROUP_AT_RULES = frozenset({"@media", "@supports", "@layer", "@container", "@document"})
+_GROUP_AT_RULES = frozenset({"@media", "@supports", "@layer", "@container", "@document", "@scope"})
 
 # WAI-ARIA 1.2 全部 82 个非抽象具体角色（排除 12 个抽象角色），用于有序回退角色解析
 _VALID_ARIA_ROLES = frozenset(
@@ -165,8 +172,13 @@ _VALID_ARIA_ROLES = frozenset(
 _OUTLINE_VISIBLE_STYLES = frozenset({"auto", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset"})
 _OUTLINE_WIDTH_KEYWORDS = frozenset({"thin", "medium", "thick"})
 _BORDER_VISIBLE_STYLES = frozenset({"dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset"})
-_CSS_RESET_KEYWORDS = frozenset({"initial", "inherit", "unset", "revert"})
-_ALT_FOCUS_PROPS = frozenset({"box-shadow", "border", "border-color", "background", "background-color", "text-decoration"})
+_CSS_RESET_KEYWORDS = frozenset({"initial", "inherit", "unset", "revert", "revert-layer"})
+_BORDER_ALT_PROPS = frozenset(
+    {"border", "border-top", "border-right", "border-bottom", "border-left", "border-inline", "border-block"}
+)
+_ALT_FOCUS_PROPS = _BORDER_ALT_PROPS | frozenset(
+    {"box-shadow", "border-color", "background", "background-color", "text-decoration"}
+)
 _ALT_VALUE_BLACKLIST = frozenset(
     {
         "none",
@@ -182,9 +194,144 @@ _ALT_VALUE_BLACKLIST = frozenset(
         "inherit",
         "unset",
         "revert",
+        "revert-layer",
+    }
+)
+_BG_NON_COLOR_KEYWORDS = frozenset(
+    {
+        "none",
+        "no-repeat",
+        "repeat",
+        "repeat-x",
+        "repeat-y",
+        "space",
+        "round",
+        "scroll",
+        "fixed",
+        "local",
+        "top",
+        "bottom",
+        "left",
+        "right",
+        "center",
+        "cover",
+        "contain",
+        "border-box",
+        "padding-box",
+        "content-box",
+        "text",
+        "auto",
+        "/",
     }
 )
 _GLOBAL_FOCUS_BASES = frozenset({"", "*"})
+
+
+def _find_explicit_root_tags(html: str) -> tuple[bool, bool]:
+    """按 HTML5 §13.2.5 四硬约束执行 O(N) 轻量标签扫描，检测显式 ``<html>`` 与 ``<head>``。
+
+    硬约束：
+    1. 属性引号内无反斜杠转义（``"``/``'`` 直接闭合）；
+    2. 仅在开标签内 ``=`` 后（允空白）首字符为 ``"``/``'`` 时进入引号态；
+    3. ``script``/``style``/``textarea``/``title`` 为 raw text/RCDATA 不解析引号，遇首个闭合标签退出；
+    4. 覆盖 ``<!DOCTYPE>``、``<!-->``/``<!--->`` 及未闭合引号/注释至 EOF 严格单调推进。
+    """
+    n = len(html)
+    idx = 0
+    has_html = False
+    has_head = False
+
+    while idx < n:
+        lt = html.find("<", idx)
+        if lt == -1:
+            break
+        idx = lt
+        if idx + 1 >= n:
+            break
+        nxt = html[idx + 1]
+
+        # 注释 <!-- ... --> 及 HTML5 abrupt-closing <!--> / <!--->
+        if html.startswith("<!--", idx):
+            if html.startswith("<!-->", idx):
+                idx += 5
+            elif html.startswith("<!--->", idx):
+                idx += 6
+            else:
+                end = html.find("-->", idx + 4)
+                idx = n if end == -1 else end + 3
+            continue
+
+        # DOCTYPE / CDATA / PI 等声明 <!...> 或 <?...>
+        if nxt in ("!", "?"):
+            gt = html.find(">", idx + 2)
+            idx = n if gt == -1 else gt + 1
+            continue
+
+        # 闭合标签 </...>
+        if nxt == "/":
+            gt = html.find(">", idx + 2)
+            idx = n if gt == -1 else gt + 1
+            continue
+
+        # 非 ASCII 字母起始的裸 '<'
+        if not nxt.isascii() or not nxt.isalpha():
+            idx += 1
+            continue
+
+        # 解析开标签名
+        j = idx + 1
+        while j < n and (html[j].isalnum() or html[j] in ("-", ":")):
+            j += 1
+        tag_name = html[idx + 1 : j].lower()
+        idx = j
+
+        # 扫描开标签属性（仅 '=' 后首非空字符为引号才进入引号态，引号内无反斜杠转义）
+        expect_attr_val = False
+        last_non_ws = ""
+        while idx < n:
+            ch = html[idx]
+            if ch == ">":
+                idx += 1
+                break
+            if expect_attr_val:
+                if ch.isspace():
+                    idx += 1
+                    continue
+                if ch in ('"', "'"):
+                    q_end = html.find(ch, idx + 1)
+                    idx = n if q_end == -1 else q_end + 1
+                    expect_attr_val = False
+                    last_non_ws = ch
+                    continue
+                expect_attr_val = False
+                last_non_ws = ch
+                idx += 1
+                continue
+            if ch == "=":
+                expect_attr_val = True
+                last_non_ws = ch
+            elif not ch.isspace():
+                last_non_ws = ch
+            idx += 1
+
+        self_closing = last_non_ws == "/"
+        if tag_name == "html":
+            has_html = True
+        elif tag_name == "head":
+            has_head = True
+        if has_html and has_head:
+            return True, True
+
+        # Raw text / RCDATA 元素：跳过内部原始文本直至首个闭合标签
+        close_re = _RAW_TEXT_CLOSE_RES.get(tag_name)
+        if close_re is not None and not self_closing and idx < n:
+            m = close_re.search(html, idx)
+            if m is None:
+                break
+            gt = html.find(">", m.end())
+            idx = n if gt == -1 else gt + 1
+
+    return has_html, has_head
 
 
 def _attr_str(tag: Tag, name: str) -> str | None:
@@ -261,7 +408,7 @@ def _svg_accessible_name(
     if aria_label:
         return aria_label
     if not in_labelledby:
-        labelled = _resolve_labelledby(svg_tag, id_map, visited_ids=visited_ids | {id(svg_tag)})
+        labelled = _resolve_labelledby(svg_tag, id_map, visited_ids=visited_ids)
         if labelled:
             return labelled
     title_tag = svg_tag.find("title")
@@ -269,6 +416,27 @@ def _svg_accessible_name(
         svg_title = title_tag.get_text().strip()
         if svg_title:
             return svg_title
+    return ""
+
+
+def _img_accessible_name(
+    img_tag: Tag,
+    id_map: dict[str, Tag],
+    *,
+    in_labelledby: bool,
+    visited_ids: frozenset[int],
+) -> str:
+    """按 AccName 1.1 提取 <img> 可访问名称（aria-labelledby[非嵌套] > aria-label > alt）。"""
+    if not in_labelledby:
+        labelled = _resolve_labelledby(img_tag, id_map, visited_ids=visited_ids)
+        if labelled:
+            return labelled
+    aria_label = (_attr_str(img_tag, "aria-label") or "").strip()
+    if aria_label:
+        return aria_label
+    alt = _attr_str(img_tag, "alt")
+    if alt is not None and alt.strip():
+        return alt.strip()
     return ""
 
 
@@ -282,6 +450,7 @@ def _accessible_text(
 ) -> str:
     """迭代计算节点子树的可访问可见文本（仅检节点自身 aria-hidden 以保 AccName 1.1 Step 2A 直接引用语义）。"""
     excluded = exclude_tag_ids or set()
+    seen_visited = visited_ids | {id(root)}
     parts: list[str] = []
     # 显式栈逆序压入以维持文档正序遍历
     stack: list[object] = list(reversed(list(root.children)))
@@ -297,18 +466,18 @@ def _accessible_text(
         if not isinstance(node, Tag):
             continue
         node_id = id(node)
-        if node_id in excluded or node_id in visited_ids or _is_aria_hidden(node):
+        if node_id in excluded or node_id in seen_visited or _is_aria_hidden(node):
             continue
         name = node.name.lower()
         if name in ("script", "style", "template"):
             continue
         if name == "img":
-            alt = _attr_str(node, "alt")
-            if alt is not None and alt.strip():
-                parts.append(alt.strip())
+            img_name = _img_accessible_name(node, id_map, in_labelledby=in_labelledby, visited_ids=seen_visited)
+            if img_name:
+                parts.append(img_name)
             continue
         if name == "svg":
-            svg_name = _svg_accessible_name(node, id_map, in_labelledby=in_labelledby, visited_ids=visited_ids)
+            svg_name = _svg_accessible_name(node, id_map, in_labelledby=in_labelledby, visited_ids=seen_visited)
             if svg_name:
                 parts.append(svg_name)
             continue
@@ -363,6 +532,25 @@ def _closest_ancestor(tag: Tag, target_name: str) -> Tag | None:
     return None
 
 
+def _first_labelable_descendant(label_tag: Tag) -> Tag | None:
+    """按 HTML5 §4.10.4 迭代前序查找 <label> 的首个可标记后代控件（排除 input[type=hidden]）。"""
+    stack: list[object] = list(reversed(list(label_tag.children)))
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, Tag):
+            continue
+        name = node.name.lower()
+        if name in _LABELABLE_TAGS:
+            if name == "input" and (_attr_str(node, "type") or "text").strip().lower() == "hidden":
+                pass
+            else:
+                return node
+        children = list(node.children)
+        if children:
+            stack.extend(reversed(children))
+    return None
+
+
 def _is_same_or_descendant(candidate: Tag, ancestor: Tag) -> bool:
     """迭代判断 candidate 是否等于 ancestor 或为其后代。"""
     curr: object = candidate
@@ -381,8 +569,36 @@ def _strip_important_flag(value: str) -> tuple[str, bool]:
     return stripped, False
 
 
+def _is_unquoted_url_start(text: str, idx: int) -> bool:
+    """判断 idx 处是否为无引号 CSS ``url(...)`` 起始（词边界且跳过空白后首字符非引号）。"""
+    n = len(text)
+    if idx + 4 > n or text[idx : idx + 4].lower() != "url(":
+        return False
+    if idx > 0 and (text[idx - 1].isalnum() or text[idx - 1] in ("_", "-")):
+        return False
+    j = idx + 4
+    while j < n and text[j].isspace():
+        j += 1
+    return j < n and text[j] not in ("'", '"')
+
+
+def _scan_unquoted_url_end(text: str, idx: int) -> int:
+    """扫描无引号 ``url(...)`` 至闭合 ``)``（支持 ``\\x`` 双字符转义，不将内部 ``/*`` 或 ``}`` 视作终结）。"""
+    n = len(text)
+    j = idx + 4
+    while j < n:
+        c = text[j]
+        if c == "\\" and j + 1 < n:
+            j += 2
+            continue
+        if c == ")":
+            return j + 1
+        j += 1
+    return n
+
+
 def _parse_declarations(decl_block: str) -> list[tuple[str, str, bool]]:
-    """单遍引号/括号/注释感知 CSS 声明切分器，返回 ``(小写属性名, 剥 !important 值, is_important)``。"""
+    """单遍引号/括号/无引号 url()/注释感知 CSS 声明切分器，返回 ``(小写属性名, 剥 !important 值, is_important)``。"""
     result: list[tuple[str, str, bool]] = []
     n = len(decl_block)
     idx = 0
@@ -395,7 +611,6 @@ def _parse_declarations(decl_block: str) -> list[tuple[str, str, bool]]:
         raw_decl = "".join(chars).strip()
         if not raw_decl:
             return
-        # 顶层首个冒号切分属性名与值
         colon_idx = -1
         q: str | None = None
         p_d = 0
@@ -452,6 +667,11 @@ def _parse_declarations(decl_block: str) -> list[tuple[str, str, bool]]:
             buf.append(ch)
             buf.append(decl_block[idx + 1])
             idx += 2
+            continue
+        if _is_unquoted_url_start(decl_block, idx):
+            end_url = _scan_unquoted_url_end(decl_block, idx)
+            buf.append(decl_block[idx:end_url])
+            idx = end_url
             continue
         if ch == "/" and idx + 1 < n and decl_block[idx + 1] == "*":
             end = decl_block.find("*/", idx + 2)
@@ -550,39 +770,53 @@ def _is_zero_length(token: str) -> bool:
 
 
 def _is_nonzero_length(token: str) -> bool:
-    """判断单个 CSS token 是否表示非零长度。"""
+    """判断单个 CSS token 是否表示非零长度（允许负号，供 box-shadow 偏移量判定）。"""
     cleaned = token.strip()
     return _LENGTH_TOKEN_RE.fullmatch(cleaned) is not None and _ZERO_LENGTH_TOKEN_RE.fullmatch(cleaned) is None
 
 
+def _is_positive_length(token: str) -> bool:
+    """判断单个 CSS token 是否表示严格正长度（拒绝负值，供 outline-width/border 宽度判定）。"""
+    cleaned = token.strip()
+    return _POSITIVE_LENGTH_TOKEN_RE.fullmatch(cleaned) is not None and _ZERO_LENGTH_TOKEN_RE.fullmatch(cleaned) is None
+
+
+def _is_negative_length(token: str) -> bool:
+    """判断单个 CSS token 是否表示负长度（CSS Basic UI L4 非法宽度）。"""
+    cleaned = token.strip()
+    return cleaned.startswith("-") and _is_nonzero_length(cleaned)
+
+
 def _is_transparent_color(token: str) -> bool:
-    """判断单个 CSS 颜色 token 是否完全透明（transparent / alpha=0）。"""
+    """判断单个 CSS 颜色 token 是否完全透明（双支路防误杀 3 参不透明 rgb/hsl，覆 CSS Color 4 全家族）。"""
     low = token.strip().lower()
     if low == "transparent":
         return True
     if _HEX_ALPHA_ZERO_RE.fullmatch(low) is not None:
         return True
-    return _RGBA_ALPHA_ZERO_RE.fullmatch(low) is not None
+    if _COMMA_ALPHA_ZERO_RE.fullmatch(low) is not None:
+        return True
+    return _SLASH_ALPHA_ZERO_RE.fullmatch(low) is not None
 
 
 def _is_valid_alt_value(prop: str, value: str) -> bool:
-    """按属性语义与括号深度感知校验替代焦点样式（拒绝多 token 假替代，放行 rgba/currentColor）。"""
+    """按属性语义与括号深度感知校验替代焦点样式（支持单边边框、background 简写与 rgba/currentColor）。"""
     low = value.strip().lower()
     if not low or low in _ALT_VALUE_BLACKLIST or _is_transparent_color(low):
         return False
     if "var(" in low:
         return True
 
-    if prop == "border":
+    if prop in _BORDER_ALT_PROPS:
         tokens = _split_top_level(low)
         if not tokens:
             return False
-        if any(tok in ("none", "hidden") or _is_zero_length(tok) or _is_transparent_color(tok) for tok in tokens):
+        if any(
+            tok in ("none", "hidden") or _is_zero_length(tok) or _is_negative_length(tok) or _is_transparent_color(tok)
+            for tok in tokens
+        ):
             return False
-        has_visible_style = any(tok in _BORDER_VISIBLE_STYLES for tok in tokens)
-        if not has_visible_style:
-            return False
-        return True
+        return any(tok in _BORDER_VISIBLE_STYLES for tok in tokens)
 
     if prop == "box-shadow":
         layers = _split_top_level(low, sep=",")
@@ -593,6 +827,22 @@ def _is_valid_alt_value(prop: str, value: str) -> bool:
             if any(tok == "none" or _is_transparent_color(tok) for tok in tokens):
                 continue
             if any(_is_nonzero_length(tok) for tok in tokens):
+                return True
+        return False
+
+    if prop == "background":
+        # 独立处理 background 简写：过滤布局/repeat 关键字与 none（background-image: none），校验残留有效色/图/渐变
+        layers = _split_top_level(low, sep=",")
+        for layer in layers:
+            tokens = _split_top_level(layer)
+            for tok in tokens:
+                if (
+                    tok in _BG_NON_COLOR_KEYWORDS
+                    or tok in _ALT_VALUE_BLACKLIST
+                    or _is_transparent_color(tok)
+                    or _LENGTH_TOKEN_RE.fullmatch(tok) is not None
+                ):
+                    continue
                 return True
         return False
 
@@ -654,6 +904,9 @@ def _evaluate_focus_declarations(
                 _set_color("visible", is_imp)
                 continue
             tokens = _split_top_level(low)
+            # CSS Basic UI L4：简写含非法负宽度时整条声明无效
+            if any(_is_negative_length(tok) for tok in tokens):
+                continue
             has_none_style = any(tok in ("none", "hidden") for tok in tokens)
             has_visible_style = any(tok in _OUTLINE_VISIBLE_STYLES for tok in tokens)
             # CSS 简写省略 <outline-style> 时隐式重置为 none（故 outline: 2px / outline: #0958D9 均不可见）
@@ -670,8 +923,9 @@ def _evaluate_focus_declarations(
         elif prop == "outline-width":
             if _is_zero_length(low):
                 _set_width("zero", is_imp)
-            elif low in _OUTLINE_WIDTH_KEYWORDS or _is_nonzero_length(low) or "var(" in low:
+            elif low in _OUTLINE_WIDTH_KEYWORDS or _is_positive_length(low) or "var(" in low:
                 _set_width("visible", is_imp)
+            # 负长度按 CSS 规范丢弃不生效
         elif prop == "outline-color":
             # 单独设置 outline-color 绝不挽救 outline-style: none 或 outline-width: 0
             if _is_transparent_color(low):
@@ -684,20 +938,21 @@ def _evaluate_focus_declarations(
                 alt_state[prop] = (_is_valid_alt_value(prop, val), is_imp)
 
     outline_suppressed = style_state == "none" or width_state == "zero" or color_state == "transparent"
-    explicit_visible_outline = (not outline_suppressed) and (style_state == "visible" or width_state == "visible")
+    # 必须 style_state == "visible" 才构成显式可见轮廓恢复（仅 outline-width: 2px 不恢复 outline: none）
+    explicit_visible_outline = (not outline_suppressed) and (style_state == "visible")
     has_valid_alt = allow_alt_styles and any(valid for valid, _ in alt_state.values())
     return outline_suppressed, has_valid_alt, explicit_visible_outline
 
 
 def _extract_css_rules(css_text: str) -> list[tuple[str, str]]:
-    """严格单遍 O(N) CSS Syntax L3 词法+三态显式块栈（group/opaque/decls），防 O(N²) CPU DoS 并保源序。"""
+    """严格单遍 O(N) CSS Syntax L3 词法+三态显式块栈（支持无引号 url() 与 EOF 自动闭合）。"""
     n = len(css_text)
     idx = 0
     in_quote: str | None = None
     paren_depth = 0
     bracket_depth = 0
     prelude_chars: list[str] = []
-    # 栈帧: [kind, prelude, body_chars, inner_depth]
+    # 栈帧: (kind, prelude, body_chars, inner_depth)
     stack: list[tuple[str, str, list[str], int]] = []
     leaf_rules: list[tuple[str, str]] = []
 
@@ -732,6 +987,14 @@ def _extract_css_rules(css_text: str) -> list[tuple[str, str]]:
                 prelude_chars.append(ch)
                 prelude_chars.append(nxt)
             idx += 2
+            continue
+
+        # decls 与 opaque 帧内同步识别无引号 url(...)，防止内部 /* 或 } 破坏块边界
+        if top_kind in ("decls", "opaque") and _is_unquoted_url_start(css_text, idx):
+            end_url = _scan_unquoted_url_end(css_text, idx)
+            if top_kind == "decls":
+                stack[-1][2].append(css_text[idx:end_url])
+            idx = end_url
             continue
 
         # 引号外剥除 /*...*/ 注释
@@ -810,6 +1073,12 @@ def _extract_css_rules(css_text: str) -> list[tuple[str, str]]:
             body_chars.append(ch)
         idx += 1
 
+    # CSS Syntax L3 §5.4.6：EOF 自动闭合栈中残留的开放 "decls" 规则块
+    while stack:
+        kind, prelude, body_chars, _ = stack.pop()
+        if kind == "decls":
+            leaf_rules.append((prelude, "".join(body_chars)))
+
     return leaf_rules
 
 
@@ -819,12 +1088,66 @@ def _split_selectors(selector_list: str) -> list[str]:
 
 
 def _normalize_selector(selector: str) -> str:
-    """规范化选择器空白与大小写便于基选择器匹配。"""
-    return re.sub(r"\s+", " ", selector.strip()).lower()
+    """引号/括号感知规范化选择器空白与顶层组合符空白（如 ``.card>button`` == ``.card > button``）。"""
+    s = selector.strip()
+    out: list[str] = []
+    n = len(s)
+    idx = 0
+    in_quote: str | None = None
+    paren_depth = 0
+    bracket_depth = 0
+
+    while idx < n:
+        ch = s[idx]
+        if in_quote is not None:
+            out.append(ch)
+            if ch == "\\" and idx + 1 < n:
+                out.append(s[idx + 1])
+                idx += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            idx += 1
+            continue
+        if ch == "\\" and idx + 1 < n:
+            out.append(ch)
+            out.append(s[idx + 1].lower())
+            idx += 2
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+            out.append(ch)
+            idx += 1
+            continue
+        if ch == "(":
+            paren_depth += 1
+            out.append(ch)
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+            out.append(ch)
+        elif ch == "[":
+            bracket_depth += 1
+            out.append(ch)
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+            out.append(ch)
+        elif paren_depth == 0 and bracket_depth == 0 and ch in (">", "+", "~"):
+            while out and out[-1] == " ":
+                out.pop()
+            out.append(" ")
+            out.append(ch)
+            out.append(" ")
+        elif ch.isspace():
+            if out and out[-1] != " ":
+                out.append(" ")
+        else:
+            out.append(ch.lower())
+        idx += 1
+    return "".join(out).strip()
 
 
 def _mask_selector(norm: str) -> str:
-    """生成与规范化选择器等长的空白掩码串（掩蔽 ``[...]`` 属性选择器与 ``\\x`` 转义序列）。"""
+    """生成与规范化选择器等长的空白掩码串（掩蔽 ``[...]`` 属性选择器、引号与 ``\\x`` 转义序列）。"""
     out: list[str] = []
     n = len(norm)
     idx = 0
@@ -866,6 +1189,131 @@ def _mask_selector(norm: str) -> str:
         out.append(" " if bracket_depth > 0 else ch)
         idx += 1
     return "".join(out)
+
+
+def _split_compound_tail(norm: str, masked: str) -> tuple[str, str, str, str]:
+    """按顶层组合符（空白 / ``>`` / ``+`` / ``~``）拆分出 ``(祖先前缀原串, 祖先前缀掩码, 末段原串, 末段掩码)``。"""
+    n = len(norm)
+    paren_depth = 0
+    last_sep_end = 0
+    idx = 0
+    while idx < n:
+        ch = masked[idx]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif paren_depth == 0 and ch in (" ", ">", "+", "~"):
+            # 确认不是空白内部掩蔽出来的属性选择器内容（norm 原位置也应是空白或组合符）
+            if norm[idx] in (" ", ">", "+", "~"):
+                last_sep_end = idx + 1
+        idx += 1
+    return norm[:last_sep_end], masked[:last_sep_end], norm[last_sep_end:], masked[last_sep_end:]
+
+
+def _classify_focus_selector(norm: str) -> list[tuple[str, str]]:
+    """对规范化选择器执行复合主体、函数伪类与伪元素分类，返回 ``[(kind, base), ...]``。
+
+    ``kind`` 为 ``"focus_not_fv"`` / ``"focus_visible"`` / ``"focus"``；
+    对伪元素（``::after``/``:after``）、祖先聚焦（``button:focus .icon``/``a:focus :not(:focus-visible)``）
+    与非焦点伪类（``button:not(:focus)``/``div:has(:focus)``）返回空列表。
+    """
+    masked = _mask_selector(norm)
+    anc_raw, anc_masked, tail_raw, tail_masked = _split_compound_tail(norm, masked)
+    anc_prefix = anc_raw.strip()
+
+    # 若祖先段本身含独立 :focus（排除 :focus-within），目标主体不是聚焦宿主本身（如 button:focus .icon）
+    if _FOCUS_ONLY_RE.search(anc_masked) is not None or _FOCUS_VISIBLE_RE.search(anc_masked) is not None:
+        return []
+
+    # 目标主体附着伪元素（::* 或旧式单冒号伪元素）时不隐藏宿主元素焦点轮廓
+    if "::" in tail_masked or _LEGACY_PSEUDO_ELEMENT_RE.search(tail_masked) is not None:
+        return []
+
+    # 扫描最末 compound 内的顶层伪类 token
+    m = len(tail_raw)
+    i = 0
+    keep_chunks: list[str] = []
+    has_focus = False
+    has_fv = False
+    has_not_fv = False
+    expanded_results: list[tuple[str, str]] = []
+
+    while i < m:
+        if tail_masked[i] != ":":
+            keep_chunks.append(tail_raw[i])
+            i += 1
+            continue
+
+        # 解析伪类名
+        j = i + 1
+        while j < m and (tail_masked[j].isalnum() or tail_masked[j] in ("-", "_")):
+            j += 1
+        pseudo_name = tail_masked[i + 1 : j]
+
+        if j < m and tail_masked[j] == "(":
+            # 查找配对 ')'
+            depth = 1
+            k = j + 1
+            while k < m and depth > 0:
+                if tail_masked[k] == "(":
+                    depth += 1
+                elif tail_masked[k] == ")":
+                    depth -= 1
+                k += 1
+            inner_raw = tail_raw[j + 1 : k - 1 if depth == 0 else m].strip()
+            inner_clean = _normalize_selector(inner_raw)
+
+            if pseudo_name == "not":
+                if inner_clean == ":focus-visible":
+                    has_not_fv = True
+                else:
+                    keep_chunks.append(tail_raw[i:k])
+            elif pseudo_name in ("is", "where"):
+                branches = _split_selectors(inner_raw)
+                simple_pseudos = all(b.strip().startswith(":") for b in branches if b.strip())
+                if simple_pseudos:
+                    branch_norms = [_normalize_selector(b) for b in branches]
+                    if ":focus-visible" in branch_norms:
+                        has_fv = True
+                    elif ":focus" in branch_norms:
+                        has_focus = True
+                    else:
+                        keep_chunks.append(tail_raw[i:k])
+                else:
+                    # 含具体宿主的 :is(button:focus-visible) 等：逐分支递归分类，禁剥空成全局 ""
+                    prefix_before = (f"{anc_prefix} " if anc_prefix else "") + "".join(keep_chunks)
+                    suffix_after = tail_raw[k:]
+                    for branch in branches:
+                        sub_sel = _normalize_selector(f"{prefix_before}{branch.strip()}{suffix_after}")
+                        if sub_sel and sub_sel != norm:
+                            expanded_results.extend(_classify_focus_selector(sub_sel))
+                    return expanded_results
+            else:
+                # :has(...) 等其他函数伪类原样保留，绝不视作当前元素焦点状态
+                keep_chunks.append(tail_raw[i:k])
+            i = k
+            continue
+
+        # 普通非函数伪类
+        if pseudo_name == "focus-visible":
+            has_fv = True
+        elif pseudo_name == "focus":
+            has_focus = True
+        else:
+            keep_chunks.append(tail_raw[i:j])
+        i = j
+
+    cleaned_tail = "".join(keep_chunks).strip()
+    base = _normalize_selector(f"{anc_prefix} {cleaned_tail}".strip()) if anc_prefix else _normalize_selector(cleaned_tail)
+
+    if has_not_fv and not has_fv:
+        return [("focus_not_fv", base)]
+    if has_fv:
+        return [("focus_visible", base)]
+    if has_focus:
+        return [("focus", base)]
+    return []
 
 
 def _expand_inline_hex(raw_val: str) -> str | None:
@@ -924,7 +1372,7 @@ class BeautifulSoupHtmlAccessibilityAuditor:
         Returns:
             ``HtmlAuditReport`` 实例。
         """
-        raw_stripped = _RAW_STRIP_RE.sub("", html)
+        has_explicit_html, has_explicit_head = _find_explicit_root_tags(html)
         soup = BeautifulSoup(html, "lxml")
 
         # 单遍迭代前序 DFS：同步预建全部 6 项 O(N) 索引，零递归栈风险
@@ -957,7 +1405,14 @@ class BeautifulSoupHtmlAccessibilityAuditor:
                 if for_id:
                     label_for_map.setdefault(for_id, []).append(node)
 
-            if current_table_id is not None and (name == "th" or _effective_role(node) in _HEADER_ROLES):
+            # 排除隐藏或展示角色的伪表头单元格
+            eff_role = _effective_role(node)
+            if (
+                current_table_id is not None
+                and not is_hidden
+                and eff_role not in _PRESENTATION_ROLES
+                and (name == "th" or eff_role in _HEADER_ROLES)
+            ):
                 tables_with_header.add(current_table_id)
 
             next_table_id = tag_id if name == "table" else current_table_id
@@ -970,13 +1425,13 @@ class BeautifulSoupHtmlAccessibilityAuditor:
         applicable: set[str] = set()
         issues: list[HtmlAuditIssue] = []
 
-        self._check_html_lang(soup, raw_stripped, applicable, issues)
-        self._check_page_title(soup, raw_stripped, applicable, issues)
+        self._check_html_lang(soup, has_explicit_html, applicable, issues)
+        self._check_page_title(soup, has_explicit_head, applicable, issues)
         self._check_img_alt(all_tags, id_map, hidden_tag_ids, applicable, issues)
         self._check_form_labels(all_tags, id_map, label_for_map, hidden_tag_ids, applicable, issues)
         self._check_interactive_names(all_tags, id_map, applicable, issues)
-        self._check_heading_order(all_tags, id_map, applicable, issues)
-        self._check_table_headers(all_tags, tables_with_header, applicable, issues)
+        self._check_heading_order(all_tags, id_map, hidden_tag_ids, applicable, issues)
+        self._check_table_headers(all_tags, tables_with_header, hidden_tag_ids, applicable, issues)
         self._check_focus_outline(all_tags, applicable, issues)
         self._check_inline_contrast(all_tags, level, applicable, issues)
         self._check_skip_link(all_tags, id_map, doc_order, hidden_tag_ids, applicable, issues)
@@ -1003,13 +1458,13 @@ class BeautifulSoupHtmlAccessibilityAuditor:
     def _check_html_lang(
         self,
         soup: BeautifulSoup,
-        raw_stripped: str,
+        has_explicit_html: bool,
         applicable: set[str],
         issues: list[HtmlAuditIssue],
     ) -> None:
         """规则 1：显式 <html> 必须声明合法 RFC 5646 BCP 47 lang 属性。"""
         rule_id = "wcag-3.1.1-html-lang"
-        if _RAW_HTML_TAG_RE.search(raw_stripped) is None:
+        if not has_explicit_html:
             return
         applicable.add(rule_id)
         html_tag = soup.find("html")
@@ -1038,13 +1493,13 @@ class BeautifulSoupHtmlAccessibilityAuditor:
     def _check_page_title(
         self,
         soup: BeautifulSoup,
-        raw_stripped: str,
+        has_explicit_head: bool,
         applicable: set[str],
         issues: list[HtmlAuditIssue],
     ) -> None:
         """规则 2：显式 <head> 内必须包含非空 <title>。"""
         rule_id = "wcag-2.4.2-page-title"
-        if _RAW_HEAD_TAG_RE.search(raw_stripped) is None:
+        if not has_explicit_head:
             return
         applicable.add(rule_id)
         head_tag = soup.find("head")
@@ -1079,13 +1534,11 @@ class BeautifulSoupHtmlAccessibilityAuditor:
             return
         applicable.add(rule_id)
         for img in imgs:
-            # 步骤 1：首有效角色为 presentation/none 或处于 aria-hidden 祖先链内豁免
             if _effective_role(img) in _PRESENTATION_ROLES or id(img) in hidden_tag_ids:
                 continue
             alt = _attr_str(img, "alt")
             title = (_attr_str(img, "title") or "").strip()
             if alt is not None:
-                # 步骤 2：alt="" 且含非空 title（违反 H67/F38）
                 if alt == "" and title:
                     issues.append(
                         HtmlAuditIssue(
@@ -1098,10 +1551,8 @@ class BeautifulSoupHtmlAccessibilityAuditor:
                         )
                     )
                     continue
-                # 步骤 3：纯 alt="" 装饰图合法通过
                 if alt == "":
                     continue
-                # 步骤 4：非空 alt 通过，纯空白 alt 判 ERROR
                 if alt.strip():
                     continue
                 issues.append(
@@ -1115,7 +1566,6 @@ class BeautifulSoupHtmlAccessibilityAuditor:
                     )
                 )
                 continue
-            # 步骤 5：缺 alt 时回退查 aria-label / aria-labelledby
             aria_label = (_attr_str(img, "aria-label") or "").strip()
             if aria_label or _resolve_labelledby(img, id_map):
                 continue
@@ -1139,7 +1589,7 @@ class BeautifulSoupHtmlAccessibilityAuditor:
         applicable: set[str],
         issues: list[HtmlAuditIssue],
     ) -> None:
-        """规则 4：表单控件可访问标签校验（排除 aria-hidden label 及被包裹控件自身子树）。"""
+        """规则 4：表单控件可访问标签校验（遵循 HTML5 §4.10.4 精确 for/隐式绑定与隐藏 label 排除）。"""
         rule_id = "wcag-1.3.1-form-label"
         controls: list[Tag] = []
         for tag in all_tags:
@@ -1174,7 +1624,8 @@ class BeautifulSoupHtmlAccessibilityAuditor:
 
             has_label = False
             ctrl_id = _attr_str(ctrl, "id")
-            if ctrl_id:
+            # HTML5 §4.10.4：for 仅关联首个匹配该 ID 的元素
+            if ctrl_id and id_map.get(ctrl_id) is ctrl:
                 for lbl in label_for_map.get(ctrl_id, ()):
                     if id(lbl) in hidden_tag_ids:
                         continue
@@ -1183,9 +1634,12 @@ class BeautifulSoupHtmlAccessibilityAuditor:
                         break
             if not has_label:
                 anc_label = _closest_ancestor(ctrl, "label")
+                # HTML5 §4.10.4：带 for 属性（含 for=""）的 <label> 不隐式关联后代，无 for 时仅关联首个可标记后代
                 if (
                     anc_label is not None
+                    and not anc_label.has_attr("for")
                     and id(anc_label) not in hidden_tag_ids
+                    and _first_labelable_descendant(anc_label) is ctrl
                     and _accessible_text(anc_label, id_map, exclude_tag_ids={id(ctrl)})
                 ):
                     has_label = True
@@ -1256,12 +1710,19 @@ class BeautifulSoupHtmlAccessibilityAuditor:
         self,
         all_tags: Sequence[Tag],
         id_map: dict[str, Tag],
+        hidden_tag_ids: set[int],
         applicable: set[str],
         issues: list[HtmlAuditIssue],
     ) -> None:
-        """规则 6：标题结构校验（ACT ffd0e9 名称判定，空标题 ERROR，跳级 WARNING 不阻断通过）。"""
+        """规则 6：标题结构校验（过滤隐藏与展示角色标题，ACT ffd0e9 名称判定，空标题 ERROR，跳级 WARNING）。"""
         rule_id = "wcag-1.3.1-heading-order"
-        headings = [t for t in all_tags if t.name.lower() in ("h1", "h2", "h3", "h4", "h5", "h6")]
+        headings = [
+            t
+            for t in all_tags
+            if t.name.lower() in ("h1", "h2", "h3", "h4", "h5", "h6")
+            and id(t) not in hidden_tag_ids
+            and _effective_role(t) not in _PRESENTATION_ROLES
+        ]
         if not headings:
             return
         applicable.add(rule_id)
@@ -1301,12 +1762,17 @@ class BeautifulSoupHtmlAccessibilityAuditor:
         self,
         all_tags: Sequence[Tag],
         tables_with_header: set[int],
+        hidden_tag_ids: set[int],
         applicable: set[str],
         issues: list[HtmlAuditIssue],
     ) -> None:
-        """规则 7：单遍 O(N) 校验非展示数据表格必含直属 <th> / columnheader / rowheader。"""
+        """规则 7：单遍 O(N) 校验可见非展示数据表格必含直属可见 <th> / columnheader / rowheader。"""
         rule_id = "wcag-1.3.1-table-headers"
-        data_tables = [t for t in all_tags if t.name.lower() == "table" and _effective_role(t) not in _PRESENTATION_ROLES]
+        data_tables = [
+            t
+            for t in all_tags
+            if t.name.lower() == "table" and id(t) not in hidden_tag_ids and _effective_role(t) not in _PRESENTATION_ROLES
+        ]
         if not data_tables:
             return
         applicable.add(rule_id)
@@ -1330,7 +1796,7 @@ class BeautifulSoupHtmlAccessibilityAuditor:
         applicable: set[str],
         issues: list[HtmlAuditIssue],
     ) -> None:
-        """规则 8：焦点可见性校验（单遍 O(N) 块栈、三维 outline+!important、等长掩码与三态 focus-visible）。"""
+        """规则 8：焦点可见性校验（跨 <style> 合成键盘焦点声明流、三维 outline+!important 与复合主体分类）。"""
         rule_id = "wcag-2.4.7-focus-outline"
         style_tags = [t for t in all_tags if t.name.lower() == "style"]
         inline_nodes = [t for t in all_tags if (_attr_str(t, "style") or "").strip()]
@@ -1338,83 +1804,115 @@ class BeautifulSoupHtmlAccessibilityAuditor:
             return
         applicable.add(rule_id)
 
+        # 跨文档全部 <style> 按全局源码顺序收集所有焦点相关规则事件
+        # 事件项: (order_idx, kind, base, decls, norm_selector, style_snippet)
+        events: list[tuple[int, str, str, list[tuple[str, str, bool]], str, str]] = []
+        order_idx = 0
         for style_tag in style_tags:
-            css_text = style_tag.get_text()
-            rules = _extract_css_rules(css_text)
-            # 按源码顺序三态维护 :focus-visible 基选择器集合（抑制 / 显式恢复 / 无关声明 no-op）
-            restored_fv_bases: set[str] = set()
-            suppressed_fv_bases: set[str] = set()
-            parsed_selectors: list[tuple[str, str, bool, bool]] = []
-
-            for prelude, body in rules:
+            style_snippet = _element_snippet(style_tag)
+            for prelude, body in _extract_css_rules(style_tag.get_text()):
                 decls = _parse_declarations(body)
-                suppressed, has_alt, explicit_visible = _evaluate_focus_declarations(decls, allow_alt_styles=True)
                 for raw_sel in _split_selectors(prelude):
                     norm = _normalize_selector(raw_sel)
-                    masked = _mask_selector(norm)
-                    parsed_selectors.append((norm, masked, suppressed, has_alt))
-                    # 排除 :focus:not(:focus-visible) / :not(:focus-visible):focus
-                    if _FOCUS_NOT_FV_RE.search(masked) is not None:
-                        continue
-                    fv_match = _FOCUS_VISIBLE_RE.search(masked)
-                    if fv_match is not None:
-                        base = norm[: fv_match.start()].strip()
-                        if suppressed and not has_alt:
-                            suppressed_fv_bases.add(base)
-                            restored_fv_bases.discard(base)
-                        elif explicit_visible or has_alt:
-                            restored_fv_bases.add(base)
-                            suppressed_fv_bases.discard(base)
+                    for kind, base in _classify_focus_selector(norm):
+                        events.append((order_idx, kind, base, decls, norm, style_snippet))
+                        order_idx += 1
 
-            style_snippet = _element_snippet(style_tag)
-            for norm, masked, suppressed, has_alt in parsed_selectors:
-                if not suppressed or has_alt:
-                    continue
-                not_fv_match = _FOCUS_NOT_FV_RE.search(masked)
-                if not_fv_match is not None:
-                    base = norm[: not_fv_match.start()].strip()
-                    if base in suppressed_fv_bases or bool(suppressed_fv_bases & _GLOBAL_FOCUS_BASES):
-                        issues.append(
-                            HtmlAuditIssue(
-                                rule_id=rule_id,
-                                wcag_criterion="2.4.7",
-                                severity=AuditSeverity.ERROR,
-                                element=style_snippet,
-                                message=f"样式选择器 {norm!r} 同时禁用了对应 :focus-visible 焦点轮廓",
-                                remediation="在 :focus-visible 中恢复清晰可见的焦点环样式",
-                            )
-                        )
-                    continue
-                fv_match = _FOCUS_VISIBLE_RE.search(masked)
-                if fv_match is not None:
-                    issues.append(
-                        HtmlAuditIssue(
-                            rule_id=rule_id,
-                            wcag_criterion="2.4.7",
-                            severity=AuditSeverity.ERROR,
-                            element=style_snippet,
-                            message=f"样式选择器 {norm!r} 禁用了 :focus-visible 焦点轮廓且缺少有效替代样式",
-                            remediation="保留至少 2px 高对比度 outline 或提供可见的 box-shadow / border 替代轮廓",
-                        )
+        # 1. 按 base 聚合 :focus-visible 自身声明流，检测直接禁用 :focus-visible
+        fv_bases_order: list[str] = []
+        fv_events_by_base: dict[str, list[tuple[int, list[tuple[str, str, bool]], str, str]]] = {}
+        for ev_ord, kind, base, decls, norm, snippet in events:
+            if kind == "focus_visible":
+                if base not in fv_events_by_base:
+                    fv_bases_order.append(base)
+                    fv_events_by_base[base] = []
+                fv_events_by_base[base].append((ev_ord, decls, norm, snippet))
+
+        suppressed_fv_bases: set[str] = set()
+        for base in fv_bases_order:
+            merged_fv: list[tuple[str, str, bool]] = []
+            last_norm = ""
+            last_snippet = "<style>"
+            for _, decls, norm, snippet in fv_events_by_base[base]:
+                merged_fv.extend(decls)
+                last_norm = norm
+                last_snippet = snippet
+            suppressed, has_alt, _ = _evaluate_focus_declarations(merged_fv, allow_alt_styles=True)
+            if suppressed and not has_alt:
+                suppressed_fv_bases.add(base)
+                issues.append(
+                    HtmlAuditIssue(
+                        rule_id=rule_id,
+                        wcag_criterion="2.4.7",
+                        severity=AuditSeverity.ERROR,
+                        element=last_snippet,
+                        message=f"样式选择器 {last_norm!r} 禁用了 :focus-visible 焦点轮廓且缺少有效替代样式",
+                        remediation="保留至少 2px 高对比度 outline 或提供可见的 box-shadow / border 替代轮廓",
                     )
-                    continue
-                focus_matches = list(_FOCUS_ONLY_RE.finditer(masked))
-                if focus_matches:
-                    base = norm[: focus_matches[-1].start()].strip()
-                    has_fv_recovery = base in restored_fv_bases or bool(restored_fv_bases & _GLOBAL_FOCUS_BASES)
-                    if not has_fv_recovery:
-                        issues.append(
-                            HtmlAuditIssue(
-                                rule_id=rule_id,
-                                wcag_criterion="2.4.7",
-                                severity=AuditSeverity.ERROR,
-                                element=style_snippet,
-                                message=f"样式选择器 {norm!r} 隐藏了键盘焦点轮廓且缺少有效替代或 :focus-visible 恢复",
-                                remediation=(
-                                    "改用 :focus:not(:focus-visible) 配合 :focus-visible { outline: 2px solid #0958D9; }"
-                                ),
-                            )
-                        )
+                )
+
+        # 2. 按 base 聚合 :not(:focus-visible) 声明流，仅当同 base 或全局 :focus-visible 被抑制时报错
+        not_fv_bases_order: list[str] = []
+        not_fv_events_by_base: dict[str, list[tuple[list[tuple[str, str, bool]], str, str]]] = {}
+        for _, kind, base, decls, norm, snippet in events:
+            if kind == "focus_not_fv":
+                if base not in not_fv_events_by_base:
+                    not_fv_bases_order.append(base)
+                    not_fv_events_by_base[base] = []
+                not_fv_events_by_base[base].append((decls, norm, snippet))
+
+        for base in not_fv_bases_order:
+            merged_not_fv: list[tuple[str, str, bool]] = []
+            last_norm = ""
+            last_snippet = "<style>"
+            for decls, norm, snippet in not_fv_events_by_base[base]:
+                merged_not_fv.extend(decls)
+                last_norm = norm
+                last_snippet = snippet
+            suppressed, has_alt, _ = _evaluate_focus_declarations(merged_not_fv, allow_alt_styles=True)
+            if suppressed and not has_alt and (base in suppressed_fv_bases or bool(suppressed_fv_bases & _GLOBAL_FOCUS_BASES)):
+                issues.append(
+                    HtmlAuditIssue(
+                        rule_id=rule_id,
+                        wcag_criterion="2.4.7",
+                        severity=AuditSeverity.ERROR,
+                        element=last_snippet,
+                        message=f"样式选择器 {last_norm!r} 同时禁用了对应 :focus-visible 焦点轮廓",
+                        remediation="在 :focus-visible 中恢复清晰可见的焦点环样式",
+                    )
+                )
+
+        # 3. 对每个出现过的 :focus base 按 CSS Cascade L4 合成键盘焦点声明流（同 base :focus + 同/全局 :focus-visible）
+        focus_bases_order: list[str] = []
+        seen_focus_bases: set[str] = set()
+        for _, kind, base, _, _, _ in events:
+            if kind == "focus" and base not in seen_focus_bases:
+                seen_focus_bases.add(base)
+                focus_bases_order.append(base)
+
+        for base in focus_bases_order:
+            combined_decls: list[tuple[str, str, bool]] = []
+            last_focus_norm = ""
+            last_focus_snippet = "<style>"
+            for _, kind, ev_base, decls, norm, snippet in events:
+                if kind == "focus" and ev_base == base:
+                    combined_decls.extend(decls)
+                    last_focus_norm = norm
+                    last_focus_snippet = snippet
+                elif kind == "focus_visible" and (ev_base == base or ev_base in _GLOBAL_FOCUS_BASES):
+                    combined_decls.extend(decls)
+            suppressed, has_alt, _ = _evaluate_focus_declarations(combined_decls, allow_alt_styles=True)
+            if suppressed and not has_alt:
+                issues.append(
+                    HtmlAuditIssue(
+                        rule_id=rule_id,
+                        wcag_criterion="2.4.7",
+                        severity=AuditSeverity.ERROR,
+                        element=last_focus_snippet,
+                        message=f"样式选择器 {last_focus_norm!r} 隐藏了键盘焦点轮廓且缺少有效替代或 :focus-visible 恢复",
+                        remediation="改用 :focus:not(:focus-visible) 配合 :focus-visible { outline: 2px solid #0958D9; }",
+                    )
+                )
 
         # 内联 style 为静态常驻声明，静态 border/background/box-shadow 绝不构成焦点态变化替代
         for node in inline_nodes:
@@ -1510,21 +2008,17 @@ class BeautifulSoupHtmlAccessibilityAuditor:
             if id(link) in hidden_tag_ids:
                 continue
             link_idx = doc_order[id(link)]
-            # 条件 1：位于第一个 <main> 之前，且位于第一个 <nav> 之前或属于文档前 3 个链接
             if not (link_idx < main_idx and (link_idx < nav_idx or id(link) in top_three_ids)):
                 continue
-            # 条件 2：href="#<id>" 剥 # 后非空且不含任意空白字符（不裁剪 # 后空白）
             href = (_attr_str(link, "href") or "").strip()
             if not href.startswith("#"):
                 continue
             target_id = href[1:]
             if not target_id or any(ch.isspace() for ch in target_id):
                 continue
-            # 条件 3：目标存在于 id_map 且为 <main> 或其后代
             target = id_map.get(target_id)
             if target is None or not _is_same_or_descendant(target, first_main):
                 continue
-            # 条件 4：链接具有非空可访问名称
             acc_name = (
                 _resolve_labelledby(link, id_map)
                 or (_attr_str(link, "aria-label") or "").strip()

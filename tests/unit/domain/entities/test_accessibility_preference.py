@@ -68,6 +68,12 @@ class TestAccessibilityPreferenceEntity:
         assert p_future.created_at == future_created
         assert p_future.updated_at == future_created
 
+        # 仅 created_at 缺省、updated_at 显式给未来时刻 → created_at 实时采样且 <= updated_at
+        future_updated = datetime.now(UTC) + timedelta(hours=2)
+        p_only_upd = AccessibilityPreference(user_id=uid, updated_at=future_updated)
+        assert p_only_upd.created_at <= p_only_upd.updated_at
+        assert p_only_upd.updated_at == future_updated
+
     def test_allows_arbitrary_integer_font_scale_in_range(self) -> None:
         """font_scale_percent 允许 [100, 200] 闭区间（含 125/150/200 上界）与全部 4 种 ColorVisionMode。"""
         uid = uuid4()

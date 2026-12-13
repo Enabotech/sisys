@@ -376,6 +376,17 @@ def _get_http_status(exc: DomainError) -> int:
 #: 领域异常码的纯数字形态——占位码 1XX / 2XX / 3XX 不匹配；根类占位码 EXCEPTION_000 能匹配，
 #: 它靠下方「只取类自身定义的码、不遍历根类」的规则排除（跨层未覆写 code 的子类同样不取继承来的码）
 _SERVER_ERROR_CODE_PATTERN = re.compile(r"EXCEPTION_\d+")
+_VALID_REQUEST_ID_RE = re.compile(r"[\x21-\x7e]{1,128}")
+
+
+def _sanitize_request_id(raw: Any) -> str:
+    """按 RFC 9110 可见 ASCII 白名单校验请求追踪 ID（禁 .strip() 吞控制符，非法统一回退 unknown）。"""
+    if raw is None:
+        return "unknown"
+    raw_str = str(raw)
+    if _VALID_REQUEST_ID_RE.fullmatch(raw_str) is None:
+        return "unknown"
+    return raw_str
 
 
 def get_server_error_codes() -> frozenset[str]:
@@ -448,8 +459,12 @@ def build_domain_error_response(
                 "message": str(cause),
             }
 
+    safe_request_id = _sanitize_request_id(request_id)
     status_code = _get_http_status(exc)
-    headers: dict[str, str] = {"X-Error-Code": str(getattr(exc, "code", "EXCEPTION_999") or "EXCEPTION_999")}
+    headers: dict[str, str] = {
+        "X-Error-Code": str(getattr(exc, "code", "EXCEPTION_999") or "EXCEPTION_999"),
+        "X-Request-ID": safe_request_id,
+    }
     if status_code == status.HTTP_401_UNAUTHORIZED:
         headers["WWW-Authenticate"] = "Bearer"
     context = getattr(exc, "context", None)
@@ -462,7 +477,7 @@ def build_domain_error_response(
 
     return JSONResponse(
         status_code=status_code,
-        content={"error": error_dict, "request_id": request_id},
+        content={"error": error_dict, "request_id": safe_request_id},
         headers=headers,
     )
 
@@ -510,14 +525,9 @@ class ExceptionHandlers:
 
     @staticmethod
     def _extract_request_id(request: Request) -> str:
-        """提取并归一请求追踪 ID，拒绝空白、CRLF 与非 ASCII 字符防响应头崩溃或注入。"""
+        """提取并校验请求追踪 ID（复用共享 RFC 9110 可见 ASCII 白名单）。"""
         raw = getattr(getattr(request, "state", None), "request_id", None)
-        if raw is None:
-            return "unknown"
-        text = str(raw).strip()
-        if not text or "\r" in text or "\n" in text or not text.isascii():
-            return "unknown"
-        return text
+        return _sanitize_request_id(raw)
 
     async def _handle_exception(self, request: Request, exc: Exception) -> JSONResponse:
         """处理领域基类异常，自动映射到 HTTP 状态码
@@ -538,17 +548,18 @@ class ExceptionHandlers:
             context: dict[str, Any] = getattr(exc, "context", {}) or {}
             if context.get("locked"):
                 self._record(exc)
+                error_code = getattr(exc, "code", "EXCEPTION_205") or "EXCEPTION_205"
                 return JSONResponse(
                     status_code=status.HTTP_423_LOCKED,
                     content={
                         "error": {
-                            "code": getattr(exc, "code", "EXCEPTION_205") or "EXCEPTION_205",
+                            "code": error_code,
                             "message": "Account is locked",
                             "context": context,
                         },
                         "request_id": request_id,
                     },
-                    headers={"X-Error-Code": getattr(exc, "code", "EXCEPTION_205") or "EXCEPTION_205"},
+                    headers={"X-Error-Code": error_code, "X-Request-ID": request_id},
                 )
 
         return build_domain_error_response(exc, request_id, metrics=self._metrics)
@@ -588,7 +599,7 @@ class ExceptionHandlers:
                 },
                 "request_id": request_id,
             },
-            headers={"X-Error-Code": "EXCEPTION_201"},
+            headers={"X-Error-Code": "EXCEPTION_201", "X-Request-ID": request_id},
         )
 
     async def _handle_pydantic_error(self, request: Request, exc: Exception) -> JSONResponse:
@@ -619,7 +630,7 @@ class ExceptionHandlers:
                 },
                 "request_id": request_id,
             },
-            headers={"X-Error-Code": "EXCEPTION_201"},
+            headers={"X-Error-Code": "EXCEPTION_201", "X-Request-ID": request_id},
         )
 
     async def _handle_unexpected_error(self, request: Request, exc: Exception) -> JSONResponse:

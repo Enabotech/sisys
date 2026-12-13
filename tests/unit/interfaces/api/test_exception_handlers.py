@@ -1647,9 +1647,22 @@ class TestAccessibilityErrorConsistency:
             "request_id": "trace-acc-500",
         }
 
-    @pytest.mark.parametrize("bad_request_id", ["   ", "请求-123", "bad\r\nX-Inject: 1", 12345])
+    @pytest.mark.parametrize(
+        "bad_request_id",
+        [
+            "   ",
+            "请求-123",
+            "bad\r\nX-Inject: 1",
+            "bad\r\n",
+            "abc\x00def",
+            "a\x01b",
+            "a\x7fb",
+            "x" * 129,
+            12345,
+        ],
+    )
     def test_extract_request_id_sanitizes_invalid_headers_without_crashing_500(self, bad_request_id: object) -> None:
-        """空白、非 ASCII、含 CRLF 或非字符串 request_id 均安全归一，避免 500 兜底二次崩溃。"""
+        """空白、非 ASCII、控制字符、尾随换行、超长与非字符串 request_id 均按 RFC 9110 白名单归一，避免崩溃或注入。"""
         app = FastAPI()
         register_exception_handlers(app)
 
@@ -1664,6 +1677,18 @@ class TestAccessibilityErrorConsistency:
         expected_id = "12345" if bad_request_id == 12345 else "unknown"
         assert resp.headers.get("x-request-id") == expected_id
         assert resp.json()["request_id"] == expected_id
+
+    def test_build_domain_error_response_sanitizes_request_id_and_emits_x_request_id_header(self) -> None:
+        """直调 build_domain_error_response 对非法 request_id 同源清洗，且全出口附带 X-Request-ID 响应头。"""
+        from src.domain.exceptions import ValidationError as DomainValidationError
+        from src.interfaces.api.exception_handlers import build_domain_error_response
+
+        resp_bad = build_domain_error_response(DomainValidationError("bad"), "bad\x00id")
+        assert resp_bad.headers.get("x-request-id") == "unknown"
+        assert resp_bad.headers.get("x-error-code") == "EXCEPTION_201"
+
+        resp_ok = build_domain_error_response(DomainValidationError("ok"), "trace-75-ok")
+        assert resp_ok.headers.get("x-request-id") == "trace-75-ok"
 
 
 # ---------------------------------------------------------------------------
