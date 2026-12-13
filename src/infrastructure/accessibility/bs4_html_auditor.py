@@ -44,6 +44,7 @@ _BCP47_RE = re.compile(
     r"(?:-[Xx](?:-[A-Za-z0-9]{1,8})+)?|[Xx](?:-[A-Za-z0-9]{1,8})+)"
 )
 _AT_KEYWORD_RE = re.compile(r"^@[a-z-]+")
+_PRINT_ONLY_MEDIA_RE = re.compile(r"^(?:only\s+)?print(?:\s+and\b|\s*$)")
 _ZERO_LENGTH_TOKEN_RE = re.compile(r"^[+-]?0(?:\.0+)?(?:px|em|rem|pt|pc|in|cm|mm|vw|vh|vmin|vmax|ch|ex|%)?$", re.IGNORECASE)
 _LENGTH_TOKEN_RE = re.compile(
     r"^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:px|em|rem|pt|pc|in|cm|mm|vw|vh|vmin|vmax|ch|ex|%)?$",
@@ -1089,6 +1090,15 @@ def _evaluate_focus_declarations(
     )
 
 
+def _is_print_only_media(prelude: str) -> bool:
+    """判断 ``@media`` 前导是否纯打印媒体查询（所有顶层逗号子查询均为 ``[only ]print``，非屏幕样式）。"""
+    query_list = prelude.lower()[len("@media") :].strip()
+    if not query_list:
+        return False
+    queries = [q.strip() for q in _split_top_level(query_list, sep=",") if q.strip()]
+    return bool(queries) and all(_PRINT_ONLY_MEDIA_RE.match(q) is not None for q in queries)
+
+
 def _extract_css_rules(css_text: str) -> list[tuple[str, str]]:
     """严格单遍 O(N) CSS Syntax L3 词法+三态显式块栈（支持无引号 url() 与 EOF 自动闭合）。"""
     n = len(css_text)
@@ -1182,7 +1192,7 @@ def _extract_css_rules(css_text: str) -> list[tuple[str, str]]:
                 if prelude.startswith("@"):
                     at_match = _AT_KEYWORD_RE.match(prelude.lower())
                     at_head = at_match.group(0) if at_match is not None else ""
-                    if at_head in _GROUP_AT_RULES:
+                    if at_head in _GROUP_AT_RULES and not (at_head == "@media" and _is_print_only_media(prelude)):
                         stack.append(("group", prelude, [], 0))
                     else:
                         stack.append(("opaque", prelude, [], 0))

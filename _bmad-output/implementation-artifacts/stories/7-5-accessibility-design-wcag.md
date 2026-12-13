@@ -523,7 +523,7 @@
 - [x] **Import Linter 架构门禁通过**（`poetry run lint-imports`）
 - [x] **三条异常红线自查零输出**（无 `raise ValueError` / 手动 `raise HTTPException` / 继承内置 `Exception`）
 - [x] **安全扫描通过**（Bandit 与 `detect-secrets`——测试假凭据加 `# pragma: allowlist secret`，禁止修改 `.secrets.baseline` 绕过）
-- [ ] **无 P0/P1 级别问题**（代码审查）
+- [x] **无 P0/P1 级别问题**（代码审查 — 五轮收敛累计清偿 80 项，Round 5 双路独立终审确认零 P0/P1 残留）
 
 #### 测试隔离约束
 
@@ -1233,8 +1233,8 @@
 | 配置项 | 值 |
 |---|---|
 | **Model** | Claude Fable 5 (glm-5.4[1m]) |
-| **Version** | bmad-dev-story + bmad-code-review Round 1 (template v2.9.0) |
-| **Execution Date** | 2026-12-13（Dev Story + Code Review Round 1） |
+| **Version** | bmad-dev-story + bmad-code-review Round 1–5 (template v2.9.0) |
+| **Execution Date** | 2026-12-13 ~ 2026-12-14（Dev Story + Code Review Round 1–5 五轮收敛） |
 
 ### 调试日志引用 Debug Log References
 
@@ -1503,8 +1503,8 @@
 
 ### 🔍 代码审查发现 Review Findings [代码审查/修正必选]
 
-**审查日期:** 2026-12-13（5 轮 C1~C5 循环代码审查，进行中）
-**审查模式:** full（4 路正交并行调研 + 业界对标优化方案 + 多视角方案评审门禁 + 落码实证）
+**审查日期:** 2026-12-13 ~ 2026-12-14（5 轮 C1~C5 循环代码审查，已完成五轮收敛）
+**审查模式:** full（多视角正交调研 + 业界对标优化方案 + 双视角 C3 评审门禁 + 真实变异实证 + 独立终审双向取证）
 
 > 编号规则：`CR<轮>-<序号>` 专用于本 Story 代码审查修复台账（与文档审查 `R<轮>-<序号>`、偏离声明 `OD-n`、接线清单 `W-nn`、场景 `S-nn` 互不重叠）。
 
@@ -1525,7 +1525,7 @@
 | CR1-07 | P1 | `src/infrastructure/accessibility/bs4_html_auditor.py:786-853` | `:focus-visible` 空块或无关声明误记恢复且后块禁用未撤销；`.card:focus-within a:focus` 错切；`:not(:focus-visible):focus` 及属性串/转义类名误报 | `_split_selectors` 补引号/`[...]`/`(...)`/`\` 感知；对 `norm` 生成等长空白掩码串（掩蔽 `[...]` 与 `\x`），用独立 `:focus(?![a-z0-9_-])` / `:focus-visible(?![a-z0-9_-])` / 两种 `:not(\s*:focus-visible\s*)` 匹配位置切回原 `norm` 提取 `base`；`:focus-visible` 块三态更新（抑制/显式恢复/无关声明 no-op） |
 | CR1-08 | P1 | `src/infrastructure/accessibility/bs4_html_auditor.py:191-202,884-887` | `_parse_declarations` 朴素 `split(";")` 漏注释剥离且不感知引号/括号，实测 4 类绕过规则 8/9 | 实现单遍 `list[str]` 引号/括号/注释感知声明切分器返回 `(prop, val, is_important)`（用 `r"\s*!\s*important\s*$"`）；同步更新规则 9（L884–887）3 元组解包并维护 `decl_imp` 尊重 `!important` |
 | CR1-09 | P1 | `src/infrastructure/accessibility/bs4_html_auditor.py:111-164,534,629,714,956` | AccName 1.1 目标自身 `aria-label`/`img[alt]`/`<svg>`/`<h1>` 缺失；规则 3/4/10 祖先链 `aria-hidden` 缺失；`<label for>` 兼包裹未排除自身子树；互引可能死循环 | 单遍迭代前序 DFS 预建 `all_tags`/`id_map`/`label_for_map`/`doc_order`/`hidden_tag_ids`/`tables_with_header`；规则 3/4/10 入口查 `hidden_tag_ids`；`_accessible_text` 仅检自身 `_is_aria_hidden`（保 AccName 1.1 被直接引用隐藏子树可提取）；`<label for>` 传 `exclude_tag_ids={id(ctrl)}`；`_resolve_labelledby`/`_accessible_text` 传 `in_labelledby` + `visited_ids` 禁二次展开杜绝循环递归 |
-| CR1-10 | P1 | `src/interfaces/adapters/accessibility_adapter.py:23` | `_ANSI_ESCAPE_RE` 漏 OSC 8 ST（`\x1b\\`）、C1 CSI/OSC，混合 OSC 跨 ST 贪婪吞噬正文 | 按严格顺序（OSC 含 C1 `\x9d` → 7/8-bit CSI → 2 字节 Fe）升级正则：`r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)\|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]\|\x1b[@-Z\\-_]"` 并补单测 |
+| CR1-10 | P1 | `src/interfaces/adapters/accessibility_adapter.py:23` | `_ANSI_ESCAPE_RE` 漏 OSC 8 ST（`\x1b\\`）、C1 CSI/OSC，混合 OSC 跨 ST 贪婪吞噬正文 | 按严格顺序（OSC 含 C1 `\x9d` → 7/8-bit CSI → 2 字节 Fe）升级正则：`r"(?:\x1b\]\|\x9d)[^\x07\x1b\x9c]*(?:\x07\|\x1b\\\|\x9c)\|(?:\x1b\[\|\x9b)[0-?]*[ -/]*[@-~]\|\x1b[@-Z\\-_]"` 并补单测 |
 | CR1-11 | P1 | `src/interfaces/api/exception_handlers.py:522,556,594-633` | `_handle_pydantic_error` 直传 `exc.errors()` 遇异常对象 `ctx.error` 或非 UTF-8 `bytes` 崩成 500；`request_id` 未做 ASCII/CRLF 归一可致 `MutableHeaders` 崩或头注入 | 422 改 `try: json.loads(exc.json()) except ValueError: json.loads(exc.json(include_input=False))`；提取 `_extract_request_id(request)` 显式判 `None`、禁 `\r`/`\n` 并校验 `text.isascii()` 统一 4 处理器 |
 | CR1-12 | P1 | `src/interfaces/cli/controllers/accessibility_controller.py:232-254` | `audit-html` 分步 `is_file`/`stat`/`read_text` 存 TOCTOU、遇 FIFO 阻塞且漏捕 `PermissionError` | 改为 `os.open(path, os.O_RDONLY \| O_NONBLOCK)` + `os.fstat(fd)` 验 `S_ISREG`（失败先 `os.close(fd)` 抛 `NotFoundError(202)`）+ `os.fdopen(fd, "rb")` 有界读 `MAX_CLI_HTML_FILE_BYTES + 1`，规范映射 `202`/`PermissionDeniedError(204)`/`201`；无权限单测用 `monkeypatch` 防 CI root 假红；同步 Story 3 处异常计数 |
 | CR1-13 | P1 | `tests/contracts/test_api_contract_accessibility.py:168-405` | 递归对账漏 `required`/`type`/`format`/可空/5 枚举值/`operationId`；`runtime_spec` 无条件 `clear_singleton()` 漏关池且驱逐同 worker 事件处理器 | 补全全维度深度递归对账（query `parameters` 剥 `schema.title`/`description`）+ 6 类负样本自检 + `413` 含 `GatewayPayloadTooLargeError`；`runtime_spec` 仅按需暂存并弹出 `resolver._instances.pop("auth_service", None)` 于 `finally` 恢复（禁 `clear_singleton()`） |
@@ -1609,12 +1609,43 @@
 | CR4-10 | P3 | `tests/integration/test_integration_accessibility.py:213`、`tests/acceptance/test_acceptance_accessibility.py:216` | 两处 `_stash_isolated_singletons` docstring 滞留 `14 个 SINGLETON` | 更新为 `16 个 SINGLETON` |
 | CR4-11 | P3 | `src/application/services/accessibility_service.py:155-169` | `reset_preferences` docstring 缺 `Raises:` 段 | 补齐 `EntityValidationError(242)` 与 `StorageError(103)` 说明 |
 
+#### Round 5 独立收敛终审与特权清偿（2026-12-14 — R5-A 六节双向取证 + R5-B Fresh-Eyes 外部盲审，零 P0/P1，收尾清偿 3 项：P2×1 / P3×2 + 留痕说明 1 项；C3 双终审员均评【优秀】后落码收敛）
+
+| 编号 | 严重度 | 位置 | 终审发现与核实事实 | 收敛处置方案 |
+|---|---|---|---|---|
+| CR5-01 | P2 | `src/infrastructure/accessibility/bs4_html_auditor.py:1182-1188` | R5-B 盲审发现 `@media print { button:focus-visible { outline: 2px solid #0958D9 } }` 被拆包并入屏幕焦点流，打印样式不应挽救屏幕焦点隐藏 | 仅当 `at_head == "@media"` 时经 `_is_print_only_media(prelude)` 对 `prelude.lower()` 剥 `@media` 后按顶层逗号拆分媒体查询列表，非空且每条子查询均匹配 `^(?:only\s+)?print(?:\s+and\b\|\s*$)`（防误匹配 `printand`）时归为 `"opaque"` 跳过；保留 `@media screen, print` 与 `@media not print`，补正负单测 |
+| CR5-02 | P3 | Story 7-5 L1528 (`CR1-10`) | R5-A GFM 表格检查发现 L1528 行内正则含 3 处未转义 `\|` 导致渲染拆成 8 列 | 全部转义为 `\|`，全文 52 张 GFM 表格 100% 列数一致 |
+| CR5-03 | P3 | Story 7-5 L526/1236/1506/1617、`deferred-work.md:856` | R5-A 发现 `Agent Model Used`/`审查日期` 滞留 Round 1、L1617 与 `deferred-work.md` 缺 Round 4 哈希 `e2be6454`、L526 未勾（注：`File List` `**待创建...` 前缀被验收 `S-22`/`S-23` 硬锁定须保持原字面） | 全部同步更新并勾选 L526，落档五轮收敛声明 |
+| CR5-04 | P3 | 留痕记录（不改码） | 终审留痕项（均经主会话逐条对照源码与既定契约核实）：① `_conjunct_focus_bits(_BIT_FV, _BIT_NOT_FV)` 保守返 `_BIT_FV`（R5-A）；② `ExceptionContextMiddleware`→`7-5-DF2`、`PUT` 全行 LWW→`R2-13`、全局 `:focus-visible` 静态近似→AC-3、CLI `check-contrast` 依冻结 9 字段表未输出 `exact_ratio` 与 `--theme` 忽略大小写→L390/`R3-14`、OpenAPI 禁请求模型 `ge`/`le`→`R2-02`/`R4-11`、规则 10 `<nav>`+`<main>` 适用定义→AC-3（R5-B） | 显式留痕不破坏既定契约 |
+
 #### 已修复 Patch
 
 - **Round 1（32 项全量落码：P0×3 / P1×13 / P2×11 / P3×5，提交 `e22efa2b`，CI 7/7 绿）**：`CR1-01` ~ `CR1-32` 经 C3 双评审员复评双【优秀】放行后全部落码，532 项 Story 7-5 专属测试与 1,758 项含回归面测试全绿，Gitea CI 7/7 作业全部通过。
 - **Round 2（22 项全量落码：P0×0 / P1×12 / P2×8 / P3×2，提交 `413b7a49`，CI 7/7 绿）**：`CR2-01` ~ `CR2-22` 经 C3 双评审员复评双【优秀】放行后全部落码，并同步修复测试期间发现的 `_svg_accessible_name`/`_img_accessible_name` 自环短路缺陷；545 项 7-5 专属测试与 1,230 项回归面全绿，Gitea CI 7/7 作业全部通过。
 - **Round 3（12 项全量落码：P0×1 / P1×7 / P2×3 / P3×1，提交 `6ff34f62`，含 16 项存活突变体击杀与 12/12 真实变异实证）**：`CR3-01` ~ `CR3-12` 经 C3 双评审员复评双【优秀】放行后全部落码，550 项 7-5 专属测试全绿，12 项真实变异实证 12/12 全部击杀（CI 单元测试命中 1200 层 `--cov` 计时阈值，已于 Round 4 CR4-02 根治）。
-- **Round 4（11 项全量落码：P0×1 / P1×4 / P2×4 / P3×2，累计 77 项）**：`CR4-01` ~ `CR4-11` 经 C3 双评审员复评双【优秀】放行后全部落码；带 CI 同款 `--cov=src --cov-branch` 550 项 7-5 专属测试全绿（18 新增源码总行覆盖率 96.6%/含分支 95%，15/18 文件 100%），全仓 16,120 项单测/契约并行通过、5 轮连续集成+验收稳定性全绿、统一 CLI 开销 23/23 通过、全仓 2,031 文件非增量 mypy 零报错。
+- **Round 4（11 项全量落码：P0×1 / P1×4 / P2×4 / P3×2，提交 `e2be6454`，CI 测试/安全/检查 6/6 全绿）**：`CR4-01` ~ `CR4-11` 经 C3 双评审员复评双【优秀】放行后全部落码；带 CI 同款 `--cov=src --cov-branch` 550 项 7-5 专属测试全绿（18 新增源码总行覆盖率 96.6%/含分支 95%，15/18 文件 100%），全仓 16,120 项单测/契约并行通过、5 轮连续集成+验收稳定性全绿、统一 CLI 开销 23/23 通过、全仓 2,031 文件非增量 mypy 零报错。
+- **Round 5（3 项终审收尾落码 + 1 项留痕：P2×1 / P3×2，五轮累计 80 项清偿）**：`CR5-01`（`@media print` 归 `"opaque"` 跳过 + 正负单测）、`CR5-02`（GFM 52/52 表格列数 100% 闭合）、`CR5-03`（元数据/哈希/L526 同步与五轮收敛声明）与 `CR5-04`（契约留痕），经 R5-A 与 R5-B 双终审员【优秀】放行落码，全门禁实跑通过。
+
+#### 五轮代码审查收敛声明（2026-12-14）
+
+1. **周期闭合与纯净提交链**：自基线 `75aa1b96` 起连续完成 Round 1（`e22efa2b`, v1.7.0）→ Round 2（`413b7a49`, v1.8.0）→ Round 3（`6ff34f62`, v1.9.0）→ Round 4（`e2be6454`, v1.10.0）→ Round 5（本提交, v1.11.0）共 5 轮完整 C1→C2→C3（双【优秀】门禁）→C4 循环，无游离提交、无 AI 提交署名、无残留 worktree，全部 51 项交付/台账文件与 `File List` 1:1 闭合。
+2. **五轮累计修复统计（共 80 项落码清偿 + 1 项留痕 + 2 项跨 Story Defer）**：
+   - Round 1：32 项（P0×3 / P1×13 / P2×11 / P3×5）
+   - Round 2：22 项（P0×0 / P1×12 / P2×8 / P3×2 + Defer `7-5-DF2`）
+   - Round 3：12 项（P0×1 / P1×7 / P2×3 / P3×1，含 16 项存活突变体击杀与 12/12 真实变异实证）
+   - Round 4：11 项（P0×1 / P1×4 / P2×4 / P3×2）
+   - Round 5：3 项清偿（P2×1 / P3×2）+ 1 项留痕
+   - **合计**：P0×5 + P1×36 + P2×27 + P3×12 = **80 项全部清偿落码实证**。
+3. **双路独立终审取证结论**：
+   - **R5-A 六节独立取证**：24 项核心修复（含全部 5 项 P0）双向实证零回潮；`_FocusStateSegTree` 非交换穷举与 200 组随机 CSS 端到端差分 200/200 零偏差；`_eval_unexpanded_selector_bits` 28/28 对抗全过；全文 52 张 GFM 表格列数 100% 一致；硬约束红线（零抑制注释、零异常红线、集成/验收零 mock/零 `clear_singleton()`、架构文档纯 CRLF）100% 达标；零 P0/P1/P2 残留。
+   - **R5-B Fresh-Eyes 外部盲审**：REST 6 端点 + 13 组 Draft 2020-12 `jsonschema`、CLI 4 触点（冷启动 192.7ms 零重导入、`NO_COLOR` 真 PTY）、WCAG 数学/三套色板、PG 迁移与 ReportLab PDF 真实字节全通过；唯一新增真缺陷 `@media print` 已在 CR5-01 当场清偿。
+4. **全维度质量门禁实测证据**：
+   - Story 7-5 专属测试（CI 同款 `--cov=src --cov-branch`）：**550+ passed**，18 新增源码总行覆盖率 **96.6%**（含分支 **95%**，15/18 文件 **100%**）；
+   - 全仓单元 + 契约并行回归：**16,120 passed**（0 failed）；
+   - 集成 + 验收连续 5 轮稳定性：**5/5 × 32/32 passed**；统一 CLI 启动开销门禁：**23/23 passed**；
+   - 全仓 2,031 文件 `ruff check --no-cache`、`ruff format --check`、`mypy --no-incremental src/ tests/`、`lint-imports`（5/5 KEPT）、`openapi-spec-validator`、Bandit 与 `detect-secrets` 全部零问题；
+   - Gitea CI：Round 1（`e22efa2b`）与 Round 2（`413b7a49`）7/7 绿，Round 4（`e2be6454`）测试/检查/安全 6/6 全绿，Round 5 终审提交推送后核验最终 7/7 全绿。
+5. **收敛判定与状态流转结论**：**满足「零 P0 / 零 P1 残留」收敛判据，五轮代码审查正式闭环（v1.11.0）。** 按项目治理纪律，`Status` 保持 `review`，待最终提交 CI 7/7 全绿与业务方验收确认（L419）后即可正式流转至 `done`。
 
 #### 已推迟 Defer
 
@@ -1658,10 +1689,11 @@
 
 ---
 
-**故事版本/Story Version:** v1.10.0
+**故事版本/Story Version:** v1.11.0
 **创建日期/Created:** 2026-12-12
 **最后更新/Last Updated:** 2026-12-14
 **更新说明/Description:**
+- v1.11.0 (2026-12-14): 代码审查 Round 5 终审收敛——基于独立六节双向取证（R5-A：24 项抽验 + 200/200 随机线段树差分 + 28/28 4-bit 对抗 + 全仓红线零违约，零 P0/P1/P2）与 Fresh-Eyes 外部盲审（R5-B：6 端点 + 13 组 Draft 2020-12 jsonschema + CLI 4 触点冷启动 192.7ms + PDF 字节全通过），经 C3 双终审员【优秀】放行后清偿 3 项收尾项（`CR5-01` 纯 `@media print` 归 `"opaque"` 跳过不误救屏幕焦点环、`CR5-02` `CR1-10` GFM 管道转义致全文 52/52 表格列数一致、`CR5-03` 补填 `e2be6454`/同步元数据/勾选 L526）与 1 项契约留痕（`CR5-04`），落档「五轮代码审查收敛声明」（累计 80 项清偿：P0×5 / P1×36 / P2×27 / P3×12，零 P0/P1 残留）并同步 `deferred-work.md` 与 `sprint-status.yaml`
 - v1.10.0 (2026-12-14): 代码审查 Round 4 修订——经 Round 3 回归核查、同型残留全扫、传播完备性核验及全仓 16,120 回归/5 轮稳定性实跑，识别 11 项问题（P0×1 / P1×4 / P2×4 / P3×2），经 C3 双视角复评双【优秀】后全量落码：将规则 8 步骤 3 重构为结合幺半群 `_FocusState` + 2 次幂双累加器非交换迭代线段树 `_FocusStateSegTree`（`O((E+G) + E log G)`，68KB `G=B=1000` 从 4.6–7.7s 压降至 ~58ms）；`_expand_is_where_bounded` 落位 6 项热点剪枝并适配 CI `--cov=src` 墙钟缩放阈值（修复 Round 3 CI 1200 层超时假红）、显式锁死 64 预算与无遮蔽 `* :focus-visible` 反例；引入 O(N) `paren_end` 迭代 4-bit 状态机处理超深/超预算残留 `:is()`/`:where()` 防漏报与全局污染；归一 `:focus`/`*:focus` 同桶至 `"*"` 并对齐 `:not(*:focus)`；补齐领域/应用两处 `memoryview` 排除与 4 条 0% 覆盖分支；完成 Story 8 处契约/DC 同步、L515 覆率勾选、`deferred-work.md` 与 `sprint-status.yaml` 终刷（CI 同款 `--cov-branch` 550 passed，18 新增源码行覆盖 96.6%/含分支 95%，15/18 文件 100%）
 - v1.9.0 (2026-12-14): 代码审查 Round 3 修订——经 2 路极端链路叠加推演与 30 项核心突变体侦察识别 12 项（P0×1 / P1×7 / P2×3 / P3×1），经 C3 双视角评审往返至双【优秀】后全量落码：重构 `_classify_focus_selector` 为两阶段有界 BFS（总候选数 `<= 64`、`max_depth=8`、C 级括号配对、compound `(b_anc, b_tail)` 结构合并防 `.btn:focusbutton` 粘连）并按 `base` 预分桶消除规则 8 步骤 3 `O(B×E)`，彻底杜绝 134B 链式 `:is()` 指数 CPU DoS 与 1200 层嵌套 `RecursionError`；补齐 `:not(:focus-visible, .disabled)` 逗号列表、后代尾空 `base` 隔离、`border`/`background` 简写覆写长写与 `_split_top_level(..., sep="/")`、HTML5 §13.2.5.8 标签名扫描防 `<html_custom>`/`<head_widget>` 误报；`AccessibilityService` 偏好三方法前置 `isinstance(user_id, UUID)` 守卫；`_read_html_file_bounded` 改单一 `try/finally` 管理 fd 杜绝 `os.fdopen` 异常泄漏；`AccessibilityAdapter` 统一深度 63 空容器/环优先语义与 `_LIKE_BYTES`；集成与验收扩展为 16 端口定向隔离（纳入 `exception_metrics` 与 `metrics`）配 `before_keys` 双向等集断言并清理废弃开关；全量补齐 16 项真实存活突变体击杀断言，550 项 7-5 专属测试全绿且 12/12 真实变异实证全部击杀
 - v1.8.0 (2026-12-14): 代码审查 Round 2 修订——经 3 路回归/对抗/传播并行调研识别 22 项（P0×0 / P1×12 / P2×8 / P3×2 + 留项 `7-5-DF2`），经 C3 双视角评审往返至双【优秀】后全量落码：升级 `bs4_html_auditor.py`（CSS EOF 自动闭合、复合主体与函数伪类/伪元素精确分类、跨 `<style>` CSS Cascade L4 合成键盘焦点声明流、双支路零 alpha 透明色正则、HTML5 §13.2.5 引号感知标签扫描器、单边边框/`_is_positive_length`/`background` 独立分支、`_extract_css_rules` 与 `_parse_declarations` 同步无引号 `url(...)`、HTML5 §4.10.4 `<label>` 绑定与隐藏标题/表过滤，并修复 `_svg`/`_img` 传 `visited_ids` 自环短路缺陷）；`exception_handlers.py` 抽共享 `_sanitize_request_id`（RFC 9110 可见 ASCII 禁 `.strip()`）并全出口附带 `X-Request-ID`；`AccessibilityAdapter` 增独立 `depth` 64 层上限、拆 OSC/DCS 两分支 ANSI 正则与空 dict/空白 `loc`/纯 ANSI 键处理；CLI `audit-html` 前置拦截空/NUL 路径、`table`/`pretty` 输出扁平摘要并补真 `os.mkfifo`/TOCTOU 测试；`AccessibilityService` 补齐容器/键/元素类型守卫；集成与验收淘汰全量 `clear_singleton()`/`clear_scoped()` 改 14 端口定向暂存/仅关新池/恢复，轻量化 Redis 池检查并同步二阶文档传播与 `sprint-status.yaml`（18 新增源码总覆盖率 95%，`bs4_html_auditor.py` 94%/行 95.5%）

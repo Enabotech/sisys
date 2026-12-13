@@ -758,12 +758,21 @@ class TestHtmlAuditorRound3AntiDosAndMutationKillers:
             f"<style>{budget_overflow_focus}{{outline:none}}</style>",
             # 残留局部 :is(...button:focus-visible...) 绝不污染全局 "*" 误救无关 a:focus
             f"<style>{deep_10_fv_local}{{outline:2px solid #0958D9}} a:focus{{outline:none}}</style>",
+            # 纯打印媒体查询 @media print 绝不能挽救屏幕焦点隐藏
+            "<style>button:focus{outline:none} @media print{button:focus-visible{outline:2px solid #0958D9}}</style>",
+            "<style>button:focus{outline:none} @MEDIA ONLY PRINT{button:focus-visible{outline:2px solid #0958D9}}</style>",
+            (
+                "<style>button:focus{outline:none} "
+                "@media print and (min-width:10cm){button:focus-visible{outline:2px solid #0958D9}}</style>"
+            ),
         ):
             res = await auditor.audit(bad_html)
             assert res.passed is False, f"应判 ERROR 但被放行: {bad_html}"
 
         # 必判 PASS 的合法场景（含全局 :focus 与 *:focus 等价覆写、前置 !important 开区间与 4-bit 负反例）
         for good_html in (
+            "<style>button:focus{outline:none} @media screen, print{button:focus-visible{outline:2px solid #0958D9}}</style>",
+            "<style>button:focus{outline:none} @media not print{button:focus-visible{outline:2px solid #0958D9}}</style>",
             "<style>button:focus:not(:focus-visible, .disabled){outline:none}</style>",
             "<style>button:not(:focus-visible, :focus){outline:none}</style>",
             "<style>button:not(*:focus){outline:none}</style>",
