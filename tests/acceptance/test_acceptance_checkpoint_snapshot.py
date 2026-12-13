@@ -1387,8 +1387,8 @@ def pre_create_zero_rows_check_then_create_cp1(context: dict[str, Any]) -> None:
 
     本场景不执行 BLM run：正交性的行为级证据由 6-2 既有验收 AC-3（市场洞察
     run 内零 CheckpointReached）零适配回归承载（Task 4.3——OD-13 勘误注记）；
-    此处断言面 = 创建前全通道计数（teardown 残局/跨场景污染的真实防线——
-    6-2 负向查询同构形态）。真实 publisher 重建（S6 同款）：互证断言面要求
+    此处断言面 = 创建前全通道计数（限定本场景 plan 归属的行——干净起点；
+    跨场景的残局由各场景 teardown 的「键计数净增 0」纪律在归属方承担）。真实 publisher 重建（S6 同款）：互证断言面要求
     创建侧落行——默认装配的 NoopPublisher 不落行，此处注入真实 publisher 后创建。
     """
     from src.application.services.checkpoint_service import CheckpointService
@@ -1429,7 +1429,13 @@ def pre_create_zero_rows_check_then_create_cp1(context: dict[str, Any]) -> None:
 
 
 def _count_checkpoint_reached_all_channels(context: dict[str, Any]) -> int:
-    """全通道计数（含 LIKE market 转义下划线——与 6-2 负向查询同构）。"""
+    """本场景 plan 归属的 CheckpointReached 落行计数（全通道——归属键是 ``metadata.plan_id``）.
+
+    归属键限定场景身份：``CheckpointReached`` 的唯一发布点把 ``plan_id`` 写进 ``metadata``（OD-9），
+    LIKE 通道里属于本场景的行是它的子集。不按归属键限定的全局计数会把并行 worker 上别人的在途行
+    数进来——BLM 规划编排器在 ``market_insight_<step>`` 阶段、7-1 验收前置链以 ``stage_id="market_insight"``
+    创建检查点时都发布同类行（同表、同 5 分钟窗），CI 并行下假红。
+    """
     import sqlalchemy as sa
 
     async def _count() -> int:
@@ -1441,8 +1447,7 @@ def _count_checkpoint_reached_all_channels(context: dict[str, Any]) -> int:
                         "SELECT COUNT(*) FROM event_outbox "
                         "WHERE event_type = 'CheckpointReached' "
                         "AND created_at >= NOW() - INTERVAL '5 minutes' "
-                        "AND (payload->'metadata'->>'plan_id' = :plan_id "
-                        "OR payload->'payload'->>'phase_identifier' LIKE 'market\\_insight%')"
+                        "AND payload->'metadata'->>'plan_id' = :plan_id"
                     ),
                     {"plan_id": context["_plan_id"]},
                 )
@@ -1454,10 +1459,10 @@ def _count_checkpoint_reached_all_channels(context: dict[str, Any]) -> int:
 
 @then("创建前全通道（含 6-2 LIKE 通道）零 CheckpointReached 落行")
 def pre_create_all_channels_zero_checkpoint_reached(context: dict[str, Any]) -> None:
-    """创建前全通道零落行（残局防线——非空锚防过滤键空真；正交性证据归 6-2 资产）。"""
+    """创建前全通道零落行（本场景 plan 的干净起点——归属键非空锚防过滤键空真；正交性证据归 6-2 资产）。"""
     assert context["_pre_create_count"] == 0, (
         f"创建前 CheckpointReached 全通道计数实测={context['_pre_create_count']} 期望=0"
-        "（teardown 残局防线——run 正交性行为级证据由 6-2 既有验收承载，OD-13）"
+        "（本场景 plan 的干净起点——run 正交性行为级证据由 6-2 既有验收承载，OD-13）"
     )
 
 
@@ -1471,7 +1476,11 @@ def create_path_exactly_one_row(context: dict[str, Any]) -> None:
 
 @then("6-2 侧负向查询通道（LIKE market 转义下划线前缀）零捕获自产行")
 def like_channel_zero_self_capture(context: dict[str, Any]) -> None:
-    """LIKE market\\_insight% 通道零捕获（创建侧 CP-1 值域不落通道——R6-6）。"""
+    """LIKE market\\_insight% 通道零捕获**自产**行（创建侧 CP-1 值域不落通道——R6-6）.
+
+    只看归属本场景的行（``metadata.plan_id``）：并行 worker 上别人的 market_insight 前缀行不属于
+    「自产行」——全局计数会把它们数进来而假红。
+    """
     import sqlalchemy as sa
 
     async def _count() -> int:
@@ -1483,8 +1492,10 @@ def like_channel_zero_self_capture(context: dict[str, Any]) -> None:
                         "SELECT COUNT(*) FROM event_outbox "
                         "WHERE event_type = 'CheckpointReached' "
                         "AND created_at >= NOW() - INTERVAL '5 minutes' "
-                        "AND payload->'payload'->>'phase_identifier' LIKE 'market\\_insight%'"
+                        "AND payload->'payload'->>'phase_identifier' LIKE 'market\\_insight%' "
+                        "AND payload->'metadata'->>'plan_id' = :plan_id"
                     ),
+                    {"plan_id": context["_plan_id"]},
                 )
             ).fetchall()
         return int(rows[0][0])

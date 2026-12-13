@@ -12,6 +12,7 @@ Run with:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import yaml
@@ -200,6 +201,17 @@ def _like_pattern_underscores_escaped(pattern: str) -> bool:
     return True
 
 
+def _sql_statements(source: str) -> list[str]:
+    """抽取 ``sa.text(...)`` 的 SQL 文本（拼接相邻字符串字面量；先剔除三引号 docstring——说明文字里也会提到 SQL 片段）。"""
+    code = re.sub(r'"""[\s\S]*?"""', "", source)
+    literals = re.finditer(r'sa\.text\(\s*((?:"(?:[^"\\]|\\.)*"\s*)+)\)', code)
+    return ["".join(re.findall(r'"((?:[^"\\]|\\.)*)"', match.group(1))) for match in literals]
+
+
+#: 场景身份谓词——归属键/聚合键/事件键与绑定参数的比较（``= :x`` / ``= ANY(:x)`` / ``IN (:x)``）
+_IDENTITY_PREDICATE = re.compile(r"(?:plan_id|event_id|aggregate_id|agent_id)'?\s*(?:=|IN)\s*(?::|ANY\(:)")
+
+
 class TestCheckpointReachedLikeEscapeGuard:
     """Story 6-3 — 6.2-DF3 清偿：LIKE 转义独立守护（纯模式级断言——零 DB 依赖）。
 
@@ -234,7 +246,61 @@ class TestCheckpointReachedLikeEscapeGuard:
             assert unescaped_pattern not in content, f"{relative} 含未转义 LIKE 模式（裸下划线单字符通配符——假阳性风险）"
 
     def test_6_3_self_guard_patterns_escaped(self) -> None:
-        """6-3 自身互证查询通道同样保持转义形态（LIKE 通道无 plan_id 过滤——R6-6）。"""
+        """6-3 自身互证查询通道同样保持转义形态（LIKE 通道按归属键收窄——R6-6 的后续修订）。"""
         content = (_REPO_ROOT / "tests" / "acceptance" / "test_acceptance_checkpoint_snapshot.py").read_text(encoding="utf-8")
         assert r"LIKE 'market\\_insight%'" in content, "6-3 验收互证查询缺转义形态"
         assert "LIKE 'market_insight%'" not in content.replace("\\_insight", ""), "6-3 含未转义 LIKE 模式"
+
+    def test_zero_reached_guards_are_owner_scoped(self) -> None:
+        """零 CheckpointReached 守卫的 LIKE 通道必须紧跟归属键限定（共享 outbox 的并行隔离纪律）.
+
+        ``CheckpointReached`` 的唯一发布点把 ``plan_id`` 写进 ``metadata``；并行 worker 上别的场景
+        （BLM 规划编排器的 ``market_insight_<step>`` 检查点、7-1 前置链的 ``stage_id="market_insight"``
+        检查点）会在同表、同 5 分钟窗留下带归属键的同类行——LIKE 通道若不带归属键限定，断言会把别人
+        的在途行数进来（CI 并行假红）。LIKE 字面量之后必须紧跟 ``metadata.plan_id`` 的归属限定
+        （``= :plan_id`` 或 ``IS NULL``）。
+        """
+        like_literal = "LIKE 'market\\\\_insight%'"
+        owner_prefixes = ("ANDpayload->'metadata'->>'plan_id'=:plan_id", "ANDpayload->'metadata'->>'plan_id'ISNULL")
+        for relative in (
+            "tests/acceptance/test_acceptance_checkpoint_snapshot.py",
+            "tests/acceptance/test_acceptance_market_insight.py",
+            "tests/integration/test_integration_market_insight.py",
+        ):
+            content = (_REPO_ROOT / relative).read_text(encoding="utf-8")
+            # 只扫 SQL 字符串：先剔除三引号 docstring（说明文字里也会提到 LIKE 字面量）
+            code = re.sub(r'"""[\s\S]*?"""', "", content)
+            tails = [code[match.end() : match.end() + 160] for match in re.finditer(re.escape(like_literal), code)]
+            assert tails, f"{relative} 缺 LIKE 通道"
+            for tail in tails:
+                normalized = "".join(tail.split()).replace('"', "")
+                assert normalized.startswith(owner_prefixes), (
+                    f"{relative} 的 LIKE 通道未紧跟归属键限定（紧跟内容 {normalized[:48]!r}）——"
+                    "不带 metadata.plan_id 的全局 LIKE 计数会把并行 worker 上别人的行数进来"
+                )
+
+    def test_window_counts_carry_an_identity_predicate(self) -> None:
+        """近 5 分钟窗的事件计数语句必须带场景身份谓词（纯全局窗计数 = CI 并行假红）.
+
+        与上一用例互补：上一用例锁 LIKE 通道的归属限定（OR 形态里的全局 LIKE 支路），
+        本用例锁「整条语句不含任何身份谓词」的纯全局窗计数（如创建前零行守卫的
+        ``COUNT(*) … 5 分钟窗``）。语句数下限是 guard 的 guard——目标文件结构变化令守卫
+        覆盖面缩小时转红。
+        """
+        guard_targets = (
+            "tests/acceptance/test_acceptance_checkpoint_snapshot.py",
+            "tests/acceptance/test_acceptance_market_insight.py",
+            "tests/integration/test_integration_market_insight.py",
+            "tests/integration/test_integration_checkpoint.py",
+        )
+        checked = 0
+        for relative in guard_targets:
+            for statement in _sql_statements((_REPO_ROOT / relative).read_text(encoding="utf-8")):
+                if "COUNT(" not in statement.upper() or "INTERVAL '5 minutes'" not in statement:
+                    continue
+                checked += 1
+                assert _IDENTITY_PREDICATE.search(statement), (
+                    f"{relative} 的近 5 分钟窗计数语句缺场景身份谓词（{' '.join(statement.split())[:60]!r}）——"
+                    "纯全局窗计数会把并行 worker 上别人的在途行数进来"
+                )
+        assert checked >= 5, f"守卫覆盖的时间窗计数语句数异常（实测 {checked}）——目标文件的结构可能已变"

@@ -572,13 +572,15 @@ async def _query_outbox_by_plan(engine: Any, plan_id: str) -> list[tuple[str, st
 
 
 async def _count_checkpoint_reached_leaks(engine: Any, plan_id: str) -> int:
-    """CheckpointReached 零发布负向守卫（双通道——R1-F2）。
+    """CheckpointReached 零发布负向守卫（双通道——R1-F2；归属键收窄）。
 
-    独立查询（不动 _query_outbox_by_plan 的按 plan_id 语义）：plan_id 通道对
-    CheckpointReached 恒 NULL（事件类字段族无 plan_id），第二通道以转义 LIKE
-    捕获 phase_identifier="market_insight_*" 误发布形态（BLM 命名空间独占前缀；
-    下划线必须转义——未转义 `_` 是单字符通配符，会误命中 Epic 1 既有
-    "market-insight" 连字符形态值）。
+    独立查询（不动 _query_outbox_by_plan 的按 plan_id 语义）：通道 1 以归属键
+    ``metadata.plan_id`` 限定本次 run（CheckpointReached 的唯一发布点把 plan_id 写进
+    metadata——OD-9；事件类字段族无 ``payload.plan_id``，按它过滤恒 NULL）；通道 2 以
+    转义 LIKE 捕获 phase_identifier="market_insight_*" 误发布形态（BLM 命名空间独占
+    前缀；下划线必须转义——未转义 `_` 是单字符通配符，会误命中 Epic 1 既有
+    "market-insight" 连字符形态值），但只看无归属键的行——带归属键的 market_insight
+    前缀行属于别的场景（并行 worker 上在途时全局计数会把它们数进来）。
     """
     import sqlalchemy as sa
 
@@ -589,8 +591,9 @@ async def _count_checkpoint_reached_leaks(engine: Any, plan_id: str) -> int:
                     "SELECT COUNT(*) FROM event_outbox "
                     "WHERE event_type = 'CheckpointReached' "
                     "AND created_at >= NOW() - INTERVAL '5 minutes' "
-                    "AND (payload->'payload'->>'plan_id' = :plan_id "
-                    "OR payload->'payload'->>'phase_identifier' LIKE 'market\\_insight%')"
+                    "AND (payload->'metadata'->>'plan_id' = :plan_id "
+                    "OR (payload->'payload'->>'phase_identifier' LIKE 'market\\_insight%' "
+                    "AND payload->'metadata'->>'plan_id' IS NULL))"
                 ),
                 {"plan_id": plan_id},
             )

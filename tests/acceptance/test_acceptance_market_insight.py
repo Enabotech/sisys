@@ -1318,11 +1318,14 @@ def outbox_plan_rows_at_least_nine(context: dict[str, Any]) -> None:
 def outbox_zero_checkpoint_reached(context: dict[str, Any]) -> None:
     """负向断言：CheckpointReached 零发布（6.3 语义分立——per-step 快照≠事件）。
 
-    双通道过滤（R1-F2）：plan_id 通道对 CheckpointReached 恒 NULL（该事件类
-    字段族无 plan_id——单通道时最可能的误发布形态 phase_identifier 绕过过滤
-    器恒绿）；第二通道 LIKE 'market\\_insight%' 转义下划线（未转义 `_` 是单
-    字符通配符，会误命中 Epic 1 既有 "market-insight" 连字符形态值）捕获
-    BLM 命名空间前缀的 phase_identifier 误发布形态。
+    双通道过滤（R1-F2；归属键收窄）：通道 1 以归属键 ``metadata.plan_id`` 限定本次 run
+    （``CheckpointReached`` 的唯一发布点把 ``plan_id`` 写进 ``metadata``——OD-9；事件类
+    字段族无 ``payload.plan_id``，按它过滤恒 NULL）；通道 2 以 LIKE 'market\\_insight%'
+    转义下划线（未转义 `_` 是单字符通配符，会误命中 Epic 1 既有 "market-insight" 连字符
+    形态值）捕获 BLM 命名空间前缀的误发布形态，但**只看无归属键的行**（绕过归属键的
+    误发布）——带归属键的 market_insight 前缀行属于别的场景（BLM 规划编排器在
+    ``market_insight_<step>`` 阶段的检查点、7-1 前置链的 ``stage_id="market_insight"``
+    检查点），并行 worker 上在途时全局计数会把它们数进来（CI 假红）。
     """
     import sqlalchemy as sa
 
@@ -1335,8 +1338,9 @@ def outbox_zero_checkpoint_reached(context: dict[str, Any]) -> None:
                         "SELECT COUNT(*) FROM event_outbox "
                         "WHERE event_type = 'CheckpointReached' "
                         "AND created_at >= NOW() - INTERVAL '5 minutes' "
-                        "AND (payload->'payload'->>'plan_id' = :plan_id "
-                        "OR payload->'payload'->>'phase_identifier' LIKE 'market\\_insight%')"
+                        "AND (payload->'metadata'->>'plan_id' = :plan_id "
+                        "OR (payload->'payload'->>'phase_identifier' LIKE 'market\\_insight%' "
+                        "AND payload->'metadata'->>'plan_id' IS NULL))"
                     ),
                     {"plan_id": context["result"].plan_id},
                 )

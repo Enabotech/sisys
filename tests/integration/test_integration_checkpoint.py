@@ -447,12 +447,15 @@ class _CheckpointChain:
             await engine.dispose()
         return list(rows)
 
-    async def count_recent_events(self, event_type: str) -> int:
-        """全通道 5 分钟窗事件计数（event_type 过滤——残局防线查询）。
+    async def count_recent_events(self, event_type: str, *, plan_id: str) -> int:
+        """本场景 plan 归属的近 5 分钟窗事件计数（event_type + 归属键过滤——创建前的干净起点）.
 
-        R1 审查 FR-5：替代「按刚生成 UUID 过滤」的恒真断言——全通道窗计数
-        对 teardown 残留/跨场景污染有真实判别力（6-2 负向查询同构形态）。
-        event_type 过滤必留（防本 Story 自身的 ArchiveCreated 行误计入）。
+        归属键（``metadata.plan_id``——``CheckpointReached`` 的唯一发布点必写）限定场景身份：
+        共享 outbox 上并行 worker 的别的场景也会产出同类行（BLM 规划编排器在
+        ``market_insight_<step>`` 阶段的检查点、其它检查点创建链），跨 plan 的全局窗计数
+        会把它们的在途行数进来（CI 并行假红——6-3 验收的同型「创建前零行」断言即因此转红）。
+        event_type 过滤必留（防本 Story 自身的 ArchiveCreated 行误计入）；跨场景的残局由各场景
+        teardown 的「键计数净增 0」纪律在归属方承担。
         """
         engine = self.pg_manager.get_async_engine()
         try:
@@ -461,9 +464,10 @@ class _CheckpointChain:
                     await conn.execute(
                         sa.text(
                             "SELECT COUNT(*) FROM event_outbox "
-                            "WHERE event_type = :etype AND created_at >= NOW() - INTERVAL '5 minutes'"
+                            "WHERE event_type = :etype AND created_at >= NOW() - INTERVAL '5 minutes' "
+                            "AND payload->'metadata'->>'plan_id' = :plan_id"
                         ),
-                        {"etype": event_type},
+                        {"etype": event_type, "plan_id": plan_id},
                     )
                 ).scalar()
         finally:
@@ -669,11 +673,11 @@ async def test_scenario2_outbox_checkpoint_reached_row() -> None:
         )
         plan_id = str(uuid.uuid4())
 
-        # 创建前全通道零行（R1 审查 FR-5：原「按刚生成 UUID 过滤」恒真——改全通道
-        # 5 分钟窗计数，对 teardown 残留/跨场景污染有真实判别力；BLM run 正交性
-        # 证据由 6-2 既有验收/集成资产承载——OD-13 勘误注记）
-        pre_count = await chain.count_recent_events("CheckpointReached")
-        assert pre_count == 0, f"创建前 CheckpointReached 全通道计数实测={pre_count} 期望=0（teardown 残局防线）"
+        # 创建前本场景 plan 零行（干净起点——归属键 metadata.plan_id 限定；BLM run 正交性证据
+        # 由 6-2 既有验收/集成资产承载——OD-13 勘误注记。不按归属键限定的全通道窗计数会把并行
+        # worker 上别人的在途行数进来：CI 并行假红，见 6-3 验收同型断言的修订）
+        pre_count = await chain.count_recent_events("CheckpointReached", plan_id=plan_id)
+        assert pre_count == 0, f"创建前 CheckpointReached 全通道计数实测={pre_count} 期望=0（本场景 plan 的干净起点）"
 
         await chain.create(plan_id=plan_id, checkpoint_no="CP-1")
         await chain.commit()  # 归档行 + outbox 行（同事务）提交——独立连接可见

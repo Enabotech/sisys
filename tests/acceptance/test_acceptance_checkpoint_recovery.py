@@ -50,8 +50,9 @@ SaaS 豁免；entity_extractor 用真实规则基 RuleBasedExtractor（纯规则
 
 创建侧值域纪律（6.3-R1-DF1 互锁解除继承）：本 Story 验收的 checkpoint 创建侧
 stage_id 一律取 performance_gap（CP-1 对应值——与 checkpoint_no 编号无关，
-CP-3/CP-5/CP-8 创建同用此值；禁用 market_insight 值域——6-2 侧 LIKE 无 plan_id
-过滤通道会捕获假红）；创建侧 CheckpointReached 行照常产生（teardown 定向 DELETE
+CP-3/CP-5/CP-8 创建同用此值；禁用 market_insight 值域——原因为 6-2 侧 LIKE 通道
+会捕获假红；2026-12-13 起该通道已按归属键 metadata.plan_id 收窄，纪律保留为保守
+约定）；创建侧 CheckpointReached 行照常产生（teardown 定向 DELETE
 覆盖创建侧行——键计数净增 0 纪律）；恢复链新增发布 CheckpointRecovered（不同
 event_type 通道，与 6-2 LIKE 断言面正交）。
 
