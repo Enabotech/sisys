@@ -238,14 +238,15 @@ class TestAccessibilityTokenPaletteInvariants:
                 colors=bad_colors,
                 focus_ring_color="#000000",
             )
-        with pytest.raises(EntityValidationError):
-            AccessibilityTokenPalette(
-                theme="bad",
-                wcag_level=WcagLevel.AA,
-                colors=valid_colors,
-                focus_ring_color="#000000",
-                shortcuts=cast(Any, "invalid-str"),
-            )
+        for bad_shortcuts in ("invalid-str", b"bytes", bytearray(b"ba"), memoryview(b"")):
+            with pytest.raises(EntityValidationError):
+                AccessibilityTokenPalette(
+                    theme="bad",
+                    wcag_level=WcagLevel.AA,
+                    colors=valid_colors,
+                    focus_ring_color="#000000",
+                    shortcuts=cast(Any, bad_shortcuts),
+                )
         # 缺少必填色键与非法 focus_ring_color 均抛 EXCEPTION_242
         missing_key_colors = dict(valid_colors)
         del missing_key_colors["border_ui"]

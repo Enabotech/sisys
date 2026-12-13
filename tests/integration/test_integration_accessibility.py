@@ -210,7 +210,7 @@ _ACCESSIBILITY_ISOLATED_PORTS: tuple[str, ...] = (
 
 
 def _stash_isolated_singletons() -> dict[str, Any]:
-    """暂存受 env/连接池影响的 14 个 SINGLETON 并从 resolver 弹出（绝不关闭既有旧池、绝不触碰事件处理器）。"""
+    """暂存受 env/连接池/计数影响的 16 个 SINGLETON 并从 resolver 弹出（绝不关闭既有旧池、绝不触碰事件处理器）。"""
     from src.domain.ports.resolver import get_resolver
 
     instances: dict[str, Any] = getattr(get_resolver(), "_instances", {})

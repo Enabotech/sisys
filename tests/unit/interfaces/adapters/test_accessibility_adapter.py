@@ -217,6 +217,14 @@ class TestAccessibilityAdapter:
         assert self.adapter.format_cli_accessible(nested_empty, screen_reader=False).strip() == "无"
         assert self.adapter.format_cli_accessible(nested_empty, screen_reader=True).endswith("无")
 
+        deep_cycle_leaf: list[Any] = []
+        deep_cycle_root: list[Any] = deep_cycle_leaf
+        for _ in range(63):
+            deep_cycle_root = [deep_cycle_root]
+        deep_cycle_leaf.append(deep_cycle_root)
+        assert "循环引用" in self.adapter.format_cli_accessible(deep_cycle_root, screen_reader=False)
+        assert "循环引用" in self.adapter.format_cli_accessible(deep_cycle_root, screen_reader=True)
+
         r_bytes_loc = self.adapter.format_error_for_screen_reader(
             {
                 "error": {

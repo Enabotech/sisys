@@ -276,7 +276,7 @@ class AccessibilityTokenPalette:
         normalized_colors = {key: ColorHex(val).value for key, val in raw_colors.items()}
         normalized_focus = ColorHex(self.focus_ring_color).value
 
-        if not isinstance(self.shortcuts, Sequence) or isinstance(self.shortcuts, (str, bytes, bytearray)):
+        if not isinstance(self.shortcuts, Sequence) or isinstance(self.shortcuts, (str, bytes, bytearray, memoryview)):
             raise EntityValidationError(
                 message="设计令牌 shortcuts 必须为 KeyboardShortcutSpec 序列",
                 context={

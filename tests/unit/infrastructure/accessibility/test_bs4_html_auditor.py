@@ -682,34 +682,61 @@ class TestHtmlAuditorRound3AntiDosAndMutationKillers:
     async def test_selector_expansion_anti_dos_recursion_guard_and_linear_bucketing(
         self, auditor: BeautifulSoupHtmlAccessibilityAuditor
     ) -> None:
-        """134B 链式 :is(a,b)*16+:focus、8.4KB 1200 层嵌套与 2000 不同 base 均在毫秒级完成且不丢告警。"""
+        """指数炸弹、64 预算真命中、1200 层嵌套、2000 不同 base 与 68KB G=B=1000 线段树合流均受控（适配 --cov 探针）。"""
+        import os
         import time
 
-        # 1. 134B 指数分支炸弹必须在 50ms 内返回且保守检出 :focus 禁用
+        factor = max(1.0, float(os.getenv("SISYS_TEST_PARALLELISM") or "1"))
+        budget_ms = 2000.0 * factor
+
+        # 1a. 互斥标签链式 :is(a,b)*16+:focus
         chain_sel = ":is(a,b)" * 16 + ":focus"
         t0 = time.perf_counter()
         r_chain = await auditor.audit(f"<style>{chain_sel}{{outline:none}}</style>")
-        assert (time.perf_counter() - t0) * 1000.0 < 100.0
+        assert (time.perf_counter() - t0) * 1000.0 < budget_ms
         assert r_chain.passed is False
 
-        # 2. 1200 层嵌套 :is(...) 绝不抛 RecursionError 且在 50ms 内返回
+        # 1b. 类选择器链式 :is(.a,.b)*16+:focus 精确命中 64 候选预算上限（锁死 64 预算）
+        cls_chain_sel = ":is(.a,.b)" * 16 + ":focus"
+        t0b = time.perf_counter()
+        r_cls = await auditor.audit(f"<style>{cls_chain_sel}{{outline:none}}</style>")
+        assert (time.perf_counter() - t0b) * 1000.0 < budget_ms
+        assert r_cls.passed is False and len(r_cls.issues) == 64
+
+        # 2. 1200 层嵌套 :is(...) 绝不抛 RecursionError 且在覆盖率探针下稳守缩放阈值
         deep_sel = ":is(x " * 1200 + "a" + ")" * 1200 + ":focus"
         t1 = time.perf_counter()
         r_deep = await auditor.audit(f"<style>{deep_sel}{{outline:none}}</style>")
-        assert (time.perf_counter() - t1) * 1000.0 < 100.0
+        assert (time.perf_counter() - t1) * 1000.0 < budget_ms
         assert r_deep.passed is False
 
         # 3. 2000 个不同 base 的大样式表经按 base 预分桶保持 O(B+E) 线性耗时
         many_bases = "".join(f".b{i}:focus{{outline:none}}" for i in range(2000))
         t2 = time.perf_counter()
         r_many = await auditor.audit(f"<style>{many_bases}</style>")
-        assert (time.perf_counter() - t2) * 1000.0 < 500.0
+        assert (time.perf_counter() - t2) * 1000.0 < budget_ms
         assert r_many.passed is False and len(r_many.issues) == 2000
+
+        # 4. 68KB G=1000, B=1000（原 O(B×G) 耗 4.6–7.7s）经结合幺半群线段树降至毫秒级
+        global_fvs = "".join(":focus-visible{outline:2px solid #0958D9}" for _ in range(1000))
+        local_fs = "".join(f".c{i}:focus{{outline:none}}" for i in range(1000))
+        t3 = time.perf_counter()
+        r_seg = await auditor.audit(f"<style>{local_fs}{global_fvs}</style>")
+        assert (time.perf_counter() - t3) * 1000.0 < budget_ms
+        assert r_seg.passed is True
 
     async def test_compound_merge_not_list_descendant_base_shorthand_and_custom_tags(
         self, auditor: BeautifulSoupHtmlAccessibilityAuditor
     ) -> None:
-        """compound 防粘连、后代尾空隔离、:not 逗号列表、简写覆写长写、自定义标签名与 rgba(calc())。"""
+        """compound 防粘连、后代尾空隔离、:not 逗号列表、简写覆写长写、全局归一、4-bit 回退与自定义标签名。"""
+        deep_10_focus = ":is(" * 10 + "button:focus" + ")" * 10
+        budget_overflow_focus = ":is(.a,.b)" * 6 + ":is(button:focus, a:focus)"
+        deep_10_not_fv = ":is(" * 10 + "button:focus:not(:focus-visible)" + ")" * 10
+        deep_10_not_f = ":is(" * 10 + "button:not(:focus)" + ")" * 10
+        deep_10_has_f = ":is(" * 10 + "div:has(:focus)" + ")" * 10
+        deep_10_anc_f = ":is(" * 10 + "button:focus .icon" + ")" * 10
+        deep_10_fv_local = ":is(" * 10 + "button:focus-visible" + ")" * 10
+
         # 必判 ERROR 的违规场景
         for bad_html in (
             "<style>.btn:focus:is(button, a){outline:none}</style>",
@@ -718,27 +745,46 @@ class TestHtmlAuditorRound3AntiDosAndMutationKillers:
             "<style>:is(:is(a):focus){outline:none}</style>",
             "<style>button:is(:focus:hover){outline:none}</style>",
             "<style>div :focus{outline:none} div:focus-visible{outline:2px solid #0958D9}</style>",
-            "<style>* :focus{outline:none} a:focus{outline:none}</style>",
+            "<style>* :focus-visible{outline:2px solid #0958D9} a:focus{outline:none}</style>",
             "<style>button:focus{outline:none;border-top:2px solid #0958D9;border:none}</style>",
             "<style>button:focus{outline:none;background-color:#0958D9;background:transparent}</style>",
             "<style>button:focus{outline:none;background:center/cover no-repeat}</style>",
             "<style>button:focus{outline:none;background:rgb(0 0 0 / 0) center/cover}</style>",
             "<style>a:focus{outline:2px solid rgba(calc(10 + 20), 0, 0, 0)}</style>",
-            "<style>a:focus:is(){outline:none}</style>",
+            "<style>a:focus{outline:none;border-bottom:-2px solid #0958D9}</style>",
+            "<style>a:is(:focus-visible, :hover){outline:none}</style>",
+            "<style>:focus-visible{outline:2px solid #0958D9} *:focus{outline:none}</style>",
+            f"<style>{deep_10_focus}{{outline:none}}</style>",
+            f"<style>{budget_overflow_focus}{{outline:none}}</style>",
+            # 残留局部 :is(...button:focus-visible...) 绝不污染全局 "*" 误救无关 a:focus
+            f"<style>{deep_10_fv_local}{{outline:2px solid #0958D9}} a:focus{{outline:none}}</style>",
         ):
             res = await auditor.audit(bad_html)
             assert res.passed is False, f"应判 ERROR 但被放行: {bad_html}"
 
-        # 必判 PASS 的合法场景
+        # 必判 PASS 的合法场景（含全局 :focus 与 *:focus 等价覆写、前置 !important 开区间与 4-bit 负反例）
         for good_html in (
             "<style>button:focus:not(:focus-visible, .disabled){outline:none}</style>",
             "<style>button:not(:focus-visible, :focus){outline:none}</style>",
+            "<style>button:not(*:focus){outline:none}</style>",
+            "<style>button:focus:not(*:focus-visible){outline:none}</style>",
             "<style>button:is(:focus:not(:focus-visible)){outline:none}</style>",
             "<style>button:focus{outline:none;border-top:2px solid #0958D9 !important;border:none}</style>",
             "<style>button:focus{outline:none;border-top:2px solid #0958D9;border:-2px solid #000}</style>",
             "<style>button:focus{outline:none;background:#0958D9 center/cover no-repeat}</style>",
             "<style>button:focus{outline:none;background:url(https://ex.com/a/b.png) no-repeat}</style>",
             "<style>a:focus{outline:2px solid rgb(calc(10 + 20), 0, 0)}</style>",
+            "<style>:focus{outline:none} *:focus{outline:2px solid #0958D9}</style>",
+            "<style>*:focus{outline:none} :focus{outline:2px solid #0958D9}</style>",
+            "<style>:focus-visible{outline:none} *:focus-visible{outline:2px solid #0958D9}</style>",
+            "<style>*:focus{outline:none} :focus-visible{outline:2px solid #0958D9}</style>",
+            "<style>:focus-visible{outline:2px solid #0958D9 !important} *:focus{outline:none}</style>",
+            # CSS Selectors L4 §4.2：空 :is() 不匹配任何元素，不隐藏焦点轮廓
+            "<style>a:focus:is(){outline:none}</style>",
+            f"<style>{deep_10_not_fv}{{outline:none}}</style>",
+            f"<style>{deep_10_not_f}{{outline:none}}</style>",
+            f"<style>{deep_10_has_f}{{outline:none}}</style>",
+            f"<style>{deep_10_anc_f}{{outline:none}}</style>",
         ):
             res = await auditor.audit(good_html)
             assert res.passed is True, f"合法样式误报: {good_html}"

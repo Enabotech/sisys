@@ -179,12 +179,17 @@ class TestAccessibilityServiceTokensAndValidation:
             None,
             "abc",
             b"abc",
+            bytearray(b"ab"),
+            memoryview(b""),
+            memoryview(b"ab"),
             (ContrastPairInput("#000000", "#FFFFFF") for _ in range(2)),
             [None],
         ):
             with pytest.raises(ValidationError) as bad_exc:
                 service.validate_contrast_batch(cast(Any, bad_pairs))
             assert bad_exc.value.code == "EXCEPTION_201"
+            if isinstance(bad_pairs, memoryview):
+                assert bad_exc.value.context.get("reason") == "invalid_type"
 
         too_many = [ContrastPairInput("#000000", "#FFFFFF") for _ in range(MAX_CONTRAST_BATCH_PAIRS + 1)]
         with pytest.raises(ValidationError) as max_exc:

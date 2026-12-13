@@ -160,6 +160,10 @@ class AccessibilityService:
 
         Returns:
             默认态 ``PreferenceView(is_default=True)``。
+
+        Raises:
+            EntityValidationError: ``user_id`` 非有效 UUID 时抛出（``EXCEPTION_242``）。
+            StorageError: 底层存储故障时抛出（``EXCEPTION_103``）。
         """
         self._ensure_user_uuid(user_id)
         await self._preference_repository.delete_by_user_id(user_id)
@@ -197,7 +201,7 @@ class AccessibilityService:
             ValidationError: 序列为空或超过 ``MAX_CONTRAST_BATCH_PAIRS`` 时抛出（``EXCEPTION_201``）。
             EntityValidationError: 色值或目标枚举非法时抛出（``EXCEPTION_242``）。
         """
-        if not isinstance(pairs, Sequence) or isinstance(pairs, (str, bytes, bytearray)):
+        if not isinstance(pairs, Sequence) or isinstance(pairs, (str, bytes, bytearray, memoryview)):
             raise ValidationError(
                 message="对比度校验列表 pairs 必须为 ContrastPairInput 序列",
                 context={"field": "pairs", "reason": "invalid_type"},
