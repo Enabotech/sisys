@@ -260,6 +260,8 @@ class ReportLabPdfRenderer(PdfRendererPort):
                 buffer,
                 pagesize=A4,
                 title=document.title,
+                lang="zh-CN",
+                displayDocTitle=True,
                 leftMargin=18 * mm,
                 rightMargin=18 * mm,
                 topMargin=20 * mm,

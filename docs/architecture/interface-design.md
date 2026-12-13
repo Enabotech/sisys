@@ -579,6 +579,16 @@ sisys config isolate [--tenant <id>] [--mode soft|hard]      # 多租户隔离�
 sisys config reload                                           # 热更新配置
 ```
 
+#### 4.3.9 无障碍合规与令牌（sisys accessibility，Story 7-5 已实现）
+
+```bash
+sisys accessibility tokens [--theme light|dark|high-contrast] [--format json|table|pretty|accessible]
+sisys accessibility check-contrast --fg <#RRGGBB> --bg <#RRGGBB> [--target normal_text|large_text|ui_component] [--format json|table|pretty|accessible]
+sisys accessibility audit-html --file <path> [--level AA|AAA] [--format json|table|pretty|accessible]
+```
+
+> 实现状态（Story 7-5）：三条查询/诊断命令均声明完整 6 项共享选项（`--yes`/`--cost-budget`/`--session`/`--dry-run`/`--mock`/`--format`），查询态退出码恒为 `0`，通过 `verdict`（`[通过] PASS` / `[未通过] FAIL`）双重编码表达结论；并全局遵循 `NO_COLOR` 非空环境变量抑制 Rich ANSI 颜色输出。
+
 ### 4.4 Agent 专用参数规范
 
 所有命令必须支持以下 Agent 模式参数：
@@ -614,6 +624,7 @@ sisys config reload                                           # 热更新配置
 | `--format json` | 结构化输出 | Agent 消费、pipe 给 jq |
 | `--format table` | 表格输出 | 人类阅读 |
 | `--format pretty` | 美化输出 | 终端展示 |
+| `--format accessible` | 屏幕阅读器友好线性纯文本（Story 7-5 已实现） | 视觉障碍/读屏用户、无 ANSI 线性消费 |
 | `--format ndjson` | 流式 JSON | 大数据量处理 |
 | `--format csv` | CSV 输出 | 数据导出 |
 
@@ -1506,6 +1517,17 @@ Location: /api/v1/documents/batch/{job_id}
 | `/system/metrics` | GET | 监控指标查询 | P0 |
 | `/system/dashboard` | GET | 健康度仪表盘（六段聚合快照——基础设施组件健康、Agent 健康度、真实 Token 与成本、检索延迟、缓存命中率、事件积压与异常计数；仅 admin，Story 7-4） | P1（FR-CP-03 为 P0） |
 
+#### 8.2.11 无障碍设计（WCAG 2.1 AA，Story 7-5 已实现）
+
+| 端点 | 方法 | 用户场景 | 优先级 |
+|------|------|---------|-------|
+| `/accessibility/preferences` | GET | 读取当前用户无障碍偏好（未配置返回权威默认态，零写库） | P1 |
+| `/accessibility/preferences` | PUT | 局部字段原子更新当前用户无障碍偏好（持久化至 PostgreSQL） | P1 |
+| `/accessibility/preferences` | DELETE | 幂等重置当前用户无障碍偏好为系统默认态 | P1 |
+| `/accessibility/tokens` | GET | 查询 `light`/`dark`/`high-contrast` 合规设计令牌、8 项快捷键与 9 态双重编码目录 | P1 |
+| `/accessibility/validate/contrast` | POST | 批量校验 1–100 组色彩对比度或白标五色方案 WCAG AA/AAA 合规性 | P1 |
+| `/accessibility/validate/html` | POST | 执行 HTML 片段或完整文档的 10 规则 WCAG 2.1 AA/AAA 静态无障碍审计 | P1 |
+
 ### 8.3 API Gateway 要求
 
 | 功能 | 实现 | 要求 |
@@ -2072,6 +2094,14 @@ POST   /api/v1/auth/login                   # 用户登录
 GET    /api/v1/system/health                # 健康检查
 GET    /api/v1/system/metrics               # 监控指标
 GET    /api/v1/system/dashboard            # 健康度仪表盘（Story 7-4，仅 admin）
+
+# 无障碍设计（Story 7-5，Bearer 认证）
+GET    /api/v1/accessibility/preferences       # 获取当前用户无障碍偏好
+PUT    /api/v1/accessibility/preferences       # 局部更新当前用户无障碍偏好
+DELETE /api/v1/accessibility/preferences       # 重置当前用户无障碍偏好
+GET    /api/v1/accessibility/tokens            # 获取 WCAG 2.1 AA 合规设计令牌目录
+POST   /api/v1/accessibility/validate/contrast # 批量校验对比度或白标五色方案
+POST   /api/v1/accessibility/validate/html     # HTML 静态无障碍合规审计
 ```
 
 ### 13.4 无障碍设计要求（WCAG 2.1 AA）
@@ -2083,6 +2113,11 @@ GET    /api/v1/system/dashboard            # 健康度仪表盘（Story 7-4，�
 | **色盲友好配色** | 不依赖颜色传递信息 | 颜色+文字双重编码 |
 | **对比度** | 文本与背景对比度 ≥ 4.5:1 | WCAG AA 标准 |
 | **焦点可见** | 键盘焦点元素有明确边框 | 焦点环 2px 以上 |
+
+> **后端权威引擎与多触点落地说明（Story 7-5）**：
+> - **领域权威引擎**：`WcagComplianceService` 基于 W3C WCAG 2.1 `0.04045` 线性化公式提供未舍入精确对比度评估、3 套实测达标不可变设计令牌（`light`/`dark` ≥4.5:1，`high-contrast` ≥7.0:1，1.4.11 非文本 ≥3.0:1）、8 项快捷键目录与三套主题同源 9 态双重编码目录；
+> - **用户偏好持久化**：`AccessibilityPreference` 实体经 PostgreSQL `accessibility_preferences` 表（Alembic 021）按 `user_id` 原子 upsert（含 `GREATEST` 单调时间戳保护）持久化；
+> - **静态合规审计与多触点适配**：提供异步 R1 端口 `HtmlAccessibilityAuditorPort` + R3 `BeautifulSoup("lxml")` 单遍 O(N) 10 规则 EARL 三态静态审计器（对齐 WAI-ARIA 1.2 / AccName 1.1 / CSS Syntax L3）、`AccessibilityAdapter`（双重编码 + 四级屏幕阅读器错误摘要 + CLI 线性文本 + ECMA-48 ANSI 清洗与 `NO_COLOR`）、统一 CLI `--format accessible` 与 `sisys accessibility` 命令组，以及 ReportLab PDF `/Lang (zh-CN)` + `/ViewerPreferences /DisplayDocTitle true` 无障碍元数据增强；浏览器 DOM 交互与辅助技术实测经 `7-5-OD-1` 锚定移交 Epic 21/22。
 
 ### 13.5 多语言设计要求
 

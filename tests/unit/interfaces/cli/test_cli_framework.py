@@ -286,7 +286,7 @@ class TestParamsModuleContract:
         annotation = _params.FormatOption
         actual = typing.get_args(annotation)[0] if hasattr(annotation, "__metadata__") else annotation
         assert isinstance(actual, type) and issubclass(actual, enum.Enum), f"FormatOption 应为 Enum 值域: {actual}"
-        assert {member.value for member in actual} == {"json", "table", "pretty"}
+        assert {member.value for member in actual} == {"json", "table", "pretty", "accessible"}
 
 
 # ===================================================================

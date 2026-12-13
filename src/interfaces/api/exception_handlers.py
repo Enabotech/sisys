@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from typing import Any
@@ -507,6 +508,17 @@ class ExceptionHandlers:
         code = getattr(exc, "code", None) if isinstance(exc, DomainError) else None
         self._metrics.record_exception(type(exc).__name__, code)
 
+    @staticmethod
+    def _extract_request_id(request: Request) -> str:
+        """提取并归一请求追踪 ID，拒绝空白、CRLF 与非 ASCII 字符防响应头崩溃或注入。"""
+        raw = getattr(getattr(request, "state", None), "request_id", None)
+        if raw is None:
+            return "unknown"
+        text = str(raw).strip()
+        if not text or "\r" in text or "\n" in text or not text.isascii():
+            return "unknown"
+        return text
+
     async def _handle_exception(self, request: Request, exc: Exception) -> JSONResponse:
         """处理领域基类异常，自动映射到 HTTP 状态码
 
@@ -519,7 +531,7 @@ class ExceptionHandlers:
         """
         if not isinstance(exc, DomainError):
             return await self._handle_unexpected_error(request, exc)
-        request_id = getattr(request.state, "request_id", None) or "unknown"
+        request_id = self._extract_request_id(request)
 
         # AuthenticationError locked 状态特殊处理
         if isinstance(exc, AuthenticationError):
@@ -553,7 +565,7 @@ class ExceptionHandlers:
         """
         if not isinstance(exc, RequestValidationError):
             raise TypeError(f"Expected RequestValidationError, got {type(exc).__name__}")
-        request_id = getattr(request.state, "request_id", None) or "unknown"
+        request_id = self._extract_request_id(request)
         errors = []
         for error in exc.errors():
             errors.append(
@@ -591,18 +603,23 @@ class ExceptionHandlers:
         """
         if not isinstance(exc, PydanticValidationError):
             raise TypeError(f"Expected PydanticValidationError, got {type(exc).__name__}")
-        request_id = getattr(request.state, "request_id", None) or "unknown"
+        request_id = self._extract_request_id(request)
         self._record(exc)
+        try:
+            serialized_errors = json.loads(exc.json())
+        except ValueError:
+            serialized_errors = json.loads(exc.json(include_input=False))
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content={
                 "error": {
                     "code": "EXCEPTION_201",
                     "message": "Data validation error",
-                    "context": {"errors": exc.errors()},
+                    "context": {"errors": serialized_errors},
                 },
                 "request_id": request_id,
             },
+            headers={"X-Error-Code": "EXCEPTION_201"},
         )
 
     async def _handle_unexpected_error(self, request: Request, exc: Exception) -> JSONResponse:
@@ -617,15 +634,18 @@ class ExceptionHandlers:
         """
         logger.exception("Unexpected error: %s", exc)
         self._record(exc)
+        request_id = self._extract_request_id(request)
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={
                 "error": {
                     "code": "EXCEPTION_999",
                     "message": "Internal server error",
+                    "context": {},
                 },
+                "request_id": request_id,
             },
-            headers={"X-Error-Code": "EXCEPTION_999"},
+            headers={"X-Error-Code": "EXCEPTION_999", "X-Request-ID": request_id},
         )
 
 

@@ -3962,6 +3962,49 @@ def bootstrap() -> None:
         tags=("brand", "template", "use_case", "application"),
     )
 
+    # === Story 7-5: 无障碍设计（WCAG 2.1 AA）端口注册（R1 → R2）===
+    from src.application.ports.accessibility import AccessibilityServicePort
+    from src.domain.ports.accessibility_preference_repository import (
+        AccessibilityPreferenceRepositoryPort,
+    )
+    from src.domain.ports.html_accessibility_auditor import HtmlAccessibilityAuditorPort
+    from src.infrastructure.config.accessibility import (
+        build_accessibility_preference_repository,
+        build_accessibility_service,
+        build_html_accessibility_auditor,
+    )
+
+    register_port(
+        name="accessibility_preference_repository",
+        version="v1.0.0",
+        interface=AccessibilityPreferenceRepositoryPort,
+        impl=build_accessibility_preference_repository,
+        module="src.infrastructure.storage.postgresql.repository.accessibility_preference_repository",
+        lifetime=Lifetime.SINGLETON,
+        owner="interfaces-accessibility",
+        tags=("accessibility", "storage", "postgresql"),
+    )
+    register_port(
+        name="html_accessibility_auditor",
+        version="v1.0.0",
+        interface=HtmlAccessibilityAuditorPort,
+        impl=build_html_accessibility_auditor,
+        module="src.infrastructure.accessibility.bs4_html_auditor",
+        lifetime=Lifetime.SINGLETON,
+        owner="interfaces-accessibility",
+        tags=("accessibility", "wcag", "html-audit"),
+    )
+    register_port(
+        name="accessibility_service",
+        version="v1.0.0",
+        interface=AccessibilityServicePort,
+        impl=build_accessibility_service,
+        module="src.application.services.accessibility_service",
+        lifetime=Lifetime.SINGLETON,
+        owner="interfaces-accessibility",
+        tags=("accessibility", "wcag", "application"),
+    )
+
     # === 事件处理器注册（register_handlers）===
     # 所有事件处理器端口注册完成后，统一调用注册方法——同步 handler
     # （register_handlers 方法，event_listener 端口注入 InMemoryEventListener）

@@ -28,7 +28,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-03-11
-last_updated: 2026-12-12  # Story 7-5 无障碍设计（WCAG 2.1 AA）五轮文档审查收敛（v1.5.0，101 项清偿），Status=ready-for-dev
+last_updated: 2026-12-14  # Story 7-5 无障碍设计（WCAG 2.1 AA）代码审查 Round 1 收口（32 项落码，532 项 7-5 专属测试含 23 场景 + 1 绑定校验全绿），Status=review
 project: sisys
 project_key: NOKEY
 tracking_system: file-system
@@ -197,7 +197,7 @@ development_status:
   7-2-rest-api-interface: done
   7-3-api-gateway-unified-entry: done  # API Gateway 统一入口（2026-12-08 代码审查五轮收敛：42 条修复落码；AC-12 实机验收已通过）
   7-4-health-dashboard: done  # 健康度仪表盘（2026-12-12 代码审查五轮收敛后用户裁定 D1 维持 / D2 追认，Status=done：76 项修复落码、CI 7/7 绿、dev 镜像 cb2b5273）
-  7-5-accessibility-design-wcag: ready-for-dev  # 无障碍设计（WCAG 2.1 AA，合并覆盖 FR-UI-17/FR-IF-06/NFR-ACC-01，2026-12-12 五轮文档审查收敛 v1.5.0：101 项清偿）
+  7-5-accessibility-design-wcag: review  # 无障碍设计（WCAG 2.1 AA，合并覆盖 FR-UI-17/FR-IF-06/NFR-ACC-01，2026-12-14 代码审查 Round 1 完成 32 项落码 v1.7.0，继续多轮审查）
   7-6-api-contract-testing-openapi: backlog
   7-7-api-e2e-testing: backlog
   7-8-skeleton-screen-loading: backlog
@@ -425,9 +425,9 @@ development_status:
 # Status Summary:
 #   Stories:
 #     - Done: 109  (Epic 0:12 + Epic 1:23 + Epic 2:9 + Epic 3:14 + Epic 4:13 + Epic 5:12 + Epic 6:12 + Epic 7:4 + Epic 90:8 + Epic 91:2)
-#     - Ready for Dev: 5 (0-17, 0-18, 0-30, 7-5, 91-3)
+#     - Ready for Dev: 4 (0-17, 0-18, 0-30, 91-3)
 #     - In Progress: 0
-#     - Review: 0
+#     - Review: 1 (7-5)
 #     - Backlog: 88 (Epic 7:3 + Epic 8:6 + Epic 9-14:38 + Epic 15-20:24 + Epic 21:9 + Epic 22:8)
 #   Epics:
 #     - Done: 7 (Epic 1, Epic 2, Epic 3, Epic 4, Epic 5, Epic 6, Epic 90)

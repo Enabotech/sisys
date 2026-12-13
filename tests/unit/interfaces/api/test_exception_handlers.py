@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
-from fastapi import FastAPI, status
+from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
@@ -1496,11 +1496,13 @@ class TestHandleUnexpectedError:
         assert resp.headers["x-error-code"] == "EXCEPTION_999"
 
     def test_generic_exception_no_request_id(self):
-        """验证普通 Exception 响应不包含 request_id 字段."""
+        """验证无中间件注入时普通 Exception 响应回退 request_id='unknown' 并附空 context（Story 7-5 裁定 3c）."""
         client = self._make_unexpected_error_app(RuntimeError("oops"))
         resp = client.get("/test")
         body = resp.json()
-        assert "request_id" not in body
+        assert body["request_id"] == "unknown"
+        assert body["error"]["context"] == {}
+        assert resp.headers["x-request-id"] == "unknown"
 
     def test_key_error_returns_500(self):
         """验证 KeyError 返回 500."""
@@ -1550,6 +1552,118 @@ class TestExceptionHandlersRegistration:
         assert ValidationError in app.exception_handlers
         assert BaseException in app.exception_handlers
         assert Exception in app.exception_handlers
+
+
+class TestAccessibilityErrorConsistency:
+    """W-07 承载类：Story 7-5 裁定 3c — 422/500 统一错误头与 DomainErrorResponse 契约闭合。"""
+
+    def test_pydantic_error_422_includes_x_error_code_header(self) -> None:
+        """422 PydanticValidationError 恒携带 X-Error-Code: EXCEPTION_201 响应头。"""
+        from pydantic import BaseModel
+
+        class _ProbeModel(BaseModel):
+            count: int
+
+        app = FastAPI()
+        register_exception_handlers(app)
+
+        @app.get("/probe-422")
+        def _probe_422() -> dict[str, int]:
+            _ProbeModel.model_validate({"count": "invalid"})
+            return {"count": 0}
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/probe-422")
+        assert resp.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert resp.headers.get("x-error-code") == "EXCEPTION_201"
+        body = resp.json()
+        assert body["error"]["code"] == "EXCEPTION_201"
+        assert "errors" in body["error"]["context"]
+
+    def test_pydantic_error_422_serializes_custom_validator_exception_and_non_utf8_bytes(self) -> None:
+        """Pydantic v2 自定义 validator 异常对象与非 UTF-8 bytes 均安全返回 422 而非崩成 500。"""
+        from pydantic import BaseModel, field_validator
+
+        class _CustomValidatorModel(BaseModel):
+            name: str
+
+            @field_validator("name")
+            @classmethod
+            def _check_name(cls, v: str) -> str:
+                assert v != "bad", "自定义校验失败"
+                return v
+
+        class _BytesInputModel(BaseModel):
+            text: str
+
+        app = FastAPI()
+        register_exception_handlers(app)
+
+        @app.get("/probe-422-ctx")
+        def _probe_422_ctx() -> dict[str, str]:
+            _CustomValidatorModel.model_validate({"name": "bad"})
+            return {"name": "ok"}
+
+        @app.get("/probe-422-bytes")
+        def _probe_422_bytes() -> dict[str, str]:
+            _BytesInputModel.model_validate({"text": b"\xff\xfe"})
+            return {"text": "ok"}
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp_ctx = client.get("/probe-422-ctx")
+        assert resp_ctx.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert resp_ctx.headers.get("x-error-code") == "EXCEPTION_201"
+        assert resp_ctx.json()["error"]["context"]["errors"][0]["loc"] == ["name"]
+
+        resp_bytes = client.get("/probe-422-bytes")
+        assert resp_bytes.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert resp_bytes.headers.get("x-error-code") == "EXCEPTION_201"
+        assert resp_bytes.json()["error"]["context"]["errors"][0]["loc"] == ["text"]
+
+    def test_unexpected_error_500_propagates_request_id_and_empty_context(self) -> None:
+        """500 未预期异常在挂 ExceptionContextMiddleware 时透传 request_id、context={} 与双响应头。"""
+        from src.interfaces.api.middleware.exception_context import ExceptionContextMiddleware
+
+        app = FastAPI()
+        app.add_middleware(ExceptionContextMiddleware)
+        register_exception_handlers(app)
+
+        @app.get("/probe-500")
+        def _probe_500() -> dict[str, str]:
+            raise RuntimeError("boom")
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/probe-500", headers={"X-Request-ID": "trace-acc-500"})
+        assert resp.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+        assert resp.headers.get("x-error-code") == "EXCEPTION_999"
+        assert resp.headers.get("x-request-id") == "trace-acc-500"
+        body = resp.json()
+        assert body == {
+            "error": {
+                "code": "EXCEPTION_999",
+                "message": "Internal server error",
+                "context": {},
+            },
+            "request_id": "trace-acc-500",
+        }
+
+    @pytest.mark.parametrize("bad_request_id", ["   ", "请求-123", "bad\r\nX-Inject: 1", 12345])
+    def test_extract_request_id_sanitizes_invalid_headers_without_crashing_500(self, bad_request_id: object) -> None:
+        """空白、非 ASCII、含 CRLF 或非字符串 request_id 均安全归一，避免 500 兜底二次崩溃。"""
+        app = FastAPI()
+        register_exception_handlers(app)
+
+        @app.get("/probe-500-bad-id")
+        def _probe_500_bad_id(request: Request) -> dict[str, str]:
+            request.state.request_id = bad_request_id
+            raise RuntimeError("boom")
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/probe-500-bad-id")
+        assert resp.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+        expected_id = "12345" if bad_request_id == 12345 else "unknown"
+        assert resp.headers.get("x-request-id") == expected_id
+        assert resp.json()["request_id"] == expected_id
 
 
 # ---------------------------------------------------------------------------

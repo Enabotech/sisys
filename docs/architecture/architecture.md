@@ -2155,6 +2155,7 @@ src/interfaces/
 │   │   ├── checkpoint_commands.py                         # sisys checkpoint recover/list/show
 │   │   ├── archive_commands.py                            # sisys archive query/diff/timeline
 │   │   ├── system_commands.py                             # sisys system auth/monitor/route（Story 7-4 交付：health 与 monitor 两命令——health 输出组件健康、monitor 输出仪表盘快照；auth/route 归 7-1-DF2 顺延）
+│   │   ├── accessibility_commands.py                      # sisys accessibility tokens/check-contrast/audit-html（Story 7-5 交付：WCAG 2.1 AA 令牌、对比度与静态 HTML 审计）
 │   │   └── config_commands.py                             # sisys config env/route/isolation
 │   ├── controllers/                                       # CLI 控制器
 │   │   ├── __init__.py
@@ -2165,12 +2166,14 @@ src/interfaces/
 │   │   ├── checkpoint_controller.py
 │   │   ├── archive_controller.py
 │   │   ├── system_controller.py                           # Story 7-4 交付：run_health / run_monitor（PORT_NAME=health_dashboard_use_case）
+│   │   ├── accessibility_controller.py                    # Story 7-5 交付：run_tokens / run_check_contrast / run_audit_html（PORT_NAME=accessibility_service，模块顶层零重导入）
 │   │   └── config_controller.py
 │   └── formatters/                                        # 输出格式化器
 │       ├── __init__.py
 │       ├── json_formatter.py
 │       ├── table_formatter.py
-│       └── pretty_formatter.py
+│       ├── pretty_formatter.py
+│       └── accessible_formatter.py                        # Story 7-5 交付：屏幕阅读器友好线性纯文本格式化器（--format accessible）
 │
 ├── api/                                                   # REST API 接口 (FastAPI 0.111+)
 │   ├── __init__.py
@@ -2189,7 +2192,8 @@ src/interfaces/
 │   │   │   ├── report_routes.py                           # POST /reports/whitelabel, POST /reports/regulatory
 │   │   │   ├── risk_routes.py                             # GET /risk/heatmap
 │   │   │   ├── system_routes.py                           # POST /auth/login, GET /system/health
-│   │   │   └── health_dashboard.py                        # GET /system/dashboard 健康度仪表盘 ⭐（Story 7-4——实际落位 src/interfaces/api/health_dashboard.py 平铺，7-2 OD-4；响应模型族与 admin 门同文件）
+│   │   │   ├── health_dashboard.py                        # GET /system/dashboard 健康度仪表盘 ⭐（Story 7-4——实际落位 src/interfaces/api/health_dashboard.py 平铺，7-2 OD-4；响应模型族与 admin 门同文件）
+│   │   │   └── accessibility.py                           # GET/PUT/DELETE /accessibility/preferences, GET /accessibility/tokens, POST /accessibility/validate/{contrast,html} ⭐（Story 7-5——实际落位 src/interfaces/api/accessibility.py 平铺）
 │   │   ├── controllers/                                   # API 控制器
 │   │   │   ├── __init__.py
 │   │   │   ├── document_controller.py
@@ -2225,20 +2229,14 @@ src/interfaces/
 │       ├── database_deps.py
 │       └── service_deps.py
 │
-├── adapters/                                              # 适配器
+├── adapters/                                              # 适配器（出站适配器已统一收拢至 src/infrastructure/，入站适配器扁平落位，Story 7-5 OD-9）
 │   ├── __init__.py
-│   ├── inbound_adapters/                                  # 入站适配器
-│   │   ├── __init__.py
-│   │   ├── cli_adapter.py
-│   │   ├── rest_adapter.py
-│   │   ├── accessibility_adapter.py                       # WCAG 2.1 AA 无障碍
-│   │   └── i18n_adapter.py                                # 中英文多语言
-│   └── outbound_adapters/                                 # 出站适配器
+│   ├── accessibility_adapter.py                           # WCAG 2.1 AA 无障碍入站适配器（Story 7-5 交付：9 态双重编码/四级屏幕阅读器错误摘要/CLI 线性文本/NO_COLOR）
+│   └── inbound_adapters/                                  # （规划态保留目录说明，后续按需扁平落位）
 │       ├── __init__.py
-│       ├── database_adapter.py
-│       ├── llm_adapter.py                                 # LiteLLM + UDMR 路由
-│       ├── messaging_adapter.py
-│       └── mcp_adapter.py                                 # V2+ 可选，外部生态集成
+│       ├── cli_adapter.py
+│       ├── rest_adapter.py
+│       └── i18n_adapter.py                                # 中英文多语言
 │
 └── sap/                                                   # SAP 协议 (sisys Agent Protocol)
     ├── __init__.py

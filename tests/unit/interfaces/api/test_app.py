@@ -161,10 +161,13 @@ _MATRIX_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 # 运行时认证矩阵的期望清单（手写常量——成例同 test_arch_rest_api.py 的端点矩阵：参数化的期望源 +
 # 与路由表对账守护；路由增删须同步本清单，对账用例会逐项报出差异）
 _PROTECTED_OPERATIONS: tuple[tuple[str, str], ...] = (
+    ("DELETE", "/api/v1/accessibility/preferences"),
     ("DELETE", "/api/v1/crawler/tasks/{task_id}"),
     ("DELETE", "/api/v1/documents/dictionary/entries/{term}"),
     ("DELETE", "/api/v1/roles/{role_id}"),
     ("DELETE", "/api/v1/roles/{role_id}/permissions/{permission}"),
+    ("GET", "/api/v1/accessibility/preferences"),
+    ("GET", "/api/v1/accessibility/tokens"),
     ("GET", "/api/v1/archive/entries"),
     ("GET", "/api/v1/archive/entries/{archive_id}"),
     ("GET", "/api/v1/archive/plans/{plan_id}"),
@@ -191,6 +194,8 @@ _PROTECTED_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("GET", "/api/v1/tools/{tool_id}/versions"),
     ("GET", "/api/v1/tools/{tool_id}/versions/traffic"),
     ("PATCH", "/api/v1/archive/entries/{archive_id}"),
+    ("POST", "/api/v1/accessibility/validate/contrast"),
+    ("POST", "/api/v1/accessibility/validate/html"),
     ("POST", "/api/v1/agents/{agent_id}/run"),
     ("POST", "/api/v1/archive/archive"),
     ("POST", "/api/v1/archive/staleness-checks"),
@@ -219,6 +224,7 @@ _PROTECTED_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("POST", "/api/v1/tools/{tool_id}/rollback"),
     ("POST", "/api/v1/tools/{tool_id}/versions"),
     ("POST", "/api/v1/tools/{tool_id}/versions/{version}/publish"),
+    ("PUT", "/api/v1/accessibility/preferences"),
     ("PUT", "/api/v1/documents/chunked/{upload_id}/parts/{part_number}"),
     ("PUT", "/api/v1/documents/dictionary/entries/{term}"),
     ("PUT", "/api/v1/roles/{role_id}"),

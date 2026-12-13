@@ -151,6 +151,7 @@ def create_app() -> FastAPI:
     # ------------------------------------------------------------------
     # 新增路由族（Story 7-2——system/document/tool/agent/plan/checkpoint/archive）
     # ------------------------------------------------------------------
+    from src.interfaces.api.accessibility import create_accessibility_router
     from src.interfaces.api.agents import create_agents_router
     from src.interfaces.api.archive_query import create_archive_query_router
     from src.interfaces.api.checkpoints import create_checkpoints_router
@@ -162,6 +163,7 @@ def create_app() -> FastAPI:
 
     app.include_router(create_system_router())
     app.include_router(create_health_dashboard_router())
+    app.include_router(create_accessibility_router())
     app.include_router(create_documents_router())
     app.include_router(create_tool_execution_router())
     app.include_router(create_agents_router())

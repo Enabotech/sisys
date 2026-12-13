@@ -26,11 +26,12 @@ import typer
 
 
 class OutputFormat(str, Enum):
-    """三态输出格式值域（AC-4——typer Enum choice 守卫载体，非法值 exit 2）。"""
+    """四态输出格式值域（AC-4/Story 7-5——typer Enum choice 守卫载体，非法值 exit 2）。"""
 
     JSON = "json"
     TABLE = "table"
     PRETTY = "pretty"
+    ACCESSIBLE = "accessible"
 
 
 YesOption = Annotated[bool, typer.Option("--yes", help="Agent 模式开关（需显式提供 --cost-budget，缺失拒绝执行）")]
