@@ -27,6 +27,7 @@ import asyncio
 import socket
 import tempfile
 import uuid as uuid_module
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -74,7 +75,7 @@ def _clear_resolver_caches() -> None:
 
 
 @pytest.fixture
-def rest_env():
+def rest_env() -> Iterator[dict[str, Any]]:
     """REST 集成环境（产物登记 + teardown 定向清理）."""
     from tests.utils.side_effect_cleanup import install_tool_execution_recorder
 
