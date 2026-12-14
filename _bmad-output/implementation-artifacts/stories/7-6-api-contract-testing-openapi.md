@@ -23,7 +23,7 @@
 ### 用户裁定（2026-12-14）
 
 > 本 Story 立项前就八项范围分歧摆清实测事实与代价，**2026-12-14 经用户明确裁定：D-1 至 D-8 全部采纳推荐方案执行**（无改判），所有后续 AC、任务、追溯矩阵与偏离声明均严格以此为准。
-> **文档审查新增收敛范围说明（审查新增·未追认，建议实施前知会）**：Round 1 代码实证发现两处阻断契约闭环的既有实现细节，已按最小爆炸半径纳入本 Story 规范——① `src/interfaces/api/auth.py` 5 个 `/roles/{role_id}*` 端点裸调 `UUID(role_id)` 遇非法字符串抛出未捕获 `ValueError` 返回 500，且 `DELETE /roles/{role_id}` 装饰器错标 `403`（实为 `422`）并漏 `409` → 经模块私有 `_parse_role_id` 转为 `ValidationError(201)`（400）并修正装饰器，不改变参数 `type: string` 与既有 admin 403 优先序；② 18 张存量表 ORM 与已合入迁移 `001`–`021` 存在历史索引/约束/类型漂移，严守「禁改 `001`–`021`」与 D-5 范围，改为「表/列名/可空性零容忍 + 新表/修表零差异 + 18 表历史漂移精确冻结基线（只减不增）」并将清偿归宿登记于 `deferred-work.md`。
+> **文档审查新增收敛范围说明（审查新增·未追认，建议实施前知会）**：Round 1–2 代码实证发现四处阻断契约闭环的既有实现细节，已按最小爆炸半径纳入本 Story 规范——① `src/interfaces/api/auth.py` 5 个 `/roles/{role_id}*` 端点裸调 `UUID(role_id)` 抛未捕获 `ValueError` 返回 500、`DELETE /roles/{role_id}` 装饰器错标 `403`（实为 `422`）并漏 `409` → 经模块私有 `_parse_role_id` 转为 `ValidationError(201)`（400）并修正装饰器（保留 `create_auth_router` 单工厂与 `role_id: str` 及 admin 403 优先序）；② 认证层 Positive fuzz 暴露 4 处输入上界/幂等 500 雷区 → `auth.py` 角色请求模型字段长度对齐 DB `VARCHAR(50)`/`VARCHAR(200)` + `role_repository.py:188` `dict.fromkeys()` 保序去重、`audit.py:113` `ArchiveRequest.older_than_days: StrictInt = Field(default=30, ge=1, le=36500)`（同治 `timedelta` 500 与 `bool→int` 漏网）、`domain_dictionary.py:59,370` `version` 加 PG `INT4` 上限、`strategic_archive.py:209` `offset` 加 `le=1_000_000`、`document_upload.py:182,238` `NamedTemporaryFile` 仅取安全扩展名；③ `tools.py:63` `ToolVersionResponse.status: str` 收窄为四态 `Literal["pending", "canary", "stable", "deprecated"]`（对齐领域 `ToolVersionStatus` 与静态契约，保护 `test_api_contract_tools.py:105` 零修改）及 3 个检索路由（`summary.py` / `relevance_evaluation.py` / `traceability.py`）移除 `nonlocal` 永久闭包缓存（消除跨测试脏事件循环与 `auth_service` 固化）；④ 18 张存量表 ORM 与已合入迁移 `001`–`021` 存在历史索引/约束/类型漂移，严守「禁改 `001`–`021`」与 D-5 范围，改为「表/列名/可空性零容忍 + 新表/修表零差异 + 18 表历史漂移精确冻结基线（只减不增）」并将清偿归宿登记于 `deferred-work.md`（`7-6-DF1`）。
 
 | 编号 | 裁定项 | 实测事实与代价 | 裁定结论（2026-12-14 用户确认） |
 |---|---|---|---|
@@ -45,7 +45,7 @@
 **Given** 手工维护的 OpenAPI 3.1 规范 `docs/api/openapi.yaml`（`servers[0].url` 含 `/api/v1`，故 `paths:` 键不带 `/api/v1` 前缀）及其拆分出的嵌入微服务规范 `docs/api/openapi-embedding.yaml`
 **When** 运行静态规范门禁（`openapi-spec-validator 0.7.2` 的 `OpenAPIV31SpecValidator(doc).iter_errors()` 结构校验，以及领域层纯标准库 `OpenApiSpecLinter` 纯净度规则）
 **Then** 两份规范均通过 OpenAPI **3.1.0** 结构校验（零错误）；主规范通过全部纯净度规则 L1–L8：Schema Object 零 `nullable`（含 `true`/`false`）、路径键零以非空 `servers` 路径段开头的双前缀、路径模板参数与 `parameters[in: path]` 双向一致且强制 `required: true`、全部操作具备全局唯一的小驼峰 `operationId`（`^[a-z][a-zA-Z0-9]*$`）、主规范全部 4xx/5xx JSON 响应体引用 `#/components/schemas/DomainErrorResponse`（零遗留 `ErrorResponse` 引用、零操作级 `$ref` 指向 `components.responses`；`GET /system/metrics` 非 JSON 的 `500 text/plain` 例外显式声明）、零悬空及零外部 `$ref`（按 RFC 6901 解码）、全部操作具备非空 `summary` 或 `description`；嵌入微服务规范（独立进程，返回原生 FastAPI 422 / `EmbeddingHealthResponse`，不走主应用 `ExceptionHandlers`）以 `enforce_domain_error=False` 通过 L1–L4、L6–L8 及「零遗留 `ErrorResponse` / 零操作级 `components.responses` `$ref`」校验
-**And** 治理后主规范操作集合 = 运行时全部 72 个操作 + 待实现白名单 11 个操作（精确为 **71 路径 / 83 操作**，与运行时 61 路径零重合），其中待实现白名单（`x-implemented: false`，统一采用 YAML 路径键口径）精确冻结为：`/security/*` 10 个操作与 `POST /search/layered`（对应运行时 `/api/v1/search/layered`）；原静态独有的嵌入微服务 2 个操作移入独立规范、CLI 独有死契约 1 个操作删除、非法模板 `DELETE /roles/{role_id}/permissions` 修正为 `/roles/{role_id}/permissions/{permission}` 并归并入运行时集合
+**And** 治理后主规范操作集合 = 运行时全部 72 个操作 + 待实现白名单 11 个操作（精确为 **71 路径 / 83 操作**；其中待实现白名单 10 路径 / 11 操作与运行时 61 路径零重合），其中待实现白名单（`x-implemented: false`，统一采用 YAML 路径键口径）精确冻结为：`/security/*` 10 个操作（9 路径）与 `POST /search/layered`（1 路径，对应运行时 `/api/v1/search/layered`）；原静态独有的嵌入微服务 2 个操作移入独立规范、CLI 独有死契约 1 个操作删除、非法模板 `DELETE /roles/{role_id}/permissions` 修正为 `/roles/{role_id}/permissions/{permission}` 并归并入运行时集合
 
 **验证标准/Validation Criteria:**
 - [ ] `poetry run openapi-spec-validator docs/api/openapi.yaml docs/api/openapi-embedding.yaml docs/api/baselines/openapi-v0.1.0.yaml` 退出码 0
@@ -60,7 +60,7 @@
 
 ### AC-2: 运行时 Schema 真实化与「运行时 ↔ 静态」双向零漂移门禁
 
-**Given** 真实应用工厂 `create_app()`（`src/entrypoints/api_app.py`）挂接集中式 OpenAPI 生成器 `src/interfaces/api/openapi_schema.py`（`API_TITLE="sisys API"`、`API_VERSION="0.1.0"`、`servers=[{"url": "http://localhost:8000"}]`、单一 `Bearer` 安全方案、**精准剥离** FastAPI 自动生成的引用 `#/components/schemas/HTTPValidationError` 的 `422` 响应并完整保留路由显式声明的业务 `422 DomainErrorResponse`、以领域单一真源 `build_default_route_table()` 驱动逐操作注入网关错误响应与 `security` 声明——修正 `POST /auth/logout` 因 `Depends(oauth2_scheme)` 自动注入的 `security`），全部 72 个路由装饰器显式声明 `operation_id` 与操作专属 `responses=`（`auth.py` 拆分为 `auth_router` 与 `roles_router` 避免 FastAPI 拼接父路由 `tags`）
+**Given** 真实应用工厂 `create_app()`（`src/entrypoints/api_app.py`）挂接集中式 OpenAPI 生成器 `src/interfaces/api/openapi_schema.py`（`API_TITLE="sisys API"`、`API_VERSION="0.1.0"`、`servers=[{"url": "http://localhost:8000"}]`、单一 `Bearer` 安全方案、**精准剥离** FastAPI 自动生成的引用 `#/components/schemas/HTTPValidationError` 的 `422` 响应并完整保留路由显式声明的业务 `422 DomainErrorResponse`、以领域单一真源 `build_default_route_table()` 驱动逐操作注入网关错误响应与 `security` 声明——修正 `POST /auth/logout` 因 `Depends(oauth2_scheme)` 自动注入的 `security`、注入 `DomainErrorResponse` 时将 `$defs` 提升至 `components.schemas` 平级），全部 72 个路由装饰器显式声明 `operation_id` 与操作专属 `responses=`（`auth.py` **保留 `create_auth_router` 单工厂不拆分**，移除 `auth.py:230` 路由器级 `tags`，改为 4 个 `/auth/*` 装饰器单元素 `tags=["authentication"]` 与 7 个 `/roles/*` 装饰器单元素 `tags=["roles"]`，避免 FastAPI 拼接父路由 `tags`；`tools.py:63` 收窄 `ToolVersionResponse.status` 为四态 `Literal`；3 个检索路由移除 `nonlocal` 永久闭包缓存）
 **When** 执行零漂移门禁 `tests/contracts/test_api_contract_openapi_runtime_drift.py`（先核对双方 `servers[0]` 的 `(scheme, netloc)` 相等，再以有效路径 `server_path.rstrip("/") + path_key` 建立双向映射，按共享归一化规则递归对账 `info.title/version`、`openapi` 版本、安全方案名、路径集、方法集、`operationId`、`tags`、`parameters(name/in/required/type/enum)`、`requestBody.required` 与媒体类型、2xx 响应结构签名树、4xx/5xx 状态集合与错误体引用）
 **Then** 运行时与静态规范**双向零漂移**：静态操作集（去除待实现白名单）== 运行时操作集；每个共有操作的上述全部维度逐一相等
 **And** 运行时声明的错误契约与真实行为一致：非法请求体 / 非法查询参数 / 非法 `role_id` 实际返回 **400 + `EXCEPTION_201`**（非 FastAPI 默认 422 或 500）；未认证访问受保护操作返回 401 + `EXCEPTION_205` 并带 `WWW-Authenticate: Bearer`；非白名单源 IP 访问 `GET /system/metrics` 或触发网关注入检测返回 403；超限流返回 429 + `EXCEPTION_501` 并带 `Retry-After` 与 `X-RateLimit-*`；全部 JSON 错误体通过 `DomainErrorResponse` 的 JSON Schema 2020-12 校验
@@ -77,20 +77,20 @@
 
 ### AC-3: Schemathesis 运行态契约测试（全量操作、四层解耦覆盖、确定性、可检出）
 
-**Given** 已启用 OpenAPI 3.1 实验开关（`schemathesis.experimental.OPEN_API_3_1.enable()`——实测 3.39.16 默认拒绝加载 OAS 3.1）并以静态规范为契约源（`schemathesis.from_pytest_fixture` 延迟加载真实 `create_app()` 实例，夹具内调用 `schemathesis.from_path(spec_path, app=app, validate_schema=True)`——**必传 `app=app` 走进程内 ASGI，且不覆写 `base_url`** 以复用 `servers[0].url` 的 `/api/v1` 路径段；排除一律按 `schema.exclude(operation_id=...)` 与路径前缀解耦），测试进程经全部 4 档 8 个 `GATEWAY_RATE_LIMIT_*` 环境变量放宽令牌桶并在认证层使用独立临时库（防写操作 fuzz 污染共享 PG 表），Hypothesis 采用固定种子与 `SISYS_CONTRACT_MAX_EXAMPLES`（缺省 25）上限
+**Given** 已启用 OpenAPI 3.1 实验开关（`schemathesis.experimental.OPEN_API_3_1.enable()`——实测 3.39.16 默认拒绝加载 OAS 3.1）并注册 `schemathesis.openapi.format("uuid", st.uuids().map(str))`（**不覆写**内置 `date-time`），以共享运行态辅助模块 `tests/contracts/_schemathesis_runtime.py` 统一承载进程内 ASGI（`_no_lifespan_asgi(app, peer_ip)` 抑制每请求 `_lifespan()`/`shutdown()` 毁池、注入 `_fresh_peer()` 对端 IP `198.18.x.y` 并规避 `fixups.fast_api` 破坏 OAS 3.1；配合夹具级唯一 `StarletteTestClient(..., raise_server_exceptions=False)` 与 `PersistentASGITransport` 覆写 `schema.transport`），以静态规范为契约源（`schemathesis.from_pytest_fixture` 延迟加载，`schemathesis.from_path(spec_path, app=wrapped_app, validate_schema=True, generation_config=GenerationConfig(with_security_parameters=False, allow_x00=False))`——不覆写 `base_url` 以复用 `/api/v1`；排除一律按 `schema.exclude(operation_id=...)`），测试进程经全量 `Resolver` 快照暂存/恢复（保留 10 个 `_PRESERVED_SINGLETON_PORTS`，清空并还原 `_scoped_context`，严格 7 步逆序 teardown）、全部 4 档 8 个 `GATEWAY_RATE_LIMIT_*` 放宽令牌桶、`GATEWAY_METRICS_ALLOWED_NETWORKS` 包含 `198.18.0.0/15`，并在认证层使用独立临时 PG 库，Hypothesis 采用固定种子、`SISYS_CONTRACT_MAX_EXAMPLES`（缺省 25）与慢操作控例 `_OPERATION_MAX_EXAMPLES = {"getSystemDashboard": 1, "login": 5}`
 **When** 在真实服务（PostgreSQL + Redis，CI 的 docker-compose 提供；本地不可达时动态 `pytest.skip`）上运行四层契约测试
 **Then**
 1. **匿名层**（全部 72 个已实现操作，Positive）：67 个受保护操作返回 401 + `WWW-Authenticate: Bearer`、5 个透传操作返回声明的 2xx/4xx（对 `GET /system/metrics` 分别覆盖白名单 IP 200 `text/plain` 与非白名单 IP 403 `DomainErrorResponse`），`not_a_server_error` / `status_code_conformance` / `content_type_conformance` / `response_schema_conformance` 全部通过；
-2. **认证 Positive 层**（排除冻结的 LLM/沙箱依赖操作集）：加载 schema 时设 `GenerationConfig(with_security_parameters=False)`，经 `headers = {**(case.headers or {}), "Authorization": f"Bearer {token}"}` 传入 `case.call_and_validate(headers=headers, ...)`（**`POST /auth/logout` 单独签发一次性专用 JWT**，绝不吊销共享管理员令牌），2xx/4xx 全部符合契约且「至少半数非排除操作产出过 2xx」成功率守卫通过；
-3. **认证 Negative 层**：对声明了真实请求输入约束（路径参数 / 必填查询参数 / `requestBody`）的非排除操作以 `DataGenerationMethod.negative` + `with_security_parameters=False` + `negative_data_rejection` 校验拒绝非预期 2xx；对触发 Schemathesis 3.39.16 `_hypothesis.py:110` 上游 bug 的「零路径参数 + 仅可选 query 参数且无 body」操作，以确定性负向参数用例校验其非法值返回 400 `EXCEPTION_201`（该上游 bug 同步登记 `deferred-work.md`，不盲关全局 `negative_data_rejection`）；
+2. **认证 Positive 层**（排除精确冻结的 **16 个** `_STATEFUL_EXCLUDED_OPERATIONS`，覆盖 **56 个**非排除操作）：每次调用前确保 `if case.headers is None: case.headers = {}`（规避 3.39.16 `ignored_auth → _set_auth_for_case` `NoneType` 崩溃）并经 `case.call_and_validate(headers={**case.headers, "Authorization": f"Bearer {token}"}, ...)` 传入（**`POST /auth/logout` 单独签发一次性专用 JWT**，绝不吊销共享管理员令牌），2xx/4xx 全部符合契约且**双守卫必然 2xx 基线**（14 个受保护必然 2xx + 3 个透传必然 2xx，共 17/17）100% 产出 2xx（零非预期 401/403）；
+3. **认证 Negative 层**（56 个非排除操作互斥完备分流：`11 + 7 + 26 + 12 == 56`）：对实测原生安全的 **11 个**非排除操作以 `DataGenerationMethod.negative` + `negative_data_rejection` 校验拒绝非预期 2xx；对命中 Schemathesis 3.39.16 上游缺陷（`7-6-DF2`）的 **B1（7 个零路径纯 query，含 4 可选 + 3 必填）** 与 **B2（26 个 `string`/`uuid` 路径参数 `Unsatisfiable`：24 个返 400 + 2 个无约束路径返 404）** 及 **B3（1 个可选 body `POST /auth/logout` + 11 个零输入无参操作）**，以确定性负向用例逐项覆盖断言声明错误码（不盲关全局 `negative_data_rejection`）；
 4. **行为一致性层**：400 / 401 / 403（role_routing + injection + metrics 来源网络）/ 411 / 413 / 429（独立小桶实例）/ 500（探针 app `raise_app_exceptions=False`）七类真实错误响应体逐一通过 `DomainErrorResponse` JSON Schema 2020-12 校验
 **And** 契约测试具备**检出力**（变异实证）：在内存副本中篡改响应 schema（字段类型 / 必填）、新增未声明状态码、或临时使某端点返回未声明的 5xx，均被对应检查项检出；全量契约套件墙钟耗时 **< 5 分钟**（乘 `SISYS_TEST_PARALLELISM`）
 
 **验证标准/Validation Criteria:**
-- [ ] `tests/contracts/test_api_contract_openapi_runtime.py`（匿名层）与 `tests/contracts/test_api_contract_openapi_runtime_auth.py`（认证 Positive + Negative + 行为一致性层）全绿，操作覆盖数 = 72（匿名层）/ 72 − 排除集基数（认证层）
-- [ ] 认证层排除集为冻结常量 `_STATEFUL_EXCLUDED_OPERATIONS`（按 `operationId` 索引，每项附原因），并断言「排除集 ⊆ 规范已实现 `operationId` 集合」（规范删改后陈旧条目即红）；`auth.py` 5 个 `/roles/{role_id}*` 端点因已修复 500→400 **严禁**进排除集
-- [ ] 认证令牌经真实 `JWTService(load_auth_config())` 签发（`sub` 为随机 `uuid4()`、`roles=["admin"]`；源码已实证 `verify_token` 仅验签 + 查 Redis 黑名单、不查 PG 用户表），**零 `unittest.mock`**；不注册进程级 `@schemathesis.auth()` 全局提供者（避免 xdist 同 worker 串扰）
-- [ ] 确定性：`hypothesis.settings` 命名 profile（`derandomize=True`），连续 5 次运行结果一致；认证层独立临时库 `finally` 强制清理零残留
+- [ ] `tests/contracts/test_api_contract_openapi_runtime.py`（匿名层）与 `tests/contracts/test_api_contract_openapi_runtime_auth.py`（认证 Positive + Negative + 行为一致性层）全绿，操作覆盖数 = **72**（匿名层）/ **56**（认证层，`72 − 16`），互斥完备断言 `11 + 7 + 26 + 12 == 56` 且 `56 + 16 == 72`
+- [ ] 认证层排除集 `_STATEFUL_EXCLUDED_OPERATIONS` 精确冻结为 **16 项**（D-7 既有 8 项 + 4 个 `/crawler/*` 外部 `:8900` 恒 503 + `POST /archive/archive` 与 `POST /documents` / `POST /documents/batch` / `POST /documents/chunked/init` 4 个写共享 MinIO 端点；每项附原因），断言「排除集 ⊆ 规范已实现 `operationId` 集合」（陈旧条目即红）；`auth.py` 5 个 `/roles/{role_id}*` 与安全返 410 的 2 个分片续传/完成端点**严禁**进排除集
+- [ ] 认证令牌经真实 `JWTService(load_auth_config())` 签发（`sub` 为随机 `uuid4()`、`roles=["admin"]`；源码已实证 `verify_token` 仅验签 + 查 Redis 黑名单、不查 PG 用户表），**零 `unittest.mock`**；不注册进程级 `@schemathesis.auth()` 全局提供者；双守卫必然 2xx 基线（14 受保护 + 3 透传）17/17 命中，去掉令牌注入（0/14）或降权非 admin（11/14）均必红
+- [ ] 确定性：`hypothesis.settings` 命名 profile（`derandomize=True`），连续 5 次运行结果一致；认证层独立临时库经严格 7 步逆序 teardown 强制清理零残留、零 `Event loop is closed`
 - [ ] `tests/integration/test_integration_api_contract.py` 断言全量契约套件耗时 < 300 秒 × `SISYS_TEST_PARALLELISM`，且 50 路并发（认证态只读端点）100% 返回声明状态码、零 5xx
 
 ---
@@ -186,18 +186,18 @@
 ### AC-7: 数据库契约（Alembic 迁移链全链往返与 ORM ↔ 迁移四维分层对账）
 
 **Given** Alembic 迁移链（`deploy/postgresql/alembic/versions/001…021` 单线性链，纯三位数字 revision `"001"`–`"021"`，已合入零改动 + 本 Story 新增 `022_memory_tables.py`）与 ORM 共享元数据 `pg_registry.metadata`（`src/infrastructure/storage/postgresql/models/__init__.py` 导入 `BrandTemplateModel` 后共 30 张表）
-**When** 在**独立临时数据库**（`CREATE DATABASE sisys_contract_mig_<uuid8>`，`finally` 中 `DROP DATABASE … WITH (FORCE)`）执行全链往返 `upgrade head → downgrade base → upgrade head`，随后以 `information_schema` / `pg_indexes` / `pg_constraint`（按 `pg_constraint.conindid` 剔除 PG 为 PK/UNIQUE 自动生成的 backing index）与 ORM 元数据执行四维分层对账
+**When** 在**独立临时数据库**（`CREATE DATABASE sisys_contract_mig_<uuid8>`，`finally` 中 `DROP DATABASE … WITH (FORCE)`）执行全链往返 `upgrade head → downgrade base → upgrade head`，随后以 `information_schema` / `pg_index` / `pg_constraint`（使用 `NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conrelid = i.indrelid AND con.conindid = c.oid AND con.contype IN ('p', 'u', 'x'))` 精准剔除 PG 为 PK/UNIQUE/EXCLUSION 自动生成的 backing index——**必须限定 `contype IN ('p', 'u', 'x')` 与 `conrelid = indrelid`，防止 `contype = 'f'` 外键 `conindid` 误剔除显式唯一索引**）与 ORM 元数据执行四维分层对账
 **Then** 全链往返零错误；四维分层对账全部通过——
 1. **表级（零容忍）**：`pg_registry.metadata.tables ∪ {"saga_instance"} == 临时库迁移建表集合`（排除 `alembic_version`；新增 `memory_metadata` / `memory_change_history` / `memory_group_members` 与补导入的 `brand_templates` 均在列；`event_store`/`idempotency_records` 为运行期原生 DDL 表，纯迁移库不出现）；
 2. **列级（列名与可空性 30/30 零容忍；类型双边锁基线）**：全部 30 张共有表列名集合与 `is_nullable` 100% 零差异；5 张存量表 7 列历史类型差异（`documents.file_size_bytes` BigInteger vs Integer 及 6 列 JSONB vs JSON）固化为冻结常量 `_HISTORICAL_COLUMN_TYPE_DRIFT` 且断言 `actual == frozen`（只减不增）；
-3. **索引/约束级（新表/修表零差异 + 18 表历史漂移双边锁基线）**：`memory_*` 3 张新表与 `event_outbox` 新增声明的 2 个索引（`ix_event_outbox_status` / `ix_event_outbox_created_at`，清偿 `7-4-DF4`）100% 零差异；其余 18 张存量表的历史索引名/列数/CHECK 名/UNIQUE-vs-唯一索引形态漂移精确固化为冻结基线 `_HISTORICAL_INDEX_CONSTRAINT_DRIFT` 且断言 `actual == frozen`（任何增量漂移立即红，历史项清偿后未缩基线也红；清偿归宿登记于 `deferred-work.md`）；
+3. **索引/约束级（新表/修表零差异 + 18 表历史漂移双边锁基线）**：`memory_*` 3 张新表（全部 5 个索引及约束/外键）与 `event_outbox` 新增声明的 2 个索引（`ix_event_outbox_status` / `ix_event_outbox_created_at`，清偿 `7-4-DF4`）100% 零差异；存量 18 张表（含 `event_outbox` 的 CHECK 约束漂移）在已合入迁移 `001`–`021` 中遗留的历史索引名/列数/CHECK 名/UNIQUE-vs-唯一索引形态漂移精确固化为冻结基线 `_HISTORICAL_INDEX_CONSTRAINT_DRIFT` 且断言 `actual == frozen`（任何增量漂移立即红，历史项清偿后未缩基线也红；清偿归宿登记于 `deferred-work.md`）；
 4. **迁移链健康守卫**：恰一个 head（`"022"`）、恰一个 base（`"001"`）、22 个脚本均定义 `upgrade()` 与 `downgrade()` 且 `ast.parse` 语法有效（修复 `tests/unit/architecture/test_sqlalchemy_architecture.py::test_alembic_migration_syntax` 指向不存在目录 `alembic/versions` 的虚绿缺陷）
 
 **验证标准/Validation Criteria:**
 - [ ] `tests/contracts/test_database_contract_alembic.py::TestAlembicChainRoundtrip` 在临时库断言 `alembic current` 为 `022`（head）、`downgrade base` 后公共 schema 零业务表、再次 `upgrade head` 幂等
 - [ ] `TestOrmMigrationParity` 四维对账全绿：表级白名单仅 `{"saga_instance": "原生 SQL 仓储（saga_repository.py），非声明式 ORM——不反向重构"}`；列名与可空性 30/30 零白名单；历史类型与索引/约束冻结基线双向等值断言（只减不增）
 - [ ] `022_memory_tables.py` 的 DDL 单一真源为 `src/infrastructure/storage/postgresql/models/memory.py` 三个模型——覆盖全部列、可空性、**全部 5 个索引**（`ix_memory_metadata_user_id`、`ix_memory_metadata_type`、**`ix_memory_metadata_deleted_at`**、**`ix_memory_change_history_memory_id`**、`ix_memory_group_members_group_user` 唯一索引）、`name` 唯一约束、`memory_id` 外键 `ON DELETE CASCADE` 与 `(group_id, user_id)` 复合主键；`downgrade()` 精确逆序删除三表；已合入的 `001`–`021` **零改动**（`git diff --stat deploy/postgresql/alembic/versions/` 仅新增 022 一个文件）
-- [ ] `src/infrastructure/storage/postgresql/models/__init__.py` 修复：导入并导出 `BrandTemplateModel`；`__all__` 补 `MemoryGroupMemberModel`；删除 `AuditLogModel` / `AuditOutboxModel` 的重复条目
+- [ ] `src/infrastructure/storage/postgresql/models/__init__.py` 修复：**导入并导出** `BrandTemplateModel` 与 `MemoryGroupMemberModel`（缺 `import` 将触发 ruff `F822`）；删除 `AuditLogModel` / `AuditOutboxModel` 的重复条目
 - [ ] 既有迁移测试零回归：`tests/integration/test_integration_accessibility.py::test_alembic_021_roundtrip_on_isolated_temp_database`（020↔021 往返）与其余单迁移静态断言全绿
 - [ ] 变异实证：在临时库中重命名一列 / 删除一索引（含 `memory_*` 任一索引）后对账必红；还原后绿
 
@@ -215,7 +215,7 @@
 - [ ] `tests/unit/interfaces/cli/test_contract_commands.py`：三条命令的 `execute_command` 契约（6 项共享选项全声明、短路优先级 `--yes`+`--cost-budget` 守卫 → `--dry-run` → `--mock`[固定四键冻结 DTO] → `real_runner`）、退出码（有效/兼容 = 0；无效/破坏性/零基线 = 1，经 `CliRunner` 实测 `result.exit_code == 1`）、`--window` 越界抛 `ValidationError(201)`、四格式输出；双子进程 `sys.modules` 守卫（零加载 `fastapi` / `pydantic` / `yaml` / `openapi_spec_validator` / `schemathesis` / `src.application.services.api_contract_service` / `src.domain.services.openapi_*`）
 - [ ] `tests/unit/interfaces/api/middleware/test_api_gateway_middleware.py::test_non_domain_exception_renders_500_shape` 改写存量反断言：500 体内含 `"context": {}`，响应头含 `X-Error-Code: EXCEPTION_999` 与 `X-Request-ID`；`test_internal_error_logs_a_quoted_request_id` 零回归
 - [ ] `tests/unit/interfaces/api/test_request_id.py`：清洗函数对合法值原样返回、非 `None` 标量经 `str()` 兼容 `12345 → "12345"`；空白 / 非 ASCII / 控制字符 / 超长（>128）/ `None` 返回 `None`；中间件对非法值回退生成 UUID；`ExceptionContextMiddleware`、`ApiGatewayMiddleware` 与 `exception_handlers.py` 复用同一函数（AST 守卫零私有重复实现）
-- [ ] `tests/unit/architecture/test_arch_api_contract.py::TestToolchainHooksReachable`：解析 `.pre-commit-config.yaml` 断言三个 `pre-push` 钩子的 `entry` 命令与目标路径真实存在（且 `validate-schemas` 不限于 `types: [python]`）；解析 `Makefile` 断言 `validate-schemas` / `validate-openapi` / `validate-contracts` / `test-contracts` / `test-bdd` 目标均经 `$(POETRY) run` 且引用路径与选项真实有效
+- [ ] `tests/unit/architecture/test_arch_api_contract.py::TestToolchainHooksReachable`：解析 `.pre-commit-config.yaml` 断言三个 `pre-push` 钩子的 `entry` 命令与目标路径真实存在（`validate-schemas` 不限于 `types: [python]`；`pytest-bdd` 含 `-o addopts= --strict-markers` 且不含 `--bdd-verbose`）；解析 `Makefile` 断言 `validate-schemas` / `validate-openapi` / `validate-contracts` / `test-contracts`（命令体 `$(POETRY) run pytest tests/contracts/` 且登记于 `.PHONY` 与 `help:`）/ `test-bdd` 目标均经 `$(POETRY) run` 且引用路径与选项真实有效
 - [ ] `scripts/check_coverage_gates.py` 的 `src/interfaces ≥85%` 档位「先测后定」（Task 11.7 摸底实测、Task 14.5 全量测试就绪后终判并落档）：实测 ≥85% 则增设档位并在 `test_arch_api_contract.py` 补单测；<85% 则不增设，并以实测数值在 `deferred-work.md` 续登记 `7-4-OD-25` / `7-5-OD-6`
 - [ ] `poetry run lint-imports` 5/5、`test_hexagonal_architecture_constraints.py` 全绿、`tests/acceptance/test_acceptance_unified_cli.py` 的 CLI 框架 P95 < 500ms 零回归
 
@@ -225,13 +225,13 @@
 
 **Given** Task 0 ~ Task 14 全部完成
 **When** 执行收尾验收场景
-**Then** 本 Story「文件清单 File List」五节（新增源码与迁移 / 修改既有源码与配置 / 修改既有文档 / 新增测试 / 修改既有测试）与验收文件冻结常量元组**双向完全相等**，全部交付文件磁盘存在非空且关键修改点经 AST / 标识符实证到位（不依赖会在后续提交或浅克隆 CI 中永久变红的 `git diff <sha>..HEAD` 全量断言）；全部可收集测试文件可被 pytest 正常收集（子进程 `--collect-only` 非零收集且零错误，排除 `.feature` 与非测试辅助模块 `tests/contracts/_openapi_reconcile.py`）；`.feature` 全部场景与 `@scenario` 绑定 1:1 相等
+**Then** 本 Story「文件清单 File List」五节（新增源码与迁移 / 修改既有源码与配置 / 修改既有文档 / 新增测试 / 修改既有测试）与验收文件冻结常量元组**双向完全相等**，全部交付文件磁盘存在非空且关键修改点经 AST / 标识符实证到位（不依赖会在后续提交或浅克隆 CI 中永久变红的 `git diff <sha>..HEAD` 全量断言）；全部可收集测试文件可被 pytest 正常收集（子进程 `--collect-only` 非零收集且零错误，排除 `.feature` 与两个非测试辅助模块 `tests/contracts/_openapi_reconcile.py`、`tests/contracts/_schemathesis_runtime.py`）；`.feature` 全部场景与 `@scenario` 绑定 1:1 相等
 **And** 全量门禁通过：`ruff check --no-cache` / `ruff format --check` / `mypy --no-incremental src/ tests/` / `lint-imports` / 分层覆盖率门禁 / 三条异常红线自查零输出 / Bandit 与 `detect-secrets`
 
 **验证标准/Validation Criteria:**
-- [ ] `tests/acceptance/test_acceptance_api_contract.py` 的 AC-9 场景沿用 Story 7-5 范式，以 Markdown 正则解析函数 `_parse_file_list_section()` 解析本 Story 文件清单五节 ↔ 冻结常量元组双向相等，逐项验证磁盘存在非空，并对核心修改文件以 `ast.parse` 验证新增/修订符号定义在位（一次性 `git diff --name-only e7191c3a..HEAD` 仅作开发收尾手工核对，不写入持久化 CI 断言）
+- [ ] `tests/acceptance/test_acceptance_api_contract.py` 的 AC-9 场景沿用 Story 7-5 范式，以 Markdown 正则解析函数 `_parse_file_list_section()` 解析本 Story 文件清单五节 ↔ 冻结常量元组双向相等，逐项验证磁盘存在非空，并对核心修改文件以 `ast.parse` 验证新增/修订符号定义在位（一次性 `git diff --name-only <dev-base-sha>..HEAD` 仅作开发收尾手工核对，`<dev-base-sha>` 为 Dev Story 启动前的文档终稿收敛提交，不写入持久化 CI 断言）
 - [ ] `test_feature_scenarios_all_bound()`：`.feature` 场景名集合 == `@scenario` 绑定集合，数量相等且无重复
-- [ ] 子进程 `pytest -o addopts= --strict-markers --collect-only -q -p no:cacheprovider <全部新增与修改的 .py 测试文件（不含 .feature 与 _openapi_reconcile.py）>` 退出码 0、收集数 > 0；辅助模块 `tests/contracts/_openapi_reconcile.py` 另以 `importlib.import_module` 验证可导入非空
+- [ ] 子进程 `pytest -o addopts= --strict-markers --collect-only -q -p no:cacheprovider <全部新增与修改的 .py 测试文件（不含 .feature、_openapi_reconcile.py 与 _schemathesis_runtime.py）>` 退出码 0、收集数 > 0；两个辅助模块 `tests/contracts/_openapi_reconcile.py` 与 `tests/contracts/_schemathesis_runtime.py` 另以 `importlib.import_module` 验证可导入非空
 - [ ] 全量门禁命令全部退出码 0，结果落档到故事「完成清单 Completion Notes List」
 
 ---
@@ -266,7 +266,7 @@
 
 - [ ] 领域服务 `src/domain/services/openapi_compatibility.py::OpenApiCompatibilityService.diff(current, baseline) -> CompatibilityReport`：迭代式（显式栈）遍历，单次 `diff()` 局部字典按 `baseline_refs`/`current_refs` 分存 `$ref` 解引用缓存（不依赖 `id()`），以访问栈 `(baseline_ref, current_ref)` 双侧对判环，深度上限 `MAX_SCHEMA_DEPTH`，报告上限 `MAX_CHANGES_REPORTED`
 - [ ] 领域服务 `src/domain/services/openapi_spec_linter.py::OpenApiSpecLinter.lint(document, *, enforce_domain_error: bool = True) -> tuple[str, ...]` 与 `.pending_operations(document) -> tuple[str, ...]`：纯净度规则 L1–L8（见「API 契约」节），迭代式遍历同款有界性保证
-- [ ] 接口层模型（R4）：`src/interfaces/api/shared_models.py` 仅新增 Pydantic v2 响应模型 `DomainErrorDetail`（`code: str`、`message: str`、`context: dict[str, Any]`[无默认值，保证落入 `required`]、`cause: DomainErrorDetail | dict[str, str] | None = None` 并配 `model_config = ConfigDict(json_schema_extra=_patch_domain_error_detail_schema)` 将 `cause` schema 规范化为与静态规范逐键一致的递归 `oneOf` 且无 `null`；**不单建 `DomainErrorCause` BaseModel**，避免 `components.schemas` 产生孤立模型）与 `DomainErrorResponse`（`error: DomainErrorDetail`、`request_id: str`）；遗留 `ErrorResponse(detail: str)` **退役删除**
+- [ ] 接口层模型（R4）：`src/interfaces/api/shared_models.py` 顶部声明 `from __future__ import annotations`，仅新增 Pydantic v2 响应模型 `DomainErrorDetail`（`code: str`、`message: str`、`context: dict[str, Any]`[无默认值，保证落入 `required`]、`cause: DomainErrorDetail | dict[str, str] | None = None`，类定义后立即调用 `DomainErrorDetail.model_rebuild()` 闭合自引用；配 `model_config = ConfigDict(json_schema_extra=_patch_domain_error_detail_schema)`——**回调必须动态从 `schema["properties"]["cause"]` 的 `anyOf`/`oneOf` 提取 Pydantic 内部预生成的 `self_ref`（严禁硬编码 `"#/components/schemas/DomainErrorDetail"`，否则直接调 `model_json_schema()` 抛 `KeyError`）**并覆写为无 `null` 两分支 `oneOf`；`openapi_schema.py` 注入 `DomainErrorResponse` 时须将返回字典中的 `"$defs"` 提升至 `components.schemas` 平级；序列化过 JSON Schema 2020-12 校验时统一使用 `model_dump(exclude_none=True)`——仅剔除字段级 `cause=None` 而保留 `context` 内部键；**不单建 `DomainErrorCause` BaseModel**，避免 `components.schemas` 产生孤立模型）与 `DomainErrorResponse`（`error: DomainErrorDetail`、`request_id: str`）；遗留 `ErrorResponse(detail: str)` **退役删除**
 - [ ] SAP 模型：`SAPMessage` 新增 `protocol_version: str = SAP_PROTOCOL_VERSION`（第 16 个字段，`SAP_PROTOCOL_VERSION` 经 `src/interfaces/sap/types.py` 单一真源常量默认值注入）
 - [ ] 迁移规格：Alembic `022_memory_tables.py`（`revision = "022"`、`down_revision = "021"`），三表 DDL 单一真源为 `models/memory.py`（含全部 5 个索引、`name` 唯一约束、`memory_id` CASCADE FK 与 `(group_id, user_id)` 复合主键）
 
@@ -374,7 +374,7 @@
 | 受保护操作（`rule.access is AccessLevel.AUTHENTICATED`，67 个，`security: [{Bearer: []}]`） | 另加 `401` | `EXCEPTION_205`，响应头 `WWW-Authenticate: Bearer`（透传 5 个操作强制 `security: []`，修正 `POST /auth/logout` 运行时误注入） |
 | 存在操作专属语义的路由 | 操作专属 `404` / `409` / `410` / `422`（`DomainErrorResponse`）/ `423` / `502` 等 | 保留并对齐各操作真实 `responses=`（含 `DELETE /roles/{role_id}` 的 `422` `CannotDeleteSystemRoleError` 与 `409` `CannotDeleteRoleWithUsersError`、14 类合法业务 422；**仅剥离 FastAPI 自动生成引用 `HTTPValidationError` 的 422**） |
 
-> **静态侧 DRY 写法**：在 `servers:` 之后、`paths:` 之前新增顶层扩展块 `x-response-templates:`，以 YAML 锚点定义 `&sisys_bad_request` / `&sisys_unauthorized` / `&sisys_forbidden` / `&sisys_length_required` / `&sisys_payload_too_large` / `&sisys_rate_limited` 六个内联响应对象；`components.responses` 既有五项与各操作以别名（`*sisys_rate_limited`）引用——**加载后即为操作级内联对象**（不产生 `$ref`），满足 `test_api_contract_api_gateway.py::test_component_responses_not_attached_per_operation`。`x-response-templates` 为 `x-` 扩展，`openapi-spec-validator` 与 Schemathesis 均忽略；对账器与 linter 跳过该顶层键；`YamlOpenApiSpecLoader` 返回前 `copy.deepcopy` 解除共享字典内存别名。**契约以加载后的字典结构为唯一判据**——等价的纯内联展开写法亦被接受。
+> **静态侧 DRY 写法**：在 `servers:` 之后、`paths:` 之前新增顶层扩展块 `x-response-templates:`，以 YAML 锚点定义 `&sisys_bad_request` / `&sisys_unauthorized` / `&sisys_forbidden` / `&sisys_length_required` / `&sisys_payload_too_large` / `&sisys_rate_limited` 六个内联响应对象；`components.responses` 既有五项与各操作以别名（`*sisys_rate_limited`）引用——**加载后即为操作级内联对象**（不产生 `$ref`），满足 `test_api_contract_api_gateway.py::test_component_responses_not_attached_per_operation`。**防呆硬锁**：`&sisys_rate_limited` 的 `headers` 键集必须精确等于 `{"Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-Error-Code", "X-Request-ID"}`（6 键多一少一均红，受 `test_api_contract_api_gateway.py:247-248` 锁定）且三项 `minimum`（`1`/`1`/`0`）不变。`x-response-templates` 为 `x-` 扩展，`openapi-spec-validator` 与 Schemathesis 均忽略；对账器与 linter 跳过该顶层键；`YamlOpenApiSpecLoader` 返回前 `copy.deepcopy` 解除共享字典内存别名。**契约以加载后的字典结构为唯一判据**——等价的纯内联展开写法亦被接受。
 
 #### CLI 契约 (CLI Contract — `sisys contract`)
 - [ ] 三条只读诊断命令统一走 `src/interfaces/cli/controllers/base.py::execute_command(ctx, resolve, real_runner)`，控制器模块定义静态常量 `PORT_NAME = "api_contract_service"`；**3 条命令签名均须显式声明完整 6 项共享选项**（从 `src/interfaces/cli/_params.py` 导入：`yes: _params.YesOption = False`、`cost_budget: _params.CostBudgetOption = None`、`session: _params.SessionOption = ""`、`dry_run: _params.DryRunOption = False`、`mock: _params.MockOption = False`、`fmt: _params.FormatOption = _params.OutputFormat.TABLE`），与 Story 7-1/7-4/7-5 短路优先级（`--yes`+`--cost-budget` 守卫 → `--dry-run` → `--mock`[由 `execute_command` 统一短路输出四键冻结 DTO `{"mock": True, "command", "parameters", "session"}`，不自造样例报告] → `real_runner`）100% 一致
@@ -423,10 +423,10 @@
 - 步骤函数使用文件级共享事件循环 `_shared_loop().run_until_complete()` 运行 async 测试（避免跨场景 `Event loop is closed`）
 - 同一中文文本可能需要同时支持 given/when 装饰器
 - 不要使用 `@pytest.mark.asyncio`（会导致 context 数据丢失）
-- **取消全局 `Background` 探活**：文件级 `pytestmark` 仅挂 `pytest.mark.xdist_group("api-contract-acceptance")`；`@pytest.mark.database` / `@pytest.mark.redis` / `@pytest.mark.minio` 按场景精准标在对应 `@scenario` 函数上；所需服务不可达时在按需 `Given` 步骤中动态 `pytest.skip(...)`（禁止 `@pytest.mark.skip` 写死）
+- **取消全局 `Background` 探活**：文件级 `pytestmark` 仅挂 `pytest.mark.xdist_group("api-contract-acceptance")`；`@pytest.mark.database` / `@pytest.mark.redis` 按场景精准标在对应 `@scenario` 函数上（写 MinIO 端点已纳入 16 项排除集，全 33 场景零 MinIO 依赖）；所需服务不可达时在按需 `Given` 步骤中动态 `pytest.skip(...)`（禁止 `@pytest.mark.skip` 写死）
 - **严禁 `scenarios()` 自动发现**（与 `@scenario` 并存会双执行）；文末独立 `test_feature_scenarios_all_bound()` 做「feature 场景数 == `@scenario` 绑定数」双向对账
 - **全程禁用 `unittest.mock`**（哨兵/故障注入用手写薄包装）；HTTP 一律 `httpx.AsyncClient(transport=ASGITransport(app=app, client=(peer, 40000)), base_url="http://testserver")`；测试 500 探针时显式 `raise_app_exceptions=False`
-- **`create_app()` 前置纪律**（沿用 7-5）：`create_app()` 装配期即 `resolve("auth_service")` 校验 `JWT_SECRET_KEY`（≥32 字符）——所有调用场景先注入测试密钥（行尾加 `# pragma: allowlist secret`）并**定向**暂存/恢复受影响 SINGLETON（严禁 `clear_singleton()` / `clear_scoped()` 全量清空）；限流键经 `build_key("gateway_ratelimit", f"{tier}:{identity}")` 清理
+- **`create_app()` 与全量端口快照隔离纪律**（升级自 7-5 16 端口子集）：`create_app()` 装配期即 `resolve("auth_service")` 校验 `JWT_SECRET_KEY`（≥32 字符）——所有调用场景先注入测试密钥（行尾加 `# pragma: allowlist secret`），并复用 `tests/contracts/_schemathesis_runtime.py` 的**全量 `Resolver` 快照暂存/恢复**（保留精确 10 个 `_PRESERVED_SINGLETON_PORTS`：6 个 bootstrap 事件处理器 + `event_listener` + `agent_tracing` + `metrics` + `latency_metrics`，弹出其余 `_instances` 并暂存/清空全部 `_scoped_context`——严禁调用 `clear_singleton()` 直接丢弃，覆盖全部持旧 `session_factory`/`entity_extraction_rule` 的 SINGLETON 与 SCOPED 端口）；执行 **7 步逆序 teardown**（先在 `client.portal` 仍存活时仅关闭本夹具新建连接池 → 退出 `StarletteTestClient` → 还原 `_instances`/`_scoped_context` → `mp.undo()` → 销毁临时库 → 清理本次 `peer_ip` 限流键 → 汇总异常）
 - **CLI 场景严禁调用 `main_cli.main()`**（规避 `7-4-DF1` 的 `load_dotenv` 环境污染），统一经 `create_cli_app(resolve)` + `CliRunner`，并在 `finally` 显式 `asyncio.set_event_loop(_shared_loop())`
 - **Edge Cases 必须包含异常路径** — 覆盖：规范结构非法 / 纯净度违规 / 破坏性变更（463 之外的契约失败均为 201 类）；SAP 不支持版本（`EXCEPTION_463`）；HTTP 真实端点 400（`EXCEPTION_201`）、401（`EXCEPTION_205`）、429（`EXCEPTION_501`）、500 探针（`EXCEPTION_999`），响应体验证 `error.code` + `error.message` + `error.context` + `request_id` + `X-Error-Code`
 
@@ -455,7 +455,7 @@
 - [ ] 上述规范项全部定义完毕（含值对象、30 类变更归级表、L1–L8、端口与方法契约、异常契约、API/CLI 契约、网关策略表、链路接线断言清单）
 - [ ] `docs/architecture/architecture.md`（CRLF）、`docs/architecture/interface-design.md`（CRLF）、`docs/architecture/sisys-uni-exception-design.md`（纯 LF）同步完成
 - [ ] Gherkin 验收测试与全部契约测试骨架已编写，运行确认失败（🔴 红阶段验证）
-- [ ] **SDD 工具链实证探针**完成并落档（Task 0.4）：① `schemathesis.experimental.OPEN_API_3_1.enable()` 后 `from_path("docs/api/openapi.yaml", app=create_app(), validate_schema=True)`（不覆写 `base_url`）走进程内 `ASGITransport` 零网络请求；② `from_pytest_fixture("<fixture>")` + `@schema.parametrize()` 延迟加载在 pytest 收集期零 `create_app()` 副作用（`--collect-only` 子进程实证）；③ `schema.exclude(operation_id=[...])`、`GenerationConfig(with_security_parameters=False)`、`case.call_and_validate(headers=..., checks=...)`、multipart/form-data 正向生成（不使用 `fast_api` fixup）可用；④ `OpenAPIV31SpecValidator(doc).iter_errors()` 两阶段容错实证及全仓路由裸 `UUID()`/`int()` 500 排查清单落档
+- [ ] **SDD 工具链实证探针**完成并落档（Task 0.4）：① `schemathesis.experimental.OPEN_API_3_1.enable()` + `schemathesis.openapi.format("uuid", st.uuids().map(str))` 后，以 `_no_lifespan_asgi(create_app(), peer_ip)` + 单 `StarletteTestClient(..., raise_server_exceptions=False)` + `PersistentASGITransport` 覆写 `schema.transport`，`from_path("docs/api/openapi.yaml", app=wrapped_app, validate_schema=True, generation_config=GenerationConfig(with_security_parameters=False, allow_x00=False))`（不覆写 `base_url`）零 `_lifespan()`/`shutdown()` 触发且唯一事件循环复用；② `from_pytest_fixture("<fixture>")` + `@schema.parametrize()` 延迟加载在 pytest 收集期零 `create_app()` 副作用（`--collect-only` 子进程实证）；③ `schema.exclude(operation_id=[...])`、`if case.headers is None: case.headers = {}` + `case.call_and_validate(headers=...)`、`schema.get_all_operations()` 经 `res.ok()` 解包可用（不使用 `fast_api` fixup）；④ `OpenAPIV31SpecValidator(doc).iter_errors()` 两阶段容错实证及 5 类隐藏 500 雷区复核清单落档
 - [ ] 前置留项核对（`deferred-work.md` 关联条目）与本 Story 新增 OD/历史基线条目已落档
 
 ---
@@ -492,7 +492,7 @@
 | **TDD 契约测试** | 端口契约 / Registry / Resolver / ContractGate | 3 个新增端口 8 维元数据、工厂参数名 `resolver`、源码与运行态接线（分 Task 0/2/3 三段演进） | `tests/contracts/test_port_contract_api_contract.py` | Task 0 / Task 2 / Task 3 |
 | **TDD 契约测试** | API 契约 / 静态规范纯净度 | 结构校验、L1–L8、计数冻结、待实现白名单、安全方案统一 | `tests/contracts/test_api_contract_openapi_conformance.py` | Task 0 / Task 4 |
 | **TDD 契约测试** | API 契约 / 运行时零漂移 | 共享归一化对账器 + yaml ↔ `create_app().openapi()` 全维度递归对账 + 对账器正负样本自检 + 行为一致性（400/401/403/429） | `tests/contracts/_openapi_reconcile.py`（非测试辅助）, `tests/contracts/test_api_contract_openapi_runtime_drift.py` | Task 0 / Task 5 |
-| **TDD 契约测试** | API 契约 / Schemathesis 运行态 | 匿名层全量操作、认证 Positive/Negative 层（排除集外）、七类真实错误体校验、检出力自检 | `tests/contracts/test_api_contract_openapi_runtime.py`, `tests/contracts/test_api_contract_openapi_runtime_auth.py` | Task 0 / Task 6 |
+| **TDD 契约测试** | API 契约 / Schemathesis 运行态 | 共享运行态辅助（`PersistentASGITransport` + 全量快照 7 步 teardown + 16 项排除集 + 14/3 必然 2xx 基线）+ 匿名层 72 操作 + 认证 Positive 56 操作 / Negative 互斥四桶 + 七类真实错误体校验 + 检出力自检 | `tests/contracts/_schemathesis_runtime.py`（非测试辅助）, `tests/contracts/test_api_contract_openapi_runtime.py`, `tests/contracts/test_api_contract_openapi_runtime_auth.py` | Task 0 / Task 6 |
 | **TDD 契约测试** | 向后兼容性 | 基线存在与哈希锁定、零破坏性变更、白名单为空、弃用周期 | `tests/contracts/test_api_contract_compatibility.py` | Task 0 / Task 7 |
 | **TDD 契约测试** | SAP 消息契约 | 16 字段、遗留 15 字段兼容、463 拒绝面、wire 往返、兼容窗口数学不变量守卫 | `tests/contracts/test_sap_contract_message.py` | Task 0 / Task 8 |
 | **TDD 契约测试** | 领域事件契约 | 53 事件注册、规范化往返、`Sequence[str]` 与容器类型化还原、56 键通道双登记 | `tests/contracts/test_event_contract_registry.py` | Task 0 / Task 9 |
@@ -547,11 +547,11 @@
 
 | 约束类型 | 规则 | 违反后果 |
 |---------|------|---------|
-| **临时库隔离** | Alembic 全链往返与 **Schemathesis 认证层写端点 fuzz** 均在独立临时库（`CREATE DATABASE sisys_contract_{mig,st}_<uuid8>`，认证层先 `alembic upgrade head`）执行，子进程/应用经 `POSTGRES_DATABASE` 环境变量覆写目标库；`finally` 中先 `dispose()` 再 `DROP DATABASE … WITH (FORCE)`（沿用 `test_integration_accessibility.py` 021 往返先例） | 误降级共享库或写 fuzz 污染并行测试共享表、残留临时库 |
+| **临时库隔离** | Alembic 全链往返与 **Schemathesis 认证层写端点 fuzz** 均在独立临时库（`CREATE DATABASE sisys_contract_{mig,st}_<uuid8>`，认证层先 `alembic upgrade head`）执行，子进程/应用经 `POSTGRES_DATABASE` 环境变量覆写目标库；认证层采用**全量 `Resolver` 快照暂存/恢复**（保留 10 个 `_PRESERVED_SINGLETON_PORTS`，清空并还原 `_scoped_context`）+ **7 步逆序 teardown**（先在 `client.portal` 存活期关闭新建 PG/Redis/Qdrant/Neo4j/Embedding 池，再退 `StarletteTestClient`、还原双字典、`mp.undo()`、`DROP DATABASE … WITH (FORCE)`、清限流键） | 误降级共享库、写 fuzz 污染共享表、旧 `session_factory` 绕过临时库或 `Event loop is closed` |
 | **Schema 自创建** | 契约/集成场景依赖 CI compose 服务；本地不可达时动态 `pytest.skip` | 环境不一致 |
-| **资源唯一性** | HTTP 场景配独立 `_fresh_peer()`（`198.18.x.y`，`uuid4().int` 生成防多进程碰撞；涉 `GET /system/metrics` 200 场景时经 `GATEWAY_METRICS_ALLOWED_NETWORKS` 临时包含 `198.18.0.0/15`）与随机 `user_id`；`POST /auth/logout` 单独签发一次性 JWT；临时库名含 `uuid` 前缀 | 限流桶碰撞 / 共享令牌被吊销 / 库名冲突 |
+| **资源唯一性** | HTTP 场景配独立 `_fresh_peer()`（`198.18.x.y`，`uuid4().int` 生成防多进程碰撞，由 `_no_lifespan_asgi(app, peer_ip)` 注入 `scope["client"]` 覆盖 `starlette_testclient` 默认 `"testclient"`；同步将 `GATEWAY_METRICS_ALLOWED_NETWORKS` 扩展包含 `198.18.0.0/15`）与随机 `user_id`；`POST /auth/logout` 单独签发一次性 JWT；临时库名含 `uuid` 前缀 | 限流桶撞 `0.0.0.0` / `metrics` 恒 403 / 共享令牌被吊销 / 库名冲突 |
 | **并行隔离** | 集成测试加 `pytest.mark.xdist_group("api-contract-integration")`，验收测试加 `pytest.mark.xdist_group("api-contract-acceptance")`，Schemathesis 两模块各自 `xdist_group`；耗时/性能阈值乘 `SISYS_TEST_PARALLELISM` | 跨 worker 干扰或性能门禁抖动 |
-| **进程级状态隔离** | `schemathesis.experimental.OPEN_API_3_1.enable()` 仅在 Schemathesis 测试模块顶层调用；**不注册进程级 `@schemathesis.auth()` 全局提供者**（经 `GenerationConfig(with_security_parameters=False)` + `case.call_and_validate(headers=...)` 逐例传入）；Hypothesis profile 以 `settings.register_profile` + 独立命名并在模块内 `load_profile`，不修改全局默认 profile；事件合成测试类必须定义在测试函数体内且 `finally` 从 `DomainEvent._registry` 弹出 | 同 worker 其他测试被串扰或 `len(_registry)==53` 被污染 |
+| **进程级状态隔离** | `schemathesis.experimental.OPEN_API_3_1.enable()` 与 `schemathesis.openapi.format("uuid", st.uuids().map(str))`（**不覆写 `date-time`**）在 `_schemathesis_runtime.py` 统一调用；**不注册进程级 `@schemathesis.auth()` 全局提供者**（经 `GenerationConfig(with_security_parameters=False, allow_x00=False)` + `if case.headers is None: case.headers = {}` + `case.call_and_validate(headers=...)` 逐例传入）；`PersistentASGITransport` 避免每请求 `_lifespan()`/`shutdown()` 毁全进程池；Hypothesis profile 以 `settings.register_profile` + 独立命名并在模块内 `load_profile`，不修改全局默认 profile；事件合成测试类必须定义在测试函数体内且 `finally` 从 `DomainEvent._registry` 弹出 | 同 worker 串扰 / 连接池被毁 / `NoneType` 崩溃 / PG `\x00` 500 / `len(_registry)==53` 被污染 |
 | **环境变量隔离** | `JWT_SECRET_KEY`、全部 4 档 8 个 `GATEWAY_RATE_LIMIT_*`、`GATEWAY_METRICS_ALLOWED_NETWORKS` 等仅经 `MonkeyPatch`（类/模块级夹具手工 `pytest.MonkeyPatch()` + `try/yield/finally: mp.undo()`）注入 | 泄漏到同 worker 后续用例 |
 | **CLI 入口隔离** | CLI 单测与验收只调 `create_cli_app(resolve)` + `CliRunner`，**禁止直调 `main_cli.main()`**（`7-4-DF1`） | `load_dotenv` 污染进程环境 |
 | **清理粒度** | teardown 逆序执行清理登记（清理登记先于断言），单步失败收集不阻断后续清理 | 连接泄漏或状态残留 |
@@ -575,8 +575,8 @@
 | AC | 验收标准描述 | 关联 Task | 负责 Subtask | 测试文件 |
 |---|---|---|---|---|
 | AC-1 | 静态 OpenAPI 3.1 规范治理与纯净度门禁 | Task 0 / Task 1 / Task 4 / Task 14 | Subtask 0.1, 0.3, 0.7, 1.5–1.6, 4.1–4.7, 14.1–14.3 | `tests/contracts/test_api_contract_openapi_conformance.py`, `tests/unit/domain/services/test_openapi_spec_linter.py`, `tests/unit/domain/ports/test_openapi_spec_ports.py`, `tests/acceptance/test_acceptance_api_contract.py` |
-| AC-2 | 运行时 Schema 真实化与双向零漂移门禁 | Task 0 / Task 4 / Task 5 / Task 14 | Subtask 0.4, 0.7, 4.4–4.5, 5.1–5.6, 14.1–14.3 | `tests/contracts/_openapi_reconcile.py`（辅助）, `tests/contracts/test_api_contract_openapi_runtime_drift.py`, `tests/unit/interfaces/api/test_openapi_schema.py`, `tests/unit/interfaces/api/test_auth_endpoint_exceptions.py`（修改）, `tests/unit/interfaces/api/test_app.py`（回归）, `tests/acceptance/test_acceptance_api_contract.py` |
-| AC-3 | Schemathesis 运行态契约测试（四层、确定性、可检出、<5 分钟） | Task 0 / Task 4 / Task 6 / Task 12 / Task 14 | Subtask 0.4, 0.7, 4.5, 6.3–6.7, 12.2–12.4, 14.1–14.3 | `tests/contracts/test_api_contract_openapi_runtime.py`, `tests/contracts/test_api_contract_openapi_runtime_auth.py`, `tests/integration/test_integration_api_contract.py`, `tests/acceptance/test_acceptance_api_contract.py` |
+| AC-2 | 运行时 Schema 真实化与双向零漂移门禁 | Task 0 / Task 4 / Task 5 / Task 14 | Subtask 0.4, 0.7, 4.4–4.5, 5.1–5.6, 14.1–14.3 | `tests/contracts/_openapi_reconcile.py`（辅助）, `tests/contracts/test_api_contract_openapi_runtime_drift.py`, `tests/unit/interfaces/api/test_openapi_schema.py`, `tests/unit/interfaces/api/test_auth_endpoint_exceptions.py`（修改）, `tests/unit/interfaces/api/test_audit_endpoint.py`（修改）, `tests/unit/interfaces/api/test_domain_dictionary_api.py`（修改）, `tests/unit/interfaces/api/test_archive_routes.py`（修改）, `tests/unit/interfaces/api/test_document_upload_routes.py`（修改）, `tests/unit/interfaces/api/test_summary_routes.py`（修改）, `tests/unit/infrastructure/storage/test_role_repository.py`（修改）, `tests/unit/interfaces/api/test_app.py`（回归）, `tests/acceptance/test_acceptance_api_contract.py` |
+| AC-3 | Schemathesis 运行态契约测试（四层、确定性、可检出、<5 分钟） | Task 0 / Task 4 / Task 6 / Task 12 / Task 14 | Subtask 0.4, 0.7, 4.5, 6.3–6.7, 12.2–12.4, 14.1–14.3 | `tests/contracts/_schemathesis_runtime.py`（辅助）, `tests/contracts/test_api_contract_openapi_runtime.py`, `tests/contracts/test_api_contract_openapi_runtime_auth.py`, `tests/integration/test_integration_api_contract.py`, `tests/acceptance/test_acceptance_api_contract.py` |
 | AC-4 | 向后兼容性：基线冻结 + 领域兼容性引擎（30 类）+ 1–2 版本窗口门禁 | Task 0 / Task 1 / Task 3 / Task 7 / Task 14 | Subtask 0.1–0.2, 0.7, 1.1–1.4, 3.1–3.3, 7.1–7.5, 14.1–14.3 | `tests/unit/domain/services/test_openapi_compatibility.py`, `tests/unit/domain/value_objects/test_api_contract.py`, `tests/unit/application/services/test_api_contract_service.py`, `tests/contracts/test_api_contract_compatibility.py`, `tests/acceptance/test_acceptance_api_contract.py` |
 | AC-5 | SAP 消息契约与协议版本兼容 | Task 0 / Task 1 / Task 8 / Task 14 | Subtask 0.1–0.2, 0.6, 0.9, 1.7–1.8, 8.1–8.5, 14.1–14.3 | `tests/contracts/test_sap_contract_message.py`, `tests/unit/interfaces/sap/test_protocol_version.py`, `tests/unit/domain/exceptions/test_sap_exceptions.py`（修改）, `tests/unit/domain/exceptions/test_code_ranges.py`（修改）, `tests/acceptance/test_acceptance_api_contract.py` |
 | AC-6 | 领域事件契约（53 事件全量 + `Sequence` 类型化还原） | Task 0 / Task 9 / Task 14 | Subtask 0.1, 0.6–0.7, 9.1–9.5, 14.1–14.3 | `tests/contracts/test_event_contract_registry.py`, `tests/acceptance/test_acceptance_api_contract.py` |
@@ -601,7 +601,7 @@
 - [ ] Subtask 0.1: 冻结范围与真源常量——零新增领域事件（56 通道键不变）、53 事件清单、唯一新异常码 `EXCEPTION_463`、`API_VERSION = "0.1.0"`、`DEFAULT_BASELINE_WINDOW = 2`、待实现白名单（YAML 路径键口径：`/security/*` 10 操作 + `POST /search/layered`）、认证层排除集初版（按 `operationId` 索引，逐项附原因）
 - [ ] Subtask 0.2: 冻结数据模型（值对象字段表、`SpecValidationResult` / `SpecCheckReport` / `BatchCompatibilityReport` 形态）、核心方法契约表、30 类变更归级表（含请求逆变 / 响应协变 / 安全布尔蕴含与 Schema 规范化公理）、L1–L8 规则表、领域 `GatewayRouteTable` 驱动的网关错误响应挂载策略表、Alembic 022 规格（三表 DDL 单一真源为 `models/memory.py`，含全部 5 个索引）及 18 表历史漂移冻结基线框架
 - [ ] Subtask 0.3: 编写 AC-1 门禁契约测试 `tests/contracts/test_api_contract_openapi_conformance.py`（`OpenAPIV31SpecValidator(doc).iter_errors()` 结构校验；对未建领域 linter 以 `importlib.import_module()` 字符串延迟加载，**零静态 `from src.<未建模块>`**；主规范 L1–L8 全严检、嵌入规范 `enforce_domain_error=False`；含 L1–L8 正负样本自检、路径 71 / 操作 83 / `operationId` 冻结计数、待实现白名单守卫、安全方案统一断言），运行确认红阶段失败
-- [ ] Subtask 0.4: 编写 AC-2/AC-3 骨架并执行 **SDD 工具链实证探针**——① `tests/contracts/test_api_contract_openapi_runtime_drift.py`（共享归一化对账器落位 `tests/contracts/_openapi_reconcile.py`，正负样本 ≥ 12 类）；② `tests/contracts/test_api_contract_openapi_runtime.py` 与 `test_api_contract_openapi_runtime_auth.py`（`from_pytest_fixture` + `from_path(..., app=app)` 延迟加载骨架）；③ 探针四项（见 Task 0 完成标志，含全仓路由裸 `UUID()`/`int()` 500 排查）以 `poetry run python -c` 实测并把输出摘要落档到本 Story「调试记录」；运行确认红阶段失败
+- [ ] Subtask 0.4: 编写 AC-2/AC-3 骨架并执行 **SDD 工具链实证探针**——① `tests/contracts/test_api_contract_openapi_runtime_drift.py`（共享归一化对账器落位 `tests/contracts/_openapi_reconcile.py`，正负样本 ≥ 12 类）；② 共享运行态辅助 `tests/contracts/_schemathesis_runtime.py` 与 `tests/contracts/test_api_contract_openapi_runtime.py` / `test_api_contract_openapi_runtime_auth.py`（`from_pytest_fixture` + `_no_lifespan_asgi` + `PersistentASGITransport` 延迟加载骨架）；③ 探针四项（见 Task 0 完成标志）以 `poetry run python -c` 实测并把输出摘要落档到本 Story「调试记录」；运行确认红阶段失败
 - [ ] Subtask 0.5: 编写端口契约测试骨架 `tests/contracts/test_port_contract_api_contract.py`（`importlib` 延迟加载 3 个待建端口接口；先写 8 维元数据表驱动、工厂参数名 `resolver` 与模块落位、`def test_spec_loader_port_registered`[`W-01`]、`def test_spec_validator_port_registered`[`W-02`]；`TestApiContractServiceWiring`[`W-03`] 在 Task 3.1 红补、3.4 转绿——彻底消除跨 Task 实施死锁），运行确认红阶段失败
 - [ ] Subtask 0.6: 编写其余契约测试骨架（均以延迟加载访问未建符号，收集期零错误）——`tests/contracts/test_api_contract_compatibility.py`、`test_sap_contract_message.py`、`test_event_contract_registry.py`、`test_database_contract_alembic.py`，运行确认红阶段失败
 - [ ] Subtask 0.7: 编写 Gherkin 验收测试 `tests/acceptance/test_acceptance_api_contract.feature` 与步骤文件 `tests/acceptance/test_acceptance_api_contract.py`（**文件顶层零新增 `src.*` 未建模块导入**，未建符号经 `importlib.import_module()` 或 `pytest.fail` 红态占位；覆盖 AC-1~AC-9 规划的 **33 条场景** + `test_feature_scenarios_all_bound`；文件级标 `pytest.mark.xdist_group("api-contract-acceptance")`），运行确认红阶段失败
@@ -738,7 +738,8 @@
 **关联 AC:** AC-1, AC-2, AC-3
 
 > ⚠️ **治理纪律：**
-> - **本 Task 仅治理静态规范与纯静态契约测试，不触碰运行时路由文件**（运行时路由改动统一归口 Task 5，消除职责重叠）。21 个 schema 漂移以运行时 Pydantic 模型为事实修正 yaml；若实测发现**运行时本身**与设计意图相悖的缺陷，按「范围边界表」与「用户裁定」处置。
+> - **本 Task 仅治理静态规范与纯静态契约测试，不触碰运行时路由文件**（运行时路由改动统一归口 Task 5，消除职责重叠）。21 个 schema 漂移以运行时 Pydantic 模型为事实修正 yaml（同步体现 Task 5 审查新增的 `auth.py`/`audit.py`/`domain_dictionary.py`/`strategic_archive.py` 边界上限与 `tools.py:63` 四态 `enum`）。
+> - **属性位 `description` 与 6 键头集合逐字保护防呆**：任何批量重排/覆写脚本**严禁改写、截断、变更标点或丢弃** 15 个 `HealthDashboard*` schema（含 `_PROCESS_LOCAL_FIELDS`「本进程」标记，`test_api_contract_health_dashboard.py:202-220,415-418`）与无障碍全部请求/响应 schema（含 OAS 3.1 `$ref` 同级 `description` 与 `additionalProperties: false`，`test_api_contract_accessibility.py:343-356,383-385,471-474`）的属性位描述；`&sisys_rate_limited` 必须保留精确 6 个 header（`Retry-After`/`X-RateLimit-Limit`/`X-RateLimit-Remaining`/`X-RateLimit-Reset`/`X-Error-Code`/`X-Request-ID`）与三项 `minimum`（`1`/`1`/`0`）。
 > - **路径键不带 `/api/v1` 前缀**；**不新增顶层 `tags:` 块**（仅 operation 写 `tags`）；**严格禁 `nullable`**（`true`/`false` 均禁，可空一律 `type: [T, "null"]` 或 `anyOf`/`oneOf` 含 `{type: null}`，与运行时 Pydantic 2.13.4 生成的 `anyOf` 形态经对账器等价归一）。
 > - 大体量编辑建议以一次性脚本机械插入错误响应块（脚本可不入库；入库则置 `scripts/tools/` 并配单测），**最终以加载后的字典结构为唯一判据**。
 
@@ -760,9 +761,9 @@
 | 阶段 | 动作 |
 |---|---|
 | 🔴 红 | 确认 AC-1 门禁仍红（操作计数、`operationId`、L5、L8） |
-| 🟢 绿 | ① 依运行时 `create_app().openapi()` 为事实补齐 28 个操作（请求/响应 schema 以运行时 Pydantic 模型字段、`required`、可空形态为准；3 个 multipart 上传端点声明 `multipart/form-data` 并使用规范名 `DocumentUploadMultipartRequest` / `BatchUploadMultipartRequest` / `ChunkedUploadPartMultipartRequest`；`GET /system/metrics` 声明 `text/plain` 200 响应与 `403` 来源网络限制）；② 21 个共有 schema 漂移逐一对齐（含 `AuditLogResponse` / `DocumentVersionSnapshotResponse` / `ToolVersionCreate` 等）；③ 全量 `operationId` 小驼峰唯一（动词 + 资源，如 `listRoles` / `getRole` / `revokeRolePermission`）；④ **错误响应治理**：71 处 `ErrorResponse` 引用全部替换为内联 `DomainErrorResponse`；退役 `ErrorResponse` schema；按领域 `GatewayRouteTable` 口径逐操作挂载（72 操作 `400`；70 非豁免操作 `403/411/413/429`；67 受保护操作 `401`；`GET /system/metrics` 挂 `403` 且 `health`/`metrics` 豁免不挂 `411/413/429`；保留各操作真实业务 `422 DomainErrorResponse` 如 `DELETE /roles/{role_id}` 与 `POST /search/evaluate`）；⑤ 静态 `tags` 对齐（`/roles` 族独立为 `roles`，对应运行时路由拆分在 Task 5.3 完成） |
+| 🟢 绿 | ① 依运行时 `create_app().openapi()` 为事实补齐 28 个操作（请求/响应 schema 以运行时 Pydantic 模型字段、`required`、可空形态为准；3 个 multipart 上传端点声明 `multipart/form-data` 并使用规范名 `DocumentUploadMultipartRequest` / `BatchUploadMultipartRequest` / `ChunkedUploadPartMultipartRequest`；`GET /system/metrics` 声明 `text/plain` 200 响应与 `403` 来源网络限制）；② 21 个共有 schema 漂移逐一对齐（含 `AuditLogResponse` / `DocumentVersionSnapshotResponse` / `ToolVersionCreate` 等；`ToolVersionResponse.status` 保留四态 `enum` 对应 Task 5.3 `tools.py:63` 收窄为 `Literal`）；③ 全量 `operationId` 小驼峰唯一（动词 + 资源，如 `listRoles` / `getRole` / `revokeRolePermission`）；④ **错误响应治理**：71 处 `ErrorResponse` 引用全部替换为内联 `DomainErrorResponse`；退役 `ErrorResponse` schema；按领域 `GatewayRouteTable` 口径逐操作挂载（72 操作 `400`；70 非豁免操作 `403/411/413/429`；67 受保护操作 `401`；`GET /system/metrics` 挂 `403` 且 `health`/`metrics` 豁免不挂 `411/413/429`；保留各操作真实业务 `422 DomainErrorResponse` 如 `DELETE /roles/{role_id}` 与 `POST /search/evaluate`；`&sisys_rate_limited` 精确保留 6 键头集合）；⑤ 静态 `tags` 对齐（`/roles` 族独立为 `roles`，对应运行时移除 `auth.py:230` 路由器级 `tags` 并改为逐装饰器单元素 `tags` 在 Task 5.3 完成） |
 | 🟡 变异 | 删除任一新增操作 / 把任一 `operationId` 改为重复或蛇形 / 把任一 4xx 响应体引用改回 `ErrorResponse` / 去掉某非豁免操作的 403 或 429 → 门禁逐项红 → 还原绿 |
-| 🔄 重构 | 同步既有纯静态 API 契约测试（清单见「全仓回归面清单」——含 `test_api_contract_accessibility.py` `OAuth2→Bearer`、`test_api_contract_audit.py`、`test_api_contract_rest_api.py:116`、`test_api_contract_health_dashboard.py:291`、`test_api_contract_document_version.py:122-123`；同时校验运行时与静态的测试在 Task 5.6 随运行时对齐一并转绿） |
+| 🔄 重构 | 同步既有纯静态 API 契约测试（清单见「全仓回归面清单」——含 `test_api_contract_accessibility.py:382` `OAuth2→Bearer`、`test_api_contract_audit.py`、`test_api_contract_rest_api.py:116`、`test_api_contract_health_dashboard.py:291`、`test_api_contract_document_version.py` 删 6 个死契约测试并保留 4 个版本查询测试去掉 `:122-123` 必填断言；同时校验运行时与静态的测试在 Task 5.6 随运行时对齐一并转绿） |
 
 - [ ] Subtask 4.4: 🟢 绿 — 补齐 28 个零契约操作并对齐 21 个 schema 漂移与全量 `operationId`
 - [ ] Subtask 4.5: 🟢 绿 — 错误响应治理（`ErrorResponse` 退役 + 按 `GatewayRouteTable` 逐操作挂载）与安全方案 / 静态 `tags` 对齐
@@ -784,34 +785,34 @@
 > - FastAPI `0.111.1` 的 `create_app()` 当前裸构造（`api_app.py:63`），默认 `title="FastAPI"`、自动生成 `422 HTTPValidationError` 与 `OAuth2PasswordBearer` 方案。运行时生成器经 `fastapi.openapi.utils.get_openapi(...)` 取基础文档后**集中后处理**，并挂接为 `app.openapi = functools.partial(build_openapi_schema, app)` 形态的缓存函数（保持 FastAPI 的 `setup()` 对 `/openapi.json` 的惰性调用契约；`GATEWAY_DOCS_ENABLED=false` 时 4 条文档路由仍不注册——既有开关语义不变）。
 > - **领域单一真源驱动**：`src/interfaces/api/openapi_schema.py`（R4）调用 `src.domain.services.gateway_route_policy.build_default_route_table()`（R1，interfaces → domain 合法）统一驱动逐操作网关错误响应（400/401/403/411/413/429，豁免端点不挂 411/413/429、`metrics` 挂 403）与 `security` 声明（透传 5 操作强制 `security: []`，修正 `POST /auth/logout` 因 `Depends(oauth2_scheme)` 产生的误标）。
 > - **精准 422 剥离**：仅删除 `responses["422"]` 中 schema 为 `{"$ref": "#/components/schemas/HTTPValidationError"}` 的 FastAPI 自动生成项，以及 `components.schemas` 中的 `HTTPValidationError` / `ValidationError`；**完整保留**路由显式声明的业务 `422 DomainErrorResponse`。
-> - **`DomainErrorDetail` 递归模型**：`src/interfaces/api/shared_models.py` 仅定义 `DomainErrorDetail`（`context: dict[str, Any]` 无默认值保持必填、`cause: DomainErrorDetail | dict[str, str] | None = None` + `model_config = ConfigDict(json_schema_extra=_patch_domain_error_detail_schema)` 规范化为与静态一致的递归 `oneOf` 且无 `null`）与 `DomainErrorResponse`（不建孤立 `DomainErrorCause` BaseModel）。
+> - **`DomainErrorDetail` 递归模型五项硬契约**：① `shared_models.py` 顶部声明 `from __future__ import annotations`，类定义后立即调用 `DomainErrorDetail.model_rebuild()`；② `context: dict[str, Any]` 无默认值保持必填，`cause: DomainErrorDetail | dict[str, str] | None = None`；③ `_patch_domain_error_detail_schema` **必须动态从 `schema["properties"]["cause"]` 的 `anyOf`/`oneOf` 提取 Pydantic 内部预生成的 `self_ref`**（严禁硬编码 `"#/components/schemas/DomainErrorDetail"`，否则直接调 `model_json_schema()` 抛 `KeyError`）；④ `openapi_schema.py` 注入 `DomainErrorResponse` 时将返回字典中的 `"$defs"` 提升至 `components.schemas` 平级，零 `"$defs"` 残留、零孤立 `DomainErrorCause`；⑤ 序列化过 JSON Schema 校验统一使用 `model_dump(exclude_none=True)`（裸 `model_dump()` 输出 `"cause": None` 会被无 `null` `oneOf` 拒绝）。
 > - **碰撞与自动名消歧（统一收口于 `openapi_schema.py`，不改源模型类名）**：4 个 `Archive*` 碰撞名（`AuditArchiveRequest` / `AuditArchiveResponse` / `StrategicArchiveRequest` / `StrategicArchiveResponse`）与 3 个 FastAPI multipart 自动名 `Body_*`（`DocumentUploadMultipartRequest` / `BatchUploadMultipartRequest` / `ChunkedUploadPartMultipartRequest`）在后处理中统一重命名并同步更新全部 `$ref`。
-> - **`auth.py` 路由拆分与 5 端点 500→400 收敛（审查新增）**：① 移除 `auth.py:230` 路由器级 `tags=["authentication"]`（或拆分为 `auth_router` 与 `roles_router` 挂载），消除 FastAPI 将路由级 `tags=["roles"]` 拼接为 `["authentication", "roles"]` 的行为；② 私有 `_parse_role_id(role_id: str) -> UUID` 捕获 `ValueError` 转 `ValidationError(201)`（400），替换 5 端点 7 处裸 `UUID(role_id)`（保持 `role_id: str` 与 admin 403 优先序不变）；③ 修正 `DELETE /roles/{role_id}` 的 `responses=`（`422` `CannotDeleteSystemRoleError` + `409` `CannotDeleteRoleWithUsersError`）。
+> - **审查新增最小面收敛（保留单工厂零破坏）**：① `auth.py` **保留 `create_auth_router` 单工厂不拆分**（保护 `test_integration_auth_api_endpoints.py`、`test_api_contract_rest_api.py:461` 等既有单工厂调用方），仅移除 `auth.py:230` 路由器级 `tags=["authentication"]`，改为 4 个 `/auth/*` 装饰器显式标 `tags=["authentication"]`、7 个 `/roles/*` 装饰器显式标 `tags=["roles"]`；② `auth.py` 新增私有 `_parse_role_id(role_id: str) -> UUID` 捕获 `ValueError` 转 `ValidationError(201)`（400）替换 5 端点 7 处裸 `UUID(role_id)`、修正 `DELETE /roles/{role_id}` 装饰器 `responses=` 补 `422`/`409`、收紧角色请求模型字段长度与条数对齐 DB 列宽（`name ≤ 50`、`description ≤ 200`、`permissions` 元素 `1..50` 最多 100 项）并在 `role_repository.py:188` 用 `dict.fromkeys(permissions)` 保序去重；③ `audit.py:113` `ArchiveRequest.older_than_days: StrictInt = Field(default=30, ge=1, le=36500)`；`domain_dictionary.py:59,370` `version` 加 PG `INT4` 上限（`2_147_483_646`/`2_147_483_647`）；`strategic_archive.py:209` `offset` 加 `le=1_000_000`；`document_upload.py:182,238` `NamedTemporaryFile` 仅取安全扩展名；④ `tools.py:63` 将 `ToolVersionResponse.status: str` 收窄为内联 `Literal["pending", "canary", "stable", "deprecated"]`（对齐领域 `ToolVersionStatus` 与静态规范，保护 `test_api_contract_tools.py:105` 零修改）；⑤ `summary.py` / `relevance_evaluation.py` / `traceability.py` 移除 `nonlocal` 永久闭包缓存，统一「注入优先，否则每次 `get_resolver().resolve(...)`」（零回归，消除跨测试脏事件循环与 `auth_service` 固化）。
 > - **`interfaces` 层禁令**：`openapi_schema.py` 零 `composition_root` / `infrastructure` / `entrypoints` 导入（含 `TYPE_CHECKING`）。
 
 #### TDD 循环 A：集中式 OpenAPI 生成器与共享错误模型
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | 编写 `tests/unit/interfaces/api/test_openapi_schema.py`（以最小真实 `FastAPI` + 含受保护/透传/`logout`/豁免/`metrics`/业务 422/multipart 探针应用：`title` / `version` / `openapi` / `servers`；安全方案键集合 == `{"Bearer"}`；零 `HTTPValidationError` / `ValidationError` / `ErrorResponse` 且业务 `422 DomainErrorResponse` 保留；`POST /auth/logout` 强制 `security: []`；`GatewayRouteTable` 驱动错误响应[70 非豁免含 403/411/413/429、67 受保护含 401、`metrics` 含 403 不含 411/413/429、`health` 不含 403/411/413/429]；4 个碰撞类名与 3 个 `Body_*` 重命名；`DomainErrorDetail` schema 与 `test_api_contract_api_gateway.py` 递归 `oneOf` 逐键一致，无 `DomainErrorCause` 孤立模型；`DomainErrorResponse` 实例序列化通过 yaml JSON Schema 校验） |
+| 🔴 红 | 编写 `tests/unit/interfaces/api/test_openapi_schema.py`（以最小真实 `FastAPI` + 含受保护/透传/`logout`/豁免/`metrics`/业务 422/multipart 探针应用：`title` / `version` / `openapi` / `servers`；安全方案键集合 == `{"Bearer"}`；零 `HTTPValidationError` / `ValidationError` / `ErrorResponse` 且业务 `422 DomainErrorResponse` 保留；`POST /auth/logout` 强制 `security: []`；`GatewayRouteTable` 驱动错误响应[70 非豁免含 403/411/413/429、67 受保护含 401、`metrics` 含 403 不含 411/413/429、`health` 不含 403/411/413/429]；4 个碰撞类名与 3 个 `Body_*` 重命名；`DomainErrorDetail` 三态测试：① 独立 `DomainErrorResponse.model_json_schema()` 含 `#/$defs/DomainErrorDetail` 无 `KeyError` 且三态 `model_dump(exclude_none=True)` 通过校验、② 零错误路由探针 app 经 `build_openapi_schema(app)` 后 `components.schemas` 平铺两模型且零 `"$defs"` 与零 `DomainErrorCause`、③ 反证：裸 `model_dump()`（`cause=None`）被 schema 拒绝） |
 | 🟢 绿 | 实现 `src/interfaces/api/openapi_schema.py` 与 `src/interfaces/api/shared_models.py`（`DomainErrorDetail` / `DomainErrorResponse`；退役 `ErrorResponse`）；`src/entrypoints/api_app.py::create_app` 挂接 |
-| 🟡 变异 | 恢复自动 `HTTPValidationError` 422 / 误删显式业务 422 / 漏注入非豁免 403 或 429 / 把 `Bearer` 换回 `OAuth2PasswordBearer` / 把 `POST /auth/logout` 保留 `security` → 单测红 → 还原绿 |
+| 🟡 变异 | 恢复自动 `HTTPValidationError` 422 / 误删显式业务 422 / 漏注入非豁免 403 或 429 / 把 `Bearer` 换回 `OAuth2PasswordBearer` / 把 `POST /auth/logout` 保留 `security` / 在 `_patch_domain_error_detail_schema` 硬编码 `$ref` → 单测红 → 还原绿 |
 | 🔄 重构 | 策略表驱动，运行 `ruff` + `mypy` + `lint-imports` |
 
 - [ ] Subtask 5.1: 🔴 红 — 确认零漂移门禁红清单并编写生成器单测
 - [ ] Subtask 5.2: 🟢 绿 — 实现集中式 OpenAPI 生成器与共享错误模型并在 `create_app` 挂接
 
-#### TDD 循环 B：全路由 `operation_id` / `responses=`、`auth.py` 拆分与 UUID 守卫、零漂移转绿
+#### TDD 循环 B：全路由 `operation_id` / `responses=`、`auth.py` 逐装饰器 `tags`、边界加固与零漂移转绿
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | 确认 `tests/contracts/test_api_contract_openapi_runtime_drift.py` 仍红（`operationId`、错误响应、碰撞与 `Body_*` schema、`/roles` tags）；在 `tests/unit/interfaces/api/test_auth_endpoint_exceptions.py` 红补 5 个 `/roles/{role_id}*` 非法 UUID 返回 400 `EXCEPTION_201` 单测 |
-| 🟢 绿 | 其余 66 个路由装饰器显式补齐 `operation_id`（`accessibility.py` 6 个已有且无需改动，72 操作与静态逐操作相等）；操作专属 `responses=` 迁移为 `DomainErrorResponse`（含 `equilibrium_security.py` 21 处、`auth.py` 12 处 + `DELETE /roles/{role_id}` 补 422/409）；`auth.py` 拆分 `auth_router`/`roles_router` 消除 tag 拼接并落地 `_parse_role_id` 替换 7 处裸 `UUID(role_id)`；同步 `tests/unit/interfaces/api/test_health_dashboard_routes.py:384`（`operation_id` 断言）并复核 `test_app.py` 认证矩阵与 `test_arch_api_gateway.py` 零回归 |
-| 🟡 变异 | 改坏一个 `operation_id` / 删除一个路由的 `responses` 404 / 把某响应模型字段改为可选 / 还原 `_parse_role_id` 为裸 `UUID()` → 零漂移门禁与单测逐项红 → 还原绿 |
+| 🔴 红 | 确认 `tests/contracts/test_api_contract_openapi_runtime_drift.py` 仍红（`operationId`、错误响应、碰撞与 `Body_*` schema、`/roles` tags、`tools.py` status enum）；在 7 个既有单测文件红补边界与反闭包回归用例：`test_auth_endpoint_exceptions.py`（5 处非法 `role_id` 400 + 角色字段超长 400）、`test_role_repository.py`（重复权限 `["a","a"]` 幂等保序）、`test_audit_endpoint.py`（`older_than_days > 36500` 与 `True` 返 400）、`test_domain_dictionary_api.py`（`version` 越 `INT4` 返 400）、`test_archive_routes.py`（`offset > 1_000_000` 返 400）、`test_document_upload_routes.py`（含 `/` 文件名不抛 500）、`test_summary_routes.py`（3 检索路由替换 `auth_service` 即时感知） |
+| 🟢 绿 | 其余 66 个路由装饰器显式补齐 `operation_id`（`accessibility.py` 6 个已有且无需改动，72 操作与静态逐操作相等）；操作专属 `responses=` 迁移为 `DomainErrorResponse`（含 `equilibrium_security.py` **22 处**、`auth.py` 12 处 + `DELETE /roles/{role_id}` 补 422/409）；`auth.py` 保留 `create_auth_router` 单工厂、移除路由器级 `tags` 改为 4 个 `/auth/*` + 7 个 `/roles/*` 逐装饰器单元素 `tags`，并落地 `_parse_role_id`、角色长度上限与 `role_repository.py:188` `dict.fromkeys()`；落地 `audit.py` / `domain_dictionary.py` / `strategic_archive.py` / `document_upload.py` 边界与安全扩展名、`tools.py:63` 四态 `Literal` 及 3 个检索路由去 `nonlocal` 闭包缓存；同步 `tests/unit/interfaces/api/test_health_dashboard_routes.py:384`（`operation_id` 断言）并复核 `test_app.py`、`test_integration_auth_api_endpoints.py` 与 `test_arch_api_gateway.py` 零回归 |
+| 🟡 变异 | 改坏一个 `operation_id` / 删除一个路由的 `responses` 404 / 把某响应模型字段改为可选 / 还原 `_parse_role_id` 为裸 `UUID()` / 还原 `older_than_days` 为无上限 `int` → 零漂移门禁与单测逐项红 → 还原绿 |
 | 🔄 重构 | 共享归一化对账器 `_openapi_reconcile.py` 收敛（忽略 `title`/`description`/`example`、等价归一 `anyOf[T, null]` 与 `type: [T, "null"]`、解包单元素 `allOf`、`visiting` 栈判环），零漂移门禁与全部 `test_api_contract_*.py` 全绿；实测落档 400/401/403 行为一致性 |
 
-- [ ] Subtask 5.3: 🟢 绿 — 全路由 `operation_id` 与 `responses=` 迁移、`auth.py` 路由拆分与 `_parse_role_id` 500→400 收敛
-- [ ] Subtask 5.4: 🟢 绿 — `test_health_dashboard_routes.py` 同步与 `test_app.py` / `test_arch_api_gateway.py` 零回归复核
+- [ ] Subtask 5.3: 🟢 绿 — 全路由 `operation_id` 与 `responses=` 迁移、`auth.py` 逐装饰器 `tags`（不拆 router）与 `_parse_role_id`、`tools.py` 四态 `Literal`、4 处边界加固及 3 检索路由去 `nonlocal` 缓存
+- [ ] Subtask 5.4: 🟢 绿 — `test_health_dashboard_routes.py` 与 7 项边界单测转绿，并复核 `test_app.py` / `test_integration_auth_api_endpoints.py` / `test_arch_api_gateway.py` 零回归
 - [ ] Subtask 5.5: 🟡 变异 — 运行时声明与 UUID 守卫突变实证（`operationId` / 字段 / 错误码 / 400 守卫）
 - [ ] Subtask 5.6: 🔄 重构 — 零漂移门禁与全量 `test_api_contract_*.py` 转绿并落档行为一致性实测
 
@@ -826,16 +827,21 @@
 
 **关联 AC:** AC-3, AC-8
 
-> ⚠️ **SDD 工具链实证约束（Task 0.4 探针结论为准）：**
-> - `schemathesis 3.39.16` 默认拒绝加载 OAS 3.1（`SchemaError`）——两个 Schemathesis 测试模块顶层调用 `schemathesis.experimental.OPEN_API_3_1.enable()`（等价环境变量 `SCHEMATHESIS_EXPERIMENTAL_OPENAPI_3_1=true`）。
-> - **导入期零副作用 + 必传 `app=app` + 不覆写 `base_url`**：模块顶层不得调用 `create_app()`；以 `schemathesis.from_pytest_fixture("<fixture 名>")` + `@schema.parametrize()` 延迟加载，fixture 内调用 `schemathesis.from_path(<静态规范路径>, app=app, validate_schema=True)`（**必传 `app=app` 走进程内 `ASGITransport`，不传 `base_url`** 以复用 `servers[0].url` 的 `/api/v1`；传 `base_url="http://testserver"` 会覆盖 `/api/v1` 导致全 404，漏传 `app=app` 会走真实网络报错）。
-> - **排除策略**：Schemathesis `schema.exclude(path=...)` 匹配的是带 `/api/v1` 的 `full_path` 而非 YAML 键——**一律改用 `schema.exclude(operation_id=...)`**（与路径前缀彻底解耦）剔除 11 个待实现白名单操作与认证层排除集，并断言剩余操作数精确等于目标值。
-> - **认证注入与负向防冲突**：
->   - 认证层加载 schema 时设 `generation_config=GenerationConfig(with_security_parameters=False)`，在测试函数体内构造 `headers = {**(case.headers or {}), "Authorization": f"Bearer {token}"}` 经 `case.call_and_validate(headers=headers, ...)` 传入（绝不直接 `case.headers["Authorization"] = ...`，防 `case.headers is None` 崩与 `ignored_auth` 假红；不注册进程级 `@schemathesis.auth()` 全局提供者）。
->   - **`POST /auth/logout` 独立签发一次性专用 JWT**（不喂共享管理员令牌，防写入 Redis `token_blacklist` 吊销同测试内后续所有请求）。
->   - 认证 Negative 层仅针对声明真实输入约束（路径参数 / 必填 query / `requestBody`）的非排除操作开启 `DataGenerationMethod.negative` + `negative_data_rejection`；对命中 Schemathesis 3.39.16 `_hypothesis.py:110` bug 的「零路径参数 + 仅可选 query 参数且无 body」操作，以确定性负向用例验证非法参数返回 400 `EXCEPTION_201`（不盲关全局 `negative_data_rejection`）。
-> - **不使用 `fast_api` fixup**（3.39.16 无 `schemathesis.fixups.load`；`fast_api` fixup 与 multipart 无关且在 OAS 3.1 下会篡改 `exclusiveMinimum`；3.39.16 原生支持 `multipart/form-data` 正向生成）。
-> - **确定性与隔离**：`hypothesis.settings.register_profile("sisys_contract", max_examples=int(os.getenv("SISYS_CONTRACT_MAX_EXAMPLES", "25")), deadline=None, derandomize=True, suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large, HealthCheck.filter_too_much])` 并在模块内 `load_profile`；**认证层在独立临时 PG 库运行**（`CREATE DATABASE sisys_contract_st_<uuid8>` + `alembic upgrade head` + `finally` 销毁），避免写端点 fuzz 污染共享表；经全部 **4 档 8 个** `GATEWAY_RATE_LIMIT_*` 环境变量（含 `USER_UPLOAD` 档）放宽令牌桶，并经 `GATEWAY_METRICS_ALLOWED_NETWORKS` 扩展包含 `198.18.0.0/15`（另单列默认配置用例验证非白名单 IP 返回 403 `DomainErrorResponse`）；独立小桶 app 实例验证 429 契约。
+> ⚠️ **SDD 工具链实证约束（Task 0.4 探针结论为准，全部沉淀于共享辅助模块 `tests/contracts/_schemathesis_runtime.py`）：**
+> - **OAS 3.1 与 UUID 格式**：模块加载期调用 `schemathesis.experimental.OPEN_API_3_1.enable()` 与 `schemathesis.openapi.format("uuid", st.uuids().map(str))`（**绝不覆写**内置 `"date-time"`，避免数百条警告）。
+> - **导入期零副作用 + `PersistentASGITransport` + `_no_lifespan_asgi(app, peer_ip)`**：
+>   - 模块顶层不得调用 `create_app()`；以 `schemathesis.from_pytest_fixture("<fixture 名>")` + `@schema.parametrize()` 延迟加载。
+>   - **规避默认 `ASGITransport` 毁池与 `"testclient"` 回退 `0.0.0.0`**：默认 `ASGITransport.send()` 每次请求新建/退出 `TestClient` 触发 `_lifespan()` → `await shutdown()` 销毁全进程连接池与事件循环，且硬编码 `client=["testclient", 50000]` 致 `GET /system/metrics` 永远 403、多 worker 限流撞 `0.0.0.0`；另裸 `FastAPI` 实例会被 `loaders.py` 误调 `fixups.fast_api.adjust_schema` 破坏 OAS 3.1 `exclusiveMinimum`。
+>   - 统一包装 `_no_lifespan_asgi(app, peer_ip)`（拦截 `lifespan` 握手、`http` 注入 `scope["client"] = (peer_ip, 50000)` 且非 `FastAPI` 实例自动避开 `fast_api` fixup）+ 夹具级单 `StarletteTestClient(wrapped_app, raise_server_exceptions=False)` + `PersistentASGITransport(RequestsTransport)` 覆写 `schema.transport`；以 `schemathesis.from_path(spec_path, app=wrapped_app, validate_schema=True, generation_config=GenerationConfig(with_security_parameters=False, allow_x00=False))` 加载（不覆写 `base_url` 复用 `/api/v1`；`allow_x00=False` 防 PG UTF-8 拒 `\x00` 抛 500）。
+> - **全量 `Resolver` 快照 + 7 步逆序 Teardown**：暂存并弹出 `resolver._instances` 中除 **10 个 `_PRESERVED_SINGLETON_PORTS`**（6 个 bootstrap 事件处理器：`document_version_handler`/`chunk_indexing_handler`/`semantic_chunking_handler`/`archive_validity_handler`/`udmr_handler`/`cost_metrics_handler` + 4 个进程级全局资源：`event_listener`/`agent_tracing`/`metrics`/`latency_metrics`）外的全部键，同时暂存并清空全部 `resolver._scoped_context`；`finally` 严格按 7 步逆序（① `client.portal` 存活期仅关闭新建 PG/Redis/Qdrant/Neo4j/Embedding 池 → ② `client.__exit__` 退出 `BlockingPortal` → ③ 还原 `_instances`/`_scoped_context` → ④ `mp.undo()` → ⑤ 认证层 `DROP DATABASE sisys_contract_st_<uuid8> WITH (FORCE)` → ⑥ 删除本次 `peer_ip` Redis 限流键 → ⑦ 汇总异常）。
+> - **排除策略与 16 项精确排除集**：一律用 `schema.exclude(operation_id=...)` 剔除 11 个待实现白名单操作与精确 **16 项** `_STATEFUL_EXCLUDED_OPERATIONS`（D-7 既有 8 项：`generatePlan`/`runAgent`/`executeTool`/`evaluateSearch`/`generateSummary`/`traceClaim`/`recoverCheckpoint`/`parseDocument` + 4 个 `/crawler/*` 外部 `:8900` 恒 503 + 4 个写共享 MinIO 端点：`archivePlan`/`uploadDocument`/`uploadDocumentsBatch`/`initChunkedUpload`），认证层覆盖精确 **56** 操作（`72 - 16`）。
+> - **认证注入、四桶 Negative 分流与双守卫 2xx 基线**：
+>   - 每次调用前先执行 **`if case.headers is None: case.headers = {}`**（规避 3.39.16 `ignored_auth → _set_auth_for_case` 对 `None` 抛 `TypeError`），再 `case.call_and_validate(headers={**case.headers, "Authorization": f"Bearer {token}"}, ...)`；**`POST /auth/logout` 独立签发一次性专用 JWT**；`schema.get_all_operations()` 返回 `Result` 须 `res.ok()` 解包。
+>   - 56 操作互斥完备 Negative 分流（`11 + 7 + 26 + 12 == 56`）：**11 个原生 Schemathesis Negative**（实测 100 例 0 漏网）+ **B1（7 个零路径纯 query：4 可选 + 3 必填，命中 `_hypothesis.py:110` bug）**确定性负向 + **B2（26 个 `string`/`uuid` 路径参数 `Unsatisfiable`：24 返 400 + 2 无约束返 404）**确定性负向 + **B3（1 个可选 body `POST /auth/logout` 返 400 + 11 个零输入无参操作归行为一致性层）**。
+>   - 慢操作控例：`_OPERATION_MAX_EXAMPLES = {"getSystemDashboard": 1, "login": 5}`（主 schema 排除后由专属 `@settings(max_examples=...)` 用例覆盖，合并计数 == 72 / 56）。
+>   - 双守卫必然 2xx 基线（空临时库 100% 确定性可达）：**14 个受保护必然 2xx**（`getCurrentUser`/`listRoles`/`getSystemDashboard`/`getAccessibilityPreferences`/`resetAccessibilityPreferences`/`getAccessibilityTokens`/`runArchiveStalenessCheck`/`queryBlmChainTrace`/`listCheckpoints`/`searchAuditLogs`/`archiveAuditLogs`/`refreshDictionary`/`listDictionarySnapshots`/`createDictionarySnapshot`）+ **3 个透传必然 2xx**（`getSystemHealth`/`getSystemMetrics`/`logout`），断言 17/17 命中且受保护操作零非预期 401/403。
+> - **不使用 `fast_api` fixup**（3.39.16 无 `schemathesis.fixups.load`；`fast_api` fixup 与 multipart 无关且破坏 OAS 3.1 `exclusiveMinimum`）。
+> - **确定性与限流**：`hypothesis.settings.register_profile("sisys_contract", max_examples=int(os.getenv("SISYS_CONTRACT_MAX_EXAMPLES", "25")), deadline=None, derandomize=True, suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large, HealthCheck.filter_too_much])`；全部 **4 档 8 个** `GATEWAY_RATE_LIMIT_*` 放宽 + `GATEWAY_METRICS_ALLOWED_NETWORKS` 包含 `198.18.0.0/15`（另单列默认配置用例验证非白名单 IP 返回 403）；独立小桶 app 实例验证 429 契约。
 
 #### TDD 循环 A：网关 500 兜底体与 `X-Request-ID` 清洗一致性（清偿 `7-5-DF1` / `7-5-DF2` / `7-3-DF30`）
 
@@ -865,10 +871,10 @@
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | `tests/contracts/test_api_contract_openapi_runtime_auth.py`：独立临时 PG 库隔离 + `GenerationConfig(with_security_parameters=False)` + `headers={**(case.headers or {}), "Authorization": f"Bearer {token}"}`（`POST /auth/logout` 签发一次性专用 JWT）；冻结排除集 `_STATEFUL_EXCLUDED_OPERATIONS`（按 `operationId` 索引，每项附原因，不含 5 个 `/roles/{role_id}*` 操作）并断言「排除集 ⊆ 规范已实现 `operationId` 集」；Positive 全量非排除操作 + Negative 有输入约束操作（含 3.39.16 bug 对应可选 query 操作的确定性负向用例）；行为一致性：400 / 401 / 403（role_routing + injection + metrics 来源网络）/ 411 / 413 / 429（独立小桶实例）/ 500（探针 app，`raise_app_exceptions=False`）七类真实响应体逐一过 `DomainErrorResponse` 校验 |
-| 🟢 绿 | 逐项处置至全绿；落档「认证层覆盖数 = 72 − 排除集基数」 |
-| 🟡 变异 | 把排除集中某 LLM 依赖操作移回 → 运行期 5xx / 超时暴露 → 红（还原）；去掉 `headers=` 令牌注入 → 受保护操作全部 401，「认证层成功率守卫」（断言非排除操作中至少半数出现过 2xx——证明令牌生效而非全程 401/403）红 → 还原绿 |
-| 🔄 重构 | 确定性与耗时复核（连续 5 次一致、全量套件 < 5 分钟、临时库零残留），运行 `ruff` + `mypy` |
+| 🔴 红 | `tests/contracts/test_api_contract_openapi_runtime_auth.py`：复用 `_schemathesis_runtime.py`（独立临时 PG 库 + 全量 `Resolver` 快照 7 步逆序 teardown + `PersistentASGITransport` + `GenerationConfig(with_security_parameters=False, allow_x00=False)` + `if case.headers is None: case.headers = {}` + `headers=`，`POST /auth/logout` 签发一次性专用 JWT）；冻结精确 **16 项** `_STATEFUL_EXCLUDED_OPERATIONS`（不含 5 个 `/roles/{role_id}*` 与 2 个安全返 410 分片续传/完成端点）并断言「排除集 ⊆ 规范已实现 `operationId` 集」；Positive 覆盖全部 **56** 非排除操作（`getSystemDashboard`/`login` 走 `_OPERATION_MAX_EXAMPLES`）+ 互斥四桶 Negative（`11 + 7 + 26 + 12 == 56`）；双守卫必然 2xx 基线（14 受保护 + 3 透传 = 17/17）；行为一致性：400 / 401 / 403（role_routing + injection + metrics 来源网络）/ 411 / 413 / 429（独立小桶实例）/ 500（探针 app，`raise_app_exceptions=False`）七类真实响应体逐一过 `DomainErrorResponse` 校验 |
+| 🟢 绿 | 逐项处置至全绿；落档「认证层覆盖数 = 56（`72 − 16`），预计耗时 30–45s」 |
+| 🟡 变异 | 把排除集中某 LLM/外部依赖操作移回 → 运行期 5xx/503 暴露 → 红（还原）；去掉 `headers=` 令牌注入（0/14 命中）或将令牌降权非 admin（11/14 命中）→ 双守卫必然 2xx 基线必红 → 还原绿 |
+| 🔄 重构 | 确定性与耗时复核（连续 5 次一致、全量套件 < 5 分钟、临时库与连接池零残留），运行 `ruff` + `mypy` |
 
 - [ ] Subtask 6.5: 🔴 红 → 🟢 绿 — 编写认证 Positive/Negative 层与行为一致性测试并转绿
 - [ ] Subtask 6.6: 🟡 变异 — 检出力实证（规范篡改 / 未声明状态码 / 未声明 5xx / 排除集与成功率守卫）
@@ -969,7 +975,7 @@
 | 阶段 | 动作 |
 |---|---|
 | 🔴 红 | 确认 `tests/contracts/test_database_contract_alembic.py::TestOrmMigrationParity` 红（静态层即可红：`"brand_templates" in pg_registry.metadata.tables` 为假；`OutboxModel` 索引名集合缺两项；三张 memory 表无迁移脚本引用） |
-| 🟢 绿 | ① `models/__init__.py`：导入并导出 `BrandTemplateModel`、`__all__` 补 `MemoryGroupMemberModel`、删除 `AuditLogModel` / `AuditOutboxModel` 重复条目；② `models/outbox.py::__table_args__` 补 `Index("ix_event_outbox_status", "status")` 与 `Index("ix_event_outbox_created_at", "created_at")`；③ 新增 `deploy/postgresql/alembic/versions/022_memory_tables.py`（`revision = "022"`、`down_revision = "021"`），完整镜像 `models/memory.py` 全部列、可空性、**全部 5 个索引**（`ix_memory_metadata_user_id`、`ix_memory_metadata_type`、`ix_memory_metadata_deleted_at`、`ix_memory_change_history_memory_id`、`ix_memory_group_members_group_user` 唯一索引）、`name` 唯一约束、`memory_id` 外键 `ON DELETE CASCADE` 与 `(group_id, user_id)` 复合主键 |
+| 🟢 绿 | ① `models/__init__.py`：**导入并导出** `BrandTemplateModel` 与 `MemoryGroupMemberModel`（防 ruff `F822`）、删除 `AuditLogModel` / `AuditOutboxModel` 重复条目；② `models/outbox.py::__table_args__` 补 `Index("ix_event_outbox_status", "status")` 与 `Index("ix_event_outbox_created_at", "created_at")`；③ 新增 `deploy/postgresql/alembic/versions/022_memory_tables.py`（`revision = "022"`、`down_revision = "021"`），完整镜像 `models/memory.py` 全部列、可空性、**全部 5 个索引**（`ix_memory_metadata_user_id`、`ix_memory_metadata_type`、`ix_memory_metadata_deleted_at`、`ix_memory_change_history_memory_id`、`ix_memory_group_members_group_user` 唯一索引）、`name` 唯一约束、`memory_id` 外键 `ON DELETE CASCADE` 与 `(group_id, user_id)` 复合主键 |
 | 🟡 变异 | 从 `022` 删除 `ix_memory_metadata_deleted_at` 或 `ix_memory_group_members_group_user` / 把 `memory_change_history.memory_id` 外键 `ondelete` 改为 `RESTRICT` / 删除 `OutboxModel` 的一个索引声明 → 对账逐项红 → 还原绿 |
 | 🔄 重构 | 复核 `tests/integration/conftest.py::ensure_alembic_migration` 零硬编码 `021`，运行 `ruff` + `mypy` |
 
@@ -982,7 +988,7 @@
 | 阶段 | 动作 |
 |---|---|
 | 🔴 红 | 确认 `TestAlembicChainRoundtrip`（临时库 `upgrade head → downgrade base → upgrade head`）与迁移链健康守卫（单 head `"022"` / 单 base `"001"` / 22 脚本 `upgrade`+`downgrade` 齐备 / `ast.parse`）红；修复 `tests/unit/architecture/test_sqlalchemy_architecture.py::test_alembic_migration_syntax` 的路径缺陷（`Path(__file__).parents[3] / "alembic" / "versions"` 不存在导致恒通过 → 改为 `deploy/postgresql/alembic/versions` 并断言脚本数 ≥ 22） |
-| 🟢 绿 | 四维分层对账转绿（查询 `pg_indexes` 时按 `pg_constraint.conindid` 剔除 PG 自动为 PK/UNIQUE 生成的 backing index；表级白名单仅 `{"saga_instance"}`；列名/可空性 30/30 零差异；`memory_*` 与 `event_outbox` 新索引零差异；5 表 7 列类型漂移与 18 表历史索引/约束漂移与冻结基线双向相等）；既有 `021` 往返测试零回归 |
+| 🟢 绿 | 四维分层对账转绿（查询非 backing 索引使用 `NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conrelid = i.indrelid AND con.conindid = c.oid AND con.contype IN ('p', 'u', 'x'))` 剔除 PG 自动生成的 PK/UNIQUE/EXCLUSION backing index，防 `contype='f'` 外键 `conindid` 误伤；表级白名单仅 `{"saga_instance"}`；列名/可空性 30/30 零差异；`memory_*` 与 `event_outbox` 新索引零差异；5 表 7 列类型漂移与 18 表历史索引/约束漂移与冻结基线双向相等）；既有 `021` 往返测试零回归 |
 | 🟡 变异 | 在临时库中 `ALTER TABLE ... RENAME COLUMN` / `DROP INDEX`（含 `memory_*` 索引）后对账必红 → 还原（临时库随 `finally` 销毁）；把 `022` 的 `downgrade` 改为空实现 → 往返守卫红 → 还原 |
 | 🔄 重构 | 固化临时库夹具（`uuid8` 库名、显式注入 5 个 `POSTGRES_*` 环境变量覆写、`finally` `DROP DATABASE … WITH (FORCE)`），运行 `ruff` + `mypy` |
 
@@ -1020,8 +1026,8 @@
 
 | 阶段 | 动作 |
 |---|---|
-| 🔴 红 | **创建** `tests/unit/architecture/test_arch_api_contract.py` 骨架并写入 `TestToolchainHooksReachable`[`W-14`]（Task 13.1 在此文件上扩展分层与 `W-01`~`W-14` 双向对账）：解析 `.pre-commit-config.yaml` 断言 `validate-schemas` / `validate-openapi` / `pytest-bdd` 三个 `pre-push` 钩子 `entry` 的可执行命令与目标路径真实存在（且 `validate-schemas` 不带 `types: [python]`）；解析 `Makefile` 断言 `validate-schemas` / `validate-openapi` / `validate-contracts` / `test-contracts` / `test-bdd` 目标均经 `$(POETRY) run`、引用路径真实存在且不含无效选项 `--bdd-verbose`；以 `tmp_path` 破坏性规范样本调用 `scripts/tools/validate_schemas.py::main` 断言退出码非零 |
-| 🟢 绿 | ① `.pre-commit-config.yaml`：三钩子统一升级为 `stages: [pre-push]`；`validate-schemas` 移除 `types: [python]` 并维持 `entry: poetry run python scripts/tools/validate_schemas.py`（消除孤儿脚本）；`validate-openapi` → `poetry run openapi-spec-validator docs/api/openapi.yaml docs/api/openapi-embedding.yaml docs/api/baselines/openapi-v0.1.0.yaml`；`pytest-bdd` → `poetry run pytest tests/acceptance --collect-only -q -p no:cacheprovider`（原 `tests/features/` 与 `--bdd-verbose` 均无效；push 阶段做收集与步骤绑定校验，全量 BDD 由 CI 承载）；② `Makefile`：`validate-schemas` 改为 `$(POETRY) run python scripts/tools/validate_schemas.py`；`validate-openapi` 路径修正并统一经 `$(POETRY) run`；`validate-contracts` → `$(POETRY) run pytest tests/contracts/test_api_contract_*.py`（进程内 ASGI，不再依赖 `localhost:8000`；注释中 Schemathesis CLI 等价命令仅带 `--experimental openapi-3.1`，**不加 `--fixups fast_api`**）；新增 `test-contracts` 目标；`test-bdd` 修正为 `$(POETRY) run pytest tests/acceptance/ -v`（移除无效 `--bdd-verbose`）；③ `scripts/tools/validate_schemas.py` 重写为薄入口：串联 R2 `ApiContractServicePort.check_spec` + 领域事件包级注册 53 校验，删除「领域事件须含 Pydantic」的错误规则与失效的 `project_root` 计算 |
+| 🔴 红 | **创建** `tests/unit/architecture/test_arch_api_contract.py` 骨架并写入 `TestToolchainHooksReachable`[`W-14`]（Task 13.1 在此文件上扩展分层与 `W-01`~`W-14` 双向对账）：解析 `.pre-commit-config.yaml` 断言 `validate-schemas` / `validate-openapi` / `pytest-bdd` 三个 `pre-push` 钩子 `entry` 的可执行命令与目标路径真实存在（`validate-schemas` 不带 `types: [python]`；`pytest-bdd` 含 `-o addopts= --strict-markers` 且不含 `--bdd-verbose`）；解析 `Makefile` 断言 `validate-schemas` / `validate-openapi` / `validate-contracts` / `test-contracts`（命令体为 `$(POETRY) run pytest tests/contracts/` 且登记于 `.PHONY` 与 `help:`）/ `test-bdd` 目标均经 `$(POETRY) run`、引用路径真实存在且不含无效选项 `--bdd-verbose`；以 `tmp_path` 破坏性规范样本调用 `scripts/tools/validate_schemas.py::main` 断言退出码非零 |
+| 🟢 绿 | ① `.pre-commit-config.yaml`：三钩子统一升级为 `stages: [pre-push]`；`validate-schemas` 移除 `types: [python]` 并维持 `entry: poetry run python scripts/tools/validate_schemas.py`（消除孤儿脚本）；`validate-openapi` → `poetry run openapi-spec-validator docs/api/openapi.yaml docs/api/openapi-embedding.yaml docs/api/baselines/openapi-v0.1.0.yaml`；`pytest-bdd` → `poetry run pytest -o addopts= --strict-markers tests/acceptance --collect-only -q -p no:cacheprovider`（加 `-o addopts= --strict-markers` 绕过 `pyproject.toml` 全局 `--cov=src -n auto`，实测收集从 9.0s/4万行伪覆盖率表降至 0.6s 干净输出；全量 BDD 由 CI 承载）；② `Makefile`：`validate-schemas` 改为 `$(POETRY) run python scripts/tools/validate_schemas.py`；`validate-openapi` 路径修正并统一经 `$(POETRY) run`；`validate-contracts` → `$(POETRY) run pytest tests/contracts/test_api_contract_*.py`（进程内 ASGI，不再依赖 `localhost:8000`；注释中 Schemathesis CLI 等价命令仅带 `--experimental openapi-3.1`，**不加 `--fixups fast_api`**）；新增 `test-contracts` 目标（`$(POETRY) run pytest tests/contracts/`）并同步登记于 `Makefile:261` `.PHONY`（顺补 `test-bdd`）与 `Makefile:882-892` `help:`；`test-bdd` 修正为 `$(POETRY) run pytest tests/acceptance/ -v`（移除无效 `--bdd-verbose`）；③ `scripts/tools/validate_schemas.py` 重写为薄入口：串联 R2 `ApiContractServicePort.check_spec` + 领域事件包级注册 53 校验，删除「领域事件须含 Pydantic」的错误规则与失效的 `project_root` 计算 |
 | 🟡 变异 | 把任一钩子路径改回 `openapi/openapi.yaml` 或加回 `--bdd-verbose` / `types: [python]` → `TestToolchainHooksReachable` 红；还原绿 |
 | 🔄 重构 | 实际执行验证：`poetry run python scripts/tools/validate_schemas.py` 退出码 0；`make validate-schemas` / `make validate-openapi` / `make test-contracts` / `make validate-contracts` 可达；同步 `docs/architecture/sisys-test-system-design.md` §6.3 / §9.4 / §10.1 |
 
@@ -1093,8 +1099,8 @@
 
 - [ ] Subtask 14.1: 场景 1 — 验证 `src` 完成清单的逐项确认（新增源码/迁移/配置、修改既有源码、修改既有文档三节与冻结常量双向相等、磁盘非空且核心修改点经 AST 符号核验在位）
 - [ ] Subtask 14.2: 场景 2 — 验证 `tests/unit`、`tests/integration`、`tests/contracts`、`tests/acceptance` 完成清单的逐项确认（新增测试与修改既有测试两节双向相等且磁盘非空）
-- [ ] Subtask 14.3: 运行开发结束验收测试并确认通过（含 `test_feature_scenarios_all_bound()`、子进程 `--collect-only` 非零收集校验[排除 `.feature` 与辅助模块 `_openapi_reconcile.py`] 及 `_openapi_reconcile` 可导入性校验）
-- [ ] Subtask 14.4: 运行 `pytest`、`ruff check --no-cache`、`ruff format --check`、`mypy --no-incremental src/ tests/`、`lint-imports`、三条异常红线 grep、Bandit / `detect-secrets` 及一次性收尾 `git diff --name-only e7191c3a..HEAD` 手工核对（零改动项从 File List 移除）
+- [ ] Subtask 14.3: 运行开发结束验收测试并确认通过（含 `test_feature_scenarios_all_bound()`、子进程 `--collect-only` 非零收集校验[排除 `.feature` 与辅助模块 `_openapi_reconcile.py` / `_schemathesis_runtime.py`] 及两辅助模块可导入性校验）
+- [ ] Subtask 14.4: 运行 `pytest`、`ruff check --no-cache`、`ruff format --check`、`mypy --no-incremental src/ tests/`、`lint-imports`、三条异常红线 grep、Bandit / `detect-secrets` 及一次性收尾 `git diff --name-only <dev-base-sha>..HEAD` 手工核对（`<dev-base-sha>` 为 Dev Story 启动前的文档终稿收敛提交；零改动项从 File List 移除）
 - [ ] Subtask 14.5: 全量测试就绪后终判 `scripts/check_coverage_gates.py` `src/interfaces` 档位（Task 11.7 摸底终判：≥85% 增设并补单测，<85% 保持不增设并同步实测值至 `deferred-work.md`），结果落档至本 Story，Story 可进入 `review`
 
 **完成标准/Definition of Done:**
@@ -1128,7 +1134,7 @@
 | **DC-4** | 契约治理能力按 R1/R2/R3/R4 落位；Schemathesis 留在测试期 | 加载与结构校验是可替换的技术能力 → R1 端口 + R3 适配器（`asyncio.to_thread` + 两阶段容错校验 + `copy.deepcopy` 解除锚点别名）；编排 → R2；CLI → R4。`schemathesis` 拉入 `hypothesis` 等重依赖且仅测试期消费 → 不进入生产端口体系（最小必要原则） | ✅ 9/10 |
 | **DC-5** | 网关全局错误响应逐操作内联挂载（YAML 锚点别名 + 运行时集中注入） | 见 D-2；加载后结构即标准内联对象，SDK 生成器与 Schemathesis 均可直接消费；锚点使静态文件保持 DRY，加载器 `copy.deepcopy` 消除共享字典内存别名 | ✅ 8/10 |
 | **DC-6** | 运行时 OpenAPI 集中后处理（`openapi_schema.py`）并由领域 `GatewayRouteTable` 单一真源驱动 | 72 个路由逐一手写 5–7 个错误块不可维护；`openapi_schema.py` 直接调用领域 `build_default_route_table()`（R4→R1 合法）单点决定「全部 400 / 非豁免 70 操作 403·411·413·429 / 受保护 67 操作 401 / `metrics` 403 / `health`·`metrics` 豁免 411·413·429 / 透传 5 操作强制 `security: []` / 仅剥离 `HTTPValidationError` 422 保留业务 422」，静态规范同口径镜像 | ✅ 9/10 |
-| **DC-7** | Schemathesis 认证层四层解耦 + 排除 LLM/沙箱依赖操作 + 独立临时库隔离 | 见 D-7；排除集按 `operationId` 冻结并受「⊆ 已实现 `operationId` 集」守卫（已修复 500→400 的 5 个 `/roles/{role_id}*` 严禁进排除集）；`with_security_parameters=False` + `headers=` + `POST /auth/logout` 一次性专用 JWT + 独立临时库防写污染；被排除操作仍有匿名层 401 契约与静态/零漂移全覆盖 | ✅ 9/10 |
+| **DC-7** | Schemathesis 认证层四层解耦 + 16 项排除集 + `PersistentASGITransport` + 独立临时库 | 见 D-7；精确冻结 16 项排除集按 `operationId` 索引并受「⊆ 已实现 `operationId` 集」守卫（已修复的 5 个 `/roles/{role_id}*` 与安全返 410 的 2 个分片端点严禁进排除集）；`_no_lifespan_asgi(app, peer_ip)` + 单 `StarletteTestClient` + `PersistentASGITransport` 消除每请求毁池并注入对端 IP；全量 `Resolver` 快照（保留 10 项）+ 7 步逆序 teardown + 独立临时库防写污染；`GenerationConfig(with_security_parameters=False, allow_x00=False)` + `if case.headers is None: case.headers = {}` + `POST /auth/logout` 一次性专用 JWT；56 操作互斥四桶 Negative（11 原生 + 7 B1 + 26 B2 + 12 B3）与 14+3 双守卫必然 2xx 基线 | ✅ 9/10 |
 | **DC-8** | 异常编码策略：零新码复用 + 仅新增 `SAPProtocolVersionError(463)` | 沿用 7-4/7-5「零新码优先」；`510–519` 已预留 `accessibility`；SAP 版本不兼容语义无法由 460–462 表达（构造器含 `context_extra` + `list(supported)` 对齐既有三 SAP 异常） | ✅ 9/10 |
 | **DC-9** | 数据库契约以「全链往返 + 四维分层对账 + 冻结历史漂移基线」承载 | 全链往返证明迁移可逆；四维对账保证表/列名/可空性与新增 `memory_*`（5 索引）/ `event_outbox` 新索引 100% 零差异；18 张存量表历史索引/约束/类型漂移在严守「禁改 `001`–`021`」前提下以精确冻结基线双边锁定（只减不增，清偿归宿登记 `7-6-DF1`）；`saga_instance` 进表级白名单不反向重构（`event_store`/`idempotency_records` 为运行期原生表） | ✅ 9/10 |
 | **DC-10** | 事件契约定义为「规范化往返幂等 + `Sequence`/容器类型化还原」而非裸实例等值 | `from_dict(to_dict(e))` 会把业务字段回填进 `payload`（既有语义，消费方依赖），裸等值不是正确契约；规范化形态 `to_dict(from_dict(d)) == d` 才是消费方可观察的稳定契约，并修复 `_deserialize_value` 精确分派 `Union`/`UnionType` 与 `list`/`tuple`/`Sequence`/`dict` | ✅ 9/10 |
@@ -1148,7 +1154,7 @@
 | **OD-5** | `/security/*` 10 个操作保持「待实现声明态」，不在本 Story 挂载 | `docs/api/openapi.yaml` 声明 `/security/*` 9 路径 10 操作，对应路由文件 `src/interfaces/api/equilibrium_security.py`（`prefix="/security"`，无 `/api/v1`）在 `api_app.py:149` 显式不挂载（`OD-6` / `7-2-DF3` 等保接线专项） | 本 Story 将其规范路径语义钉在 `/api/v1/security/*`（`servers` 基址拼接）、修正误引 schema、标 `x-implemented: false` 并入冻结白名单；挂载时须同步：路由前缀改 `/api/v1/security`、`gateway_route_policy.py` admin 规则、`test_app.py::_PROTECTED_OPERATIONS`、移出白名单。顺带发现未处置：该路由内静态路径 `/security/intrusions/stats` 注册于参数路径 `{event_id}` 之后（挂载后会被遮蔽） | 等保 3.0 级安全 API 接线专项立项时 | 外部归宿：等保安全 API 接线专项 → 承接方：**`7-2-DF3` 既有锚位**（同步登记 `deferred-work.md`） |
 | **OD-6** | 接口层覆盖率 ≥85% 门禁档位「先测后定」 | CI `scripts/check_coverage_gates.py:67-72` 仅校验 domain / application / infrastructure / 整体四档，无 `src/interfaces` 85% 独立档位（`7-4-OD-25` / `7-5-OD-6` 指名本 Story 姊妹项） | Task 11.7 摸底实测、Task 14.5 全量测试就绪后终判：≥85% 则增设档位并在 `test_arch_api_contract.py` 补单测；<85% 则不增设（避免 CI 立即转红），以实测值续登记留项；本 Story 新增接口文件逐文件 ≥85% 自检承载 | 门禁脚本增设档位（实测达标）或测试基建专项立项时 | 条件归宿：测试体系专项 → 承接方：**本 Story Task 11.7 / 14.5 或测试基建专项**（未增设时同步登记 `deferred-work.md`） |
 | **OD-7** | 网关错误响应由「不逐操作挂引用」改为「逐操作内联挂载」 | `7-3-OD-5` 与 `test_api_contract_api_gateway.py::test_component_responses_not_attached_per_operation` 确立「组件级响应不逐操作挂引用（收益低且扰动既有对账）」；Schemathesis `status_code_conformance` 以操作级 `responses` 为准，二者不可兼得 | 逐操作内联挂载（YAML 锚点别名保持 DRY，加载后为内联对象，按领域 `GatewayRouteTable` 精确匹配）；既有断言保留（仍禁操作级 `$ref` 指向 `components.responses`）并新增「逐操作错误响应完备性」断言；`test_existing_error_response_schema_untouched` 随 `ErrorResponse` 退役改写 | Task 4.5 落地时（已获用户裁定 D-2） | 内部闭环（修订 `7-3-OD-5` 既有偏离，无独立外部 Story） |
-| **OD-8** | Schemathesis 认证层排除 LLM/沙箱依赖操作（及 3.39.16 可选 query 负向 bug 隔离） | `epics_v1.0.md:2857` 写「Schemathesis 验证所有 API 端点」；LLM 依赖操作在 CI 无凭据时必然 5xx 且属性测试会产生不可控调用成本；另 Schemathesis 3.39.16 `_hypothesis.py:110` 对零路径参数+仅可选 query 参数操作存在上游 bug 致 `negative_data_rejection` 假红 | 排除集按 `operationId` 冻结并受「⊆ 已实现 `operationId` 集」守卫（被排除操作仍有静态/零漂移/匿名层 401 契约与既有集成验收覆盖）；3.39.16 bug 命中端点以确定性负向用例验证非法参数返 400（同步登记 `7-6-DF2`）；LLM 真实调用链路由 Story 7.7（`llm` 标记）承载 | Story 7.7 启用 `llm` 标记的端到端契约运行或 Schemathesis 升级修复 `_hypothesis.py:110` 时 | 外部归宿：API E2E 测试专项 / 依赖升级专项 → 承接方：**Story 7.7**（同步登记 `deferred-work.md`） |
+| **OD-8** | Schemathesis 认证层排除 16 项外部/共享存储操作（及 3.39.16 Negative 两项上游 bug 隔离） | `epics_v1.0.md:2857` 写「Schemathesis 验证所有 API 端点」；D-7 既有 8 项 + 4 个 `/crawler/*`（无 `:8900` 恒 503）+ 4 个写共享 MinIO 端点（`archivePlan`/`uploadDocument`/`uploadDocumentsBatch`/`initChunkedUpload`）在 CI 无凭据/共享存储下必然 5xx 或污染共享桶；另 Schemathesis 3.39.16 存在两项上游缺陷（`_hypothesis.py:110` 命中 7 个零路径纯 query 端点、`type: string`/`uuid` 路径参数致 26 个端点 `Unsatisfiable`） | 排除集精确 16 项按 `operationId` 冻结并受「⊆ 已实现 `operationId` 集」守卫（被排除操作仍有静态/零漂移/匿名层 401 契约与既有集成验收覆盖）；56 非排除操作按 `11 原生 + 7 B1 + 26 B2 + 12 B3` 互斥四桶全覆盖（两项上游缺陷登记 `7-6-DF2`）；LLM/外部真实调用链路由 Story 7.7（`llm` 标记）承载 | Story 7.7 启用 `llm` 标记的端到端契约运行或 Schemathesis 升级修复两项上游缺陷时 | 外部归宿：API E2E 测试专项 / 依赖升级专项 → 承接方：**Story 7.7**（同步登记 `deferred-work.md`） |
 | **OD-9** | `X-Request-ID` 语义由「原样回显」改为「清洗后回显」 | `docs/api/openapi.yaml` `components.headers.XRequestId` 描述为「请求自带 X-Request-ID 时原样回显」；`7-5-DF2` / `7-3-DF30` 指明中间件入口未按 RFC 9110 清洗会导致响应头与响应体 `request_id` 分裂 | 清洗规则 `[\x21-\x7e]{1,128}`（非 `None` 先 `str()`，与 `exception_handlers.py` 既有口径 100% 兼容）：合法值行为不变；非法值（空白 / 非 ASCII / 控制字符 / 超长）由中间件生成 UUID、网关/异常处理器回退 `"unknown"` 并保证响应头体一致（500 日志保留 `_quoted(request_id)` 防日志注入且兼容既有用例）；规范描述同步修订 | Task 6.2 落地时（已获用户裁定 D-4） | 内部闭环（修订 `7-5-DF2` / `7-3-DF30` 留项，无独立外部 Story） |
 | **OD-10** | 嵌入微服务规范从主规范拆分 + REST 死契约删除 | `GET /health` 与 `POST /v1/embeddings` 属独立进程 `embedding_api_server.py`（不在 `create_app()`），混入主规范造成「主规范 ≠ 主应用」（且其独立 FastAPI 返回 `{detail}`/422 不适用主应用 L5 `DomainErrorResponse`）；`POST /documents/{document_id}/versions/snapshot` 仅 CLI 实现、无 REST 路由（7-2 OD-5 同类死契约）；`7-2-OD-18`（`POST /plans/{plan_id}/export` 文件下载端点零承载）维持移交 | 拆分出 `docs/api/openapi-embedding.yaml`（契约保留，以 `enforce_domain_error=False` 过通用纯净度，`test_api_contract_embedding.py` 改读新文件）；删除死契约；export 文件下载端点不在本 Story 新增（本 Story 零新增端点） | export 文件下载端点专项立项时 | 外部归宿：`7-2-OD-18` 既有锚位（维持登记 `deferred-work.md`） |
 | **OD-11** | `epics`「API 可用性≥99%」「并发请求≥50」「E2E 测试覆盖率≥80%」口径映射 | `epics_v1.0.md:2886-2891` 列出生产级 SLO「API 可用性≥99%」、并发「≥50」与「E2E 测试覆盖率≥80%」；当前无生产长期压测集群与浏览器 E2E | API 可用性以「全量契约层通过 + 50 路并发 100% 声明状态码零 5xx + 契约套件 <5 分钟」承载；E2E 覆盖率以全链路真实服务 BDD 验收（33 条场景）+ 整体/分层覆盖率门禁承载 | `tests/e2e/` 启用或线上 SLO 告警基建落地时 | 外部归宿：API E2E 与可观测性专项 → 承接方：**Story 7.7 / 运维可观测专项**（同步登记 `deferred-work.md`） |
@@ -1165,7 +1171,7 @@
 | `7-3-DF30` / `7-5-DF2` | 全局中间件（`exception_context.py` 与 `api_gateway.py:369`）未清洗 `X-Request-ID` | **直接清偿**（用户裁定 D-4） | Task 6.2（OD-9） |
 | `7-5-DF1` | 网关独立 500 兜底缺 `error.context` | **直接清偿**（用户裁定 D-4） | Task 6.2 |
 | `7-4-OD-25` / `7-5-OD-6` | 接口层 ≥85% 覆盖率脚本档位缺失 | **先测后定** | Task 11.7 摸底 / Task 14.5 终判（OD-6） |
-| `7-4-DF4` | `OutboxModel` 未声明两个索引 | **顺带清偿**（其余 18 表历史漂移双边锁定并登记 `7-6-DF1`） | Task 10.2 |
+| `7-4-DF4` | `OutboxModel` 未声明两个索引 | **顺带清偿**（存量 18 表历史漂移含 `event_outbox` 的 CHECK 约束，双边锁定并登记 `7-6-DF1`） | Task 10.2 |
 | `7-3-DF16` / `7-3-DF32` / `7-2-OD-17` | `DomainError.to_dict()` 的 `message` 对外脱敏 | 关联（错误体契约闭合但不涉脱敏策略） | 不触发，归异常设计治理专项 |
 | `7-2-DF31` | 刷新令牌轮换（涉 `/auth/refresh` 契约变更） | 关联（属破坏性变更，将经 AC-4 门禁显式检出并需升版本） | 不触发，归 Story 91-3；本 Story 兼容门禁为其提供拦截能力 |
 | `7-2-DF3` | `equilibrium_security` 路由未挂载 | 关联（OD-5） | 不触发，白名单声明态承载 |
@@ -1198,23 +1204,25 @@
 
 | 既有守护测试 / 资产 | 影响判定 | 联动动作 / 零影响前提 |
 |---|---|---|
-| `tests/contracts/test_api_contract_api_gateway.py` | **须同步修改** | `test_existing_error_response_schema_untouched` 随 `ErrorResponse` 退役改写为「`ErrorResponse` 不存在且全部 4xx/5xx JSON 引用 `DomainErrorResponse`」；`test_component_responses_not_attached_per_operation` 保留并更新 docstring；`test_info_description_declares_gateway_section`（12 片段不可误删）随 `info.description` 修订复核；`DomainErrorDetail.cause` 递归 `oneOf` 保持 |
-| `tests/contracts/test_api_contract_rbac.py` | **须同步修改** | `test_error_response_schema_exists` 改为断言 `DomainErrorResponse`；`test_delete_permission_endpoint_*` 路径改为 `/roles/{role_id}/permissions/{permission}`；`test_security_schemes_defined` 改为单一 `Bearer`；`/roles` 族 `tags` 断言同步 |
-| `tests/contracts/test_api_contract_accessibility.py` | **须同步修改** | **L382 硬锁 `any("OAuth2" in scheme ...)`** → 随 `OAuth2` 退役改为断言 `Bearer` 并同步 docstring（加 411/429 与 `x-response-templates` 零冲突；不破坏 `test_acceptance_accessibility.py`） |
+| `tests/contracts/test_api_contract_api_gateway.py` | **须同步修改** | `test_existing_error_response_schema_untouched` 随 `ErrorResponse` 退役改写为「`ErrorResponse` 不存在且全部 4xx/5xx JSON 引用 `DomainErrorResponse`」；`test_component_responses_not_attached_per_operation` 保留并更新 docstring；`test_info_description_declares_gateway_section`（12 片段不可误删）随 `info.description` 修订复核；`DomainErrorDetail.cause` 递归 `oneOf` 保持；**`:247-248` 锁定 `RateLimited.headers` 精确 6 键与三项 `minimum`（1/1/0），抽取 `&sisys_rate_limited` 锚点时严禁改动** |
+| `tests/contracts/test_api_contract_rbac.py` | **须同步修改** | `test_error_response_schema_exists` 改为断言 `DomainErrorResponse`；`test_delete_permission_endpoint_*` 路径改为 `/roles/{role_id}/permissions/{permission}`；`test_security_schemes_defined` 改为单一 `Bearer`（实测全文零 `tags` 断言） |
+| `tests/contracts/test_api_contract_accessibility.py` | **须同步修改** | **L382 硬锁 `any("OAuth2" in scheme ...)`** → 随 `OAuth2` 退役改为断言 `Bearer` 并同步 docstring；**防呆硬锁**：`:343-356,383-385,471-474` 逐字锁定全部无障碍属性位 `description`（含 `$ref` 同级 `description`）与 `schema == {"$ref": ...}`，批量脚本严禁改写（加 411/429 与 `x-response-templates` 零冲突；不破坏 `test_acceptance_accessibility.py`） |
 | `tests/contracts/test_api_contract_audit.py` | **须同步修改** | `:84-90` 硬锁 `AuditLogResponse.required` 6 字段（运行时 `audit.py:43-54` 仅 `log_id` 必填）、`:170` 硬锁 `log_id` `format == "uuid"`（运行时 `audit.py:229` 为 `str`）→ 按运行时真实形态同步 |
 | `tests/contracts/test_api_contract_embedding.py` | **须同步修改** | 改读 `docs/api/openapi-embedding.yaml`；`validate_spec` → `validate`（弃用接口）；重组为 `TestEmbeddingContract`[`W-07`] |
 | `tests/contracts/test_api_contract_relevance_evaluation.py` / `test_api_contract_layered_retrieval.py` / `test_api_contract_summary.py` | **须同步修改** | 路径键去 `/api/v1` 前缀；`validate_spec` → `validate`（`layered_retrieval.py:42` 已有 `x-implemented is False` 断言无需新增） |
-| `tests/contracts/test_api_contract_health_dashboard.py` | **须同步修改** | `_UNDOCUMENTED_RUNTIME_PATHS`（`/api/v1/system/metrics` 无契约）清空并改为「运行时 `/api/v1/system` 族全部有契约」；**`:291` 路径列表断言补入 `/system/metrics`**；`OAuth2` 安全方案断言改 `Bearer` |
-| `tests/contracts/test_api_contract_rest_api.py` | **须同步修改** | `test_health_embedding_contract_preserved` 改为「主规范不含 `/health`、嵌入规范含」；**`:116` `assert "/documents" not in paths` 随 `POST /documents` 补齐改写为仅断言 `GET /documents` 语义或移出**；`_RECONCILED_PATHS` 与 OD-5 注释同步；`OAuth2` 断言按 `Bearer` 更新 |
+| `tests/contracts/test_api_contract_health_dashboard.py` | **须同步修改** | `_UNDOCUMENTED_RUNTIME_PATHS`（`/api/v1/system/metrics` 无契约）清空并改为「运行时 `/api/v1/system` 族全部有契约」；**`:291` 路径列表断言补入 `/system/metrics`**；`OAuth2` 安全方案断言改 `Bearer`；**防呆硬锁**：`:202-220,278-282,415-418` 逐字锁定 15 个 `HealthDashboard*` schema 属性位 `description` 与「本进程」标记，严禁改写 |
+| `tests/contracts/test_api_contract_rest_api.py` | **须同步修改** | `test_health_embedding_contract_preserved` 改为「主规范不含 `/health`、嵌入规范含」；**`:116` `assert "/documents" not in paths` 随 `POST /documents` 补齐改写为仅断言 `GET /documents` 语义或移出**；`_RECONCILED_PATHS` 与 OD-5 注释同步；`OAuth2` 断言按 `Bearer` 更新；`:461` 调用 `create_auth_router` 因保留单工厂零回归 |
 | `tests/contracts/test_api_contract_equilibrium.py` | **须同步修改** | 保留 9 路径存在性断言，增补 `x-implemented: false` 白名单断言；误引 schema 断言同步 |
-| `tests/contracts/test_api_contract_document_version.py` | **须同步修改** | 死契约删除同步；**`:102` `CreateVersionSnapshotRequest` 存在断言与 `:122-123` `DocumentVersionSnapshotResponse.required` 含 `created_at`/`created_by`（运行时 `documents.py:66-67` 可选）同步更新** |
-| `tests/contracts/test_api_contract_tools.py` / `test_api_contract_document_upload.py` / `test_api_contract_strategic_archive.py` / `test_api_contract_archive_validity.py` / `test_api_contract_traceability.py` | **回归验证** | `operationId` 新增、错误响应内联化后全绿；4 个纯 `TestClient` 测试零受影响 |
+| `tests/contracts/test_api_contract_document_version.py` | **须同步修改** | **删除 6 个死契约测试**（`:82-92,94-105,141-149,151-159,161-169,182-191`，对应已删 `POST .../versions/snapshot` 与 `CreateVersionSnapshotRequest`）；**保留 4 个 `GET .../versions` 测试**并移除 `:122-123` `created_at`/`created_by` 必填断言对齐运行时 |
+| `tests/contracts/test_api_contract_tools.py` / `test_api_contract_document_upload.py` / `test_api_contract_strategic_archive.py` / `test_api_contract_archive_validity.py` / `test_api_contract_traceability.py` | **回归验证（零改动）** | `tools.py:63` 收窄 `ToolVersionResponse.status` 为四态 `Literal` 后，`test_api_contract_tools.py:105` `enum` 断言零修改通过；其余 4 个纯 `TestClient` 测试零受影响 |
 | `tests/unit/interfaces/api/test_health_dashboard_routes.py` | **须同步修改** | **`:384` 硬锁 `assert route.operation_id is None`** → 随 Task 5.3 显式声明 `operation_id` 改为断言具体小驼峰 `operation_id` |
-| `tests/unit/interfaces/api/test_auth_endpoint_exceptions.py` | **须同步修改** | 增补 5 个 `/roles/{role_id}*` 端点非法 UUID 返回 400 `EXCEPTION_201` 单测（验证审查新增的 `_parse_role_id` 兜底与 admin 403 优先序） |
+| `tests/unit/interfaces/api/test_auth_endpoint_exceptions.py` | **须同步修改** | 增补 5 个 `/roles/{role_id}*` 非法 UUID 返回 400 `EXCEPTION_201` 与角色字段长度上限（`name > 50` / `description > 200` / 权限项 `> 50`）返回 400 单测 |
+| `tests/unit/infrastructure/storage/test_role_repository.py`、`tests/unit/interfaces/api/test_audit_endpoint.py`、`test_domain_dictionary_api.py`、`test_archive_routes.py`、`test_document_upload_routes.py`、`test_summary_routes.py` | **须同步修改** | 对应增补 6 项审查新增收敛单测：重复权限保序去重、`older_than_days` `le=36500`+`StrictInt`、`version` `INT4` 边界、`offset` `le=1_000_000`、含 `/` 文件名安全扩展名、3 检索路由去 `nonlocal` 闭包后替换 `auth_service` 即时感知 |
 | `tests/unit/interfaces/api/test_app.py` (`_PROTECTED_OPERATIONS`) | **回归验证（零新增端点）** | 受保护操作集合不变；`TestRuntimeAuthMatrix` 双向对账全绿（不修改） |
 | `tests/unit/interfaces/api/middleware/test_api_gateway_middleware.py` | **须同步修改** | `test_non_domain_exception_renders_500_shape` 精确字典断言增补 `"context": {}` 与清洗后 `X-Request-ID`；**`:1004-1024` `test_internal_error_logs_a_quoted_request_id` 保持零回归**（日志继续使用 `_quoted(request_id)`） |
 | `tests/unit/interfaces/api/test_exception_handlers.py` | **须同步修改** | `TestExceptionHttpMap.expected_types` 增补 `SAPProtocolVersionError`；清洗函数迁移后既有用例改引 `request_id.py`；**`:1661-1679` `12345 → "12345"` 断言因 `sanitize_request_id` 保留 `str()` 兼容保持零回归** |
-| `tests/unit/interfaces/api/*_routes.py`（除 `test_health_dashboard_routes.py` 外 20 余个路由单测，含 `test_equilibrium_security.py`） | **回归验证** | 路由装饰器新增 `operation_id` / `responses=` 与 `auth.py` 路由拆分不改变请求处理行为；`test_equilibrium_security.py` 实测零 `ErrorResponse` 引用，无需修改 |
+| `tests/unit/interfaces/api/*_routes.py`（其余路由单测，含 `test_equilibrium_security.py`） | **回归验证** | 路由装饰器新增 `operation_id` / `responses=` 与 `auth.py` 逐装饰器单元素 `tags`（保留 `create_auth_router` 单工厂不拆分）不改变请求处理行为；`test_equilibrium_security.py` 实测零 `ErrorResponse` 引用，无需修改 |
+| `tests/integration/test_integration_auth_api_endpoints.py` | **回归验证（零改动）** | `create_auth_router` 保留单工厂覆盖全部 11 端点（4 `/auth/*` + 7 `/roles/*`），移除路由器级 `tags` 改为逐装饰器单元素 `tags` 零影响，集成回归全绿 |
 | `tests/unit/interfaces/sap/test_message.py` / `test_bus.py`、`tests/acceptance/test_acceptance_sap_protocol.{feature,py}`、`tests/acceptance/test_acceptance_agent_workflow.{feature,py}`、`tests/integration/test_integration_sap_protocol.py` | **须同步修改 / 回归验证** | 字段绊线 15 → 16（含 **`test_acceptance_agent_workflow.py:807-817` 与 `.feature:93-94`** 第三处绊线）；wire 往返含 `protocol_version`；验收文案同步 |
 | `tests/unit/architecture/test_arch_sap_protocol.py` | **须同步修改** | SAP 异常定义点参数化扩为四类；`bus.py` 零第三方顶层导入守卫保持（`check_protocol_version` 位于 `types.py`） |
 | `tests/unit/domain/events/`（28 文件）、`tests/contracts/test_event_contract_*.py`、`tests/contracts/test_event_channel_mapping_*.py` | **回归验证（按需同步注册计数类断言）** | 包级注册 47 → 53；`_deserialize_value` 修复后 `Sequence`/容器类型化还原更精确；56 键通道守卫不变 |
@@ -1251,8 +1259,8 @@
 | S-05 | operationId、请求体、响应与安全方案零漂移 | AC-2 | 同上 | 共享归一化对账器全维度差集为空；`title` / `version` / `Bearer` / 透传 `security: []`（含 `POST /auth/logout`）一致；无 `HTTPValidationError` 422 且业务 422 保留 |
 | S-06 | 待实现白名单冻结且运行时不存在 | AC-2 | 同上 | 白名单（YAML 键口径）== 声明集合；映射有效路径后运行时路由表零命中 |
 | S-07 | 运行时声明与真实行为一致 | AC-2 | Redis、PG（`@pytest.mark.redis` / `@pytest.mark.database`） | 非法请求体 / 非法 `role_id` → 400 `EXCEPTION_201`；未认证 → 401 `EXCEPTION_205` + `WWW-Authenticate`；网关注入 / 非白名单 IP 访问 `metrics` → 403；小桶实例超限 → 429 `EXCEPTION_501` + `Retry-After`；超体量 → 413 `EXCEPTION_504`；五类响应体过 `DomainErrorResponse`（500 见 S-30） |
-| S-08 | 匿名层全量操作契约通过 | AC-3 | Redis、PG（`@pytest.mark.redis` / `@pytest.mark.database`） | 真实 `create_app()` + `from_path(..., app=app)` + `exclude(operation_id=...)`；**`@when` 步骤内编程式遍历 `schema.get_all_operations()` 执行并汇总断言**（不叠加 `@schema.parametrize()`）；覆盖 72 操作 |
-| S-09 | 认证层非排除操作契约通过 | AC-3 | Redis、PG、MinIO（`@pytest.mark.redis` / `@pytest.mark.database` / `@pytest.mark.minio`） | 独立临时 PG 库隔离 + `GenerationConfig(with_security_parameters=False)` + `headers=` 注入管理员令牌（`POST /auth/logout` 用一次性专用 JWT）；`@when` 步骤内编程式遍历执行 Positive/Negative（3.39.16 bug 端点走确定性负向用例）；排除集守卫；成功率守卫 |
+| S-08 | 匿名层全量操作契约通过 | AC-3 | Redis、PG（`@pytest.mark.redis` / `@pytest.mark.database`） | 复用 `_schemathesis_runtime.py`（`_no_lifespan_asgi` + `PersistentASGITransport` + 全量快照 7 步 teardown）与 `exclude(operation_id=...)`；**`@when` 步骤内编程式遍历 `schema.get_all_operations()` 并 `res.ok()` 解包执行**（按 `_OPERATION_MAX_EXAMPLES` 控例，不叠加 `@schema.parametrize()`）；覆盖 72 操作 |
+| S-09 | 认证层非排除操作契约通过 | AC-3 | Redis、PG（`@pytest.mark.redis` / `@pytest.mark.database`；写 MinIO 端点已入排除集，零 MinIO 依赖） | 独立临时 PG 库 + 全量快照 7 步 teardown + `GenerationConfig(with_security_parameters=False, allow_x00=False)` + `if case.headers is None: case.headers = {}` + `headers=` 注入管理员令牌（`POST /auth/logout` 用一次性专用 JWT）；`@when` 步骤内编程式 `res.ok()` 解包遍历执行 Positive（56 操作）与互斥四桶 Negative（`11+7+26+12==56`）；16 项排除集守卫；14+3 双守卫必然 2xx 基线 |
 | S-10 | 契约测试检出契约违背 | AC-3 | Redis（`@pytest.mark.redis`） | 内存副本篡改规范 / 未声明状态码 / 探针路由返 5xx（零 PG 依赖）→ 对应检查项红；还原绿 |
 | S-11 | 契约套件执行时间低于五分钟 | AC-3 | 同 S-09 | 断言同轮 S-08 + S-09 累计墙钟耗时 < 300 秒 × `SISYS_TEST_PARALLELISM`（不二次拉起全量套件避免 CI 重复跑三遍） |
 | S-12 | 首版基线冻结且哈希锁定 | AC-4 | 无 | 基线存在、SHA-256 等于锁定常量、`info.version == "0.1.0"` |
@@ -1268,15 +1276,15 @@
 | S-22 | 容器与元素类型化还原 | AC-6 | 无 | 真实事件 `HeartbeatTriggered.todo_items: Sequence[str]` 还原为 `tuple`；函数体内动态合成事件（`finally` 从 `_registry` 弹出）覆盖 `list[UUID]` / `dict[str, Enum]` / `tuple[UUID, Enum]` / `Optional[容器]` 与 `str` 边界 |
 | S-23 | 事件通道双登记五十六键全量一致 | AC-6 | 无 | yaml 与 `DEFAULT_MAPPINGS` 键值全等；零漏登 |
 | S-24 | Alembic 全链往返 | AC-7 | PG（`@pytest.mark.database`） | 临时库 `upgrade head → downgrade base → upgrade head`；`alembic_version` 三态核对；临时库销毁 |
-| S-25 | ORM 与迁移四维分层对账 | AC-7 | PG（`@pytest.mark.database`） | 剔除 PG backing index 后表级（含 `saga_instance` 白名单）/ 列名与可空性（30/30）/ `memory_*` 5 索引与 `event_outbox` 新索引零差异；5 表 7 列类型与 18 表历史漂移双边等于冻结基线 |
+| S-25 | ORM 与迁移四维分层对账 | AC-7 | PG（`@pytest.mark.database`） | 按 `con.conrelid = i.indrelid AND con.conindid = c.oid AND con.contype IN ('p','u','x')` 剔除 PG backing index 后，表级（含 `saga_instance` 白名单）/ 列名与可空性（30/30）/ `memory_*` 5 索引与 `event_outbox` 新索引零差异；5 表 7 列类型与 18 表历史漂移双边等于冻结基线 |
 | S-26 | 迁移链单 head 且脚本语法有效 | AC-7 | 无 | 单 head `"022"`、单 base `"001"`、22 个脚本 `ast.parse` 通过且 `upgrade`/`downgrade` 齐备 |
 | S-27 | 三端口组合根接线可达 | AC-8 | 无 | `resolve` 三端口；运行态内省依赖 |
 | S-28 | CLI check/compat/diff 输出与退出码 | AC-8 | 无 | `CliRunner` + 四格式；经 `typer.Exit` 实测门禁退出码 0/1；`--dry-run` 零 resolve；`--mock` 固定四键 DTO |
 | S-29 | CLI 启动轻量 | AC-8 | 无 | 子进程 `sys.modules` 零重模块（且控制器零 `typer` 导入） |
 | S-30 | 网关五百兜底与 X-Request-ID 清洗一致性 | AC-8 | Redis（`@pytest.mark.redis`） | 真实 `create_app()` + 非法 `X-Request-ID` → 头体一致；手写故障服务探针 → 500 兜底体含 `context` 与清洗后 `X-Request-ID`；`raise_app_exceptions=False` |
-| S-31 | 工具链钩子与 Makefile 路径真实可达 | AC-8 | 无 | 解析 `pre-push` 钩子与 Makefile（无 `--bdd-verbose`、`validate-schemas` 去 `types: [python]`）；`validate_schemas.py` 对破坏性样本退出码非零 |
+| S-31 | 工具链钩子与 Makefile 路径真实可达 | AC-8 | 无 | 解析 `pre-push` 钩子（`pytest-bdd` 含 `-o addopts= --strict-markers`、`validate-schemas` 去 `types: [python]`）与 Makefile（无 `--bdd-verbose`、`test-contracts` 登记 `.PHONY`/`help:`）；`validate_schemas.py` 对破坏性样本退出码非零 |
 | S-32 | 源码文档测试交付清单双向对账 | AC-9 | 无 | Markdown 正则解析 File List 五节 ↔ 验收冻结常量双向相等 + 磁盘非空 + 核心修改 AST 符号核验 |
-| S-33 | 测试清单可收集 | AC-9 | 无 | 子进程 `--collect-only`（排除 `.feature` 与 `_openapi_reconcile.py`）非零收集零错误；`_openapi_reconcile` 可导入；feature 场景全量绑定 |
+| S-33 | 测试清单可收集 | AC-9 | 无 | 子进程 `--collect-only`（排除 `.feature`、`_openapi_reconcile.py` 与 `_schemathesis_runtime.py`）非零收集零错误；两辅助模块可导入；feature 场景全量绑定 |
 
 ### 最新技术与业界标准参考（Sources）
 
@@ -1339,9 +1347,12 @@
 |   |   |   └── openapi_spec_validator_adapter.py # R3 OpenAPI 3.1 结构校验适配器
 |   |   ├── config/
 |   |   |   └── api_contract.py                   # 3 个 build_*(resolver) 装配工厂（R3）
-|   |   └── storage/postgresql/models/
-|   |       ├── __init__.py                       # 修复导出（BrandTemplateModel 等）
-|   |       └── outbox.py                         # 补两个索引声明
+|   |   └── storage/postgresql/
+|   |       ├── models/
+|   |       |   ├── __init__.py                   # 导入并导出 BrandTemplateModel、MemoryGroupMemberModel
+|   |       |   └── outbox.py                     # 补两个索引声明
+|   |       └── repository/
+|   |           └── role_repository.py            # dict.fromkeys() 重复权限保序去重
 |   ├── interfaces/
 |   |   ├── api/
 |   |   |   ├── openapi_schema.py                 # 运行时 OpenAPI 集中生成器（R4）
@@ -1351,7 +1362,7 @@
 |   |   |   ├── middleware/
 |   |   |   |   ├── api_gateway.py                # 500 兜底体补全
 |   |   |   |   └── exception_context.py         # X-Request-ID 清洗
-|   |   |   └── （19 个已挂载修改路由 + 1 个未挂载引用同步） # operation_id / responses / auth 拆分与 UUID 守卫
+|   |   |   └── （19 个已挂载修改路由 + 1 个未挂载引用同步） # operation_id / responses / auth 逐装饰器 tags / 边界加固 / 去 nonlocal
 |   |   ├── sap/
 |   |   |   ├── types.py                          # SAP 协议版本常量、validate_supported_versions 与 check_protocol_version
 |   |   |   ├── message.py                        # protocol_version 字段
@@ -1365,7 +1376,8 @@
 |
 ├── tests/
 |   ├── contracts/
-|   |   ├── _openapi_reconcile.py                 # yaml ↔ runtime 共享对账器
+|   |   ├── _openapi_reconcile.py                 # yaml ↔ runtime 共享归一化对账器
+|   |   ├── _schemathesis_runtime.py              # Schemathesis 共享运行态辅助（PersistentASGITransport / 快照隔离 / 排除集）
 |   |   ├── test_port_contract_api_contract.py    # 端口契约测试
 |   |   ├── test_api_contract_openapi_conformance.py       # AC-1 静态规范门禁
 |   |   ├── test_api_contract_openapi_runtime_drift.py     # AC-2 零漂移门禁
@@ -1465,7 +1477,7 @@
 
 ### 文件清单 File List
 
-> **收尾对账规则（AC-9）**：持久化验收场景 S-32 以 Markdown 正则 `_parse_file_list_section()` 解析下方五节 ↔ 验收文件冻结常量元组双向相等 + 逐项核验磁盘存在非空 + 核心修改文件 AST 符号在位（不依赖会在后续提交或浅克隆 CI 中永久变红的 `git diff <sha>..HEAD`）；开发收尾时另以一次性手工命令 `git diff --name-only e7191c3a..HEAD`（立项前基线 `6d30034a`、立项提交 `e7191c3a`）复核——**最终零改动的文件须在收尾前从清单移除**，保证清单与实际变更双向一致。
+> **收尾对账规则（AC-9）**：持久化验收场景 S-32 以 Markdown 正则 `_parse_file_list_section()` 解析下方五节 ↔ 验收文件冻结常量元组双向相等 + 逐项核验磁盘存在非空 + 核心修改文件 AST 符号在位（不依赖会在后续提交或浅克隆 CI 中永久变红的 `git diff <sha>..HEAD`）；开发收尾时另以一次性手工命令 `git diff --name-only <dev-base-sha>..HEAD`（`<dev-base-sha>` 为 Dev Story 启动前的文档终稿收敛提交）复核——**最终零改动的文件须在收尾前从清单移除**，保证清单与实际变更双向一致。
 
 **创建的文件/Created Files (Create Story):**
 - `_bmad-output/implementation-artifacts/stories/7-6-api-contract-testing-openapi.md`
@@ -1489,54 +1501,55 @@
 - `src/infrastructure/contracts/yaml_spec_loader.py` - R3 YAML/JSON 规范加载器（`to_thread` + `deepcopy`）
 - `src/infrastructure/contracts/openapi_spec_validator_adapter.py` - R3 OpenAPI 3.1 两阶段容错校验适配器
 - `src/infrastructure/config/api_contract.py` - 3 个端口 `build_*(resolver)` 装配工厂
-- `src/interfaces/api/openapi_schema.py` - 运行时 OpenAPI 集中生成器（领域 `GatewayRouteTable` 驱动 + 4 个碰撞名与 3 个 `Body_*` 消歧）
+- `src/interfaces/api/openapi_schema.py` - 运行时 OpenAPI 集中生成器（领域 `GatewayRouteTable` 驱动 + `DomainErrorResponse` `$defs` 提升 + 4 个碰撞名与 3 个 `Body_*` 消歧）
 - `src/interfaces/api/request_id.py` - `X-Request-ID` 共享清洗函数
 - `src/interfaces/cli/controllers/contract_controller.py` - CLI 契约治理轻量控制器（零 `typer` 导入）
 - `src/interfaces/cli/commands/contract_commands.py` - CLI `sisys contract` 命令组（`typer.Exit` 退出码）
 
-**待修改既有源码、配置与工具脚本/To Be Modified Source, Config & Tooling (Dev Story 实施 — 44 项):**
+**待修改既有源码、配置与工具脚本/To Be Modified Source, Config & Tooling (Dev Story 实施 — 45 项):**
 - `src/composition_root.py` - 注册 3 个契约治理端口
 - `src/domain/events/__init__.py` - 补 4 个事件模块导入与 `__all__` 导出
 - `src/domain/events/base.py` - `_deserialize_value` 精确分派 `Union`/`UnionType` 与 `list`/`tuple`/`Sequence`/`dict`
 - `src/domain/exceptions/sap_exceptions.py` - 新增 `SAPProtocolVersionError`（EXCEPTION_463，含 `context_extra` 与 `list(supported)`）
 - `src/domain/exceptions/_code_ranges.py` - 登记子域归属
 - `src/domain/exceptions/__init__.py` - 导出新异常
-- `src/infrastructure/storage/postgresql/models/__init__.py` - 修复导出与重复条目
+- `src/infrastructure/storage/postgresql/models/__init__.py` - 导入并导出 `BrandTemplateModel` 与 `MemoryGroupMemberModel`；删除重复条目
 - `src/infrastructure/storage/postgresql/models/outbox.py` - 补两个索引声明
+- `src/infrastructure/storage/postgresql/repository/role_repository.py` - `_save_permissions` 对 `permissions` 做 `dict.fromkeys()` 保序幂等去重
 - `src/interfaces/sap/types.py` - 协议版本常量、`validate_supported_versions` 与 `check_protocol_version`
 - `src/interfaces/sap/message.py` - `protocol_version` 字段
 - `src/interfaces/sap/bus.py` - 模块级 `deserialize` 协议版本校验
 - `src/interfaces/sap/__init__.py` - 导出新符号
-- `src/interfaces/api/shared_models.py` - `DomainErrorDetail`（递归 `oneOf`，无 `DomainErrorCause`）/ `DomainErrorResponse`；`ErrorResponse` 退役
+- `src/interfaces/api/shared_models.py` - `DomainErrorDetail`（`model_rebuild()` + 动态提取 `self_ref`，无 `DomainErrorCause`）/ `DomainErrorResponse`；`ErrorResponse` 退役
 - `src/interfaces/api/exception_handlers.py` - 复用共享清洗函数；注册 463 映射
 - `src/interfaces/api/middleware/api_gateway.py` - `dispatch` 清洗 `X-Request-ID`；`_reject` 500 兜底体与头补全（日志保留 `_quoted`）
 - `src/interfaces/api/middleware/exception_context.py` - `X-Request-ID` 清洗
 - `src/interfaces/api/agents.py` - 路由契约对齐（`operation_id` / `responses=`）
 - `src/interfaces/api/archive_query.py` - 路由契约对齐
-- `src/interfaces/api/audit.py` - 路由契约对齐（碰撞重命名归口 `openapi_schema.py`）
-- `src/interfaces/api/auth.py` - 路由契约对齐；`ErrorResponse` 迁移；拆分 `auth_router`/`roles_router` 消除 tag 拼接；`_parse_role_id` 兜底 5 端点 500→400；`DELETE /roles/{role_id}` 补 `422`/`409`
+- `src/interfaces/api/audit.py` - 路由契约对齐；`ArchiveRequest.older_than_days: StrictInt = Field(default=30, ge=1, le=36500)`（碰撞重命名归口 `openapi_schema.py`）
+- `src/interfaces/api/auth.py` - 路由契约对齐；`ErrorResponse` 迁移；保留 `create_auth_router` 单工厂，移除路由器级 `tags` 改为 4 个 `/auth/*` + 7 个 `/roles/*` 逐装饰器单元素 `tags`；`_parse_role_id` 兜底 5 端点 500→400；`DELETE /roles/{role_id}` 补 `422`/`409`；角色请求模型长度对齐 DB 列宽
 - `src/interfaces/api/checkpoints.py` - 路由契约对齐
 - `src/interfaces/api/crawler.py` - 路由契约对齐
-- `src/interfaces/api/document_upload.py` - 路由契约对齐
+- `src/interfaces/api/document_upload.py` - 路由契约对齐；`NamedTemporaryFile` 仅取安全扩展名消除 `/` 500
 - `src/interfaces/api/documents.py` - 路由契约对齐
-- `src/interfaces/api/domain_dictionary.py` - 路由契约对齐
-- `src/interfaces/api/equilibrium_security.py` - `ErrorResponse` 引用迁移（未挂载路由，仅模型引用同步）
-- `src/interfaces/api/health_dashboard.py` - 路由契约对齐
+- `src/interfaces/api/domain_dictionary.py` - 路由契约对齐；`DictionaryEntryUpdate.version` 与 `rollback` `version` 加 PG `INT4` 边界
+- `src/interfaces/api/equilibrium_security.py` - `ErrorResponse` 引用迁移（未挂载路由，22 处模型引用同步）
+- `src/interfaces/api/health_dashboard.py` - 路由契约对齐（保留全部 15 个 schema 属性位 `description` 不变）
 - `src/interfaces/api/monitoring.py` - 路由契约对齐（`text/plain`）
 - `src/interfaces/api/plans.py` - 路由契约对齐
-- `src/interfaces/api/relevance_evaluation.py` - 路由契约对齐
-- `src/interfaces/api/strategic_archive.py` - 路由契约对齐（碰撞重命名归口 `openapi_schema.py`）
-- `src/interfaces/api/summary.py` - 路由契约对齐
+- `src/interfaces/api/relevance_evaluation.py` - 路由契约对齐；移除 `nonlocal` 永久闭包缓存
+- `src/interfaces/api/strategic_archive.py` - 路由契约对齐；`list_entries` `offset` 加 `le=1_000_000`（碰撞重命名归口 `openapi_schema.py`）
+- `src/interfaces/api/summary.py` - 路由契约对齐；移除 `nonlocal` 永久闭包缓存
 - `src/interfaces/api/system.py` - 路由契约对齐
 - `src/interfaces/api/tool_execution.py` - 路由契约对齐
-- `src/interfaces/api/tools.py` - 路由契约对齐
-- `src/interfaces/api/traceability.py` - 路由契约对齐
-- `src/entrypoints/api_app.py` - 挂接 `build_openapi_schema`（与 `auth_router`/`roles_router` 如拆分为双 router）
+- `src/interfaces/api/tools.py` - 路由契约对齐（`operation_id` / `responses=`）并将 `ToolVersionResponse.status` 收窄为四态 `Literal` 对齐领域枚举与静态契约
+- `src/interfaces/api/traceability.py` - 路由契约对齐；移除 `nonlocal` 永久闭包缓存
+- `src/entrypoints/api_app.py` - 挂接 `build_openapi_schema`
 - `src/interfaces/cli/main.py` - 九模块挂载与 `_APP_HELP` 文案
 - `pyproject.toml` - `openapi-spec-validator` 迁入主依赖组
 - `poetry.lock` - 依赖组迁移后的锁文件
-- `.pre-commit-config.yaml` - 三项 `pre-push` 钩子路径、去 `types: [python]` 与语义修复
-- `Makefile` - `validate-schemas` / `validate-openapi` / `validate-contracts` / `test-bdd`（去 `--bdd-verbose`）修复与 `test-contracts` 新增
+- `.pre-commit-config.yaml` - 三项 `pre-push` 钩子路径、去 `types: [python]`、`pytest-bdd` 补 `-o addopts= --strict-markers` 与语义修复
+- `Makefile` - `validate-schemas` / `validate-openapi` / `validate-contracts` / `test-bdd`（去 `--bdd-verbose`）修复与 `test-contracts` 新增（含 `.PHONY` 与 `help:`）
 - `scripts/tools/validate_schemas.py` - 重写为串联 R2 端口与事件注册的真实校验
 - `scripts/check_coverage_gates.py` - `src/interfaces` 档位（Task 11.7 摸底 / Task 14.5 终判，未增设时收尾移出）
 
@@ -1547,13 +1560,14 @@
 - `docs/architecture/sisys-uni-exception-design.md` - §3.3（HTTP 映射表）/ §3.3.2（编码与子域范围表）登记 463（**纯 LF**）
 - `docs/architecture/sisys-test-system-design.md` - §6.3 / §9.4 / §10.1 契约测试、钩子与覆盖率口径（纯 LF）
 
-**待创建测试文件/To Be Created Tests (Dev Story 实施 — 25 项：23 个 `.py` + 1 个 `.py` 辅助 + 1 个 `.feature`):**
+**待创建测试文件/To Be Created Tests (Dev Story 实施 — 26 项：23 个 `.py` 测试 + 2 个 `.py` 辅助 + 1 个 `.feature`):**
 - `tests/contracts/_openapi_reconcile.py` - yaml ↔ runtime 共享归一化对账器（非测试辅助模块）
+- `tests/contracts/_schemathesis_runtime.py` - Schemathesis 共享运行态辅助（`_no_lifespan_asgi` / `PersistentASGITransport` / 10 项保留快照 7 步 teardown / 16 项排除集 / 14+3 必然 2xx 基线，非测试辅助模块）
 - `tests/contracts/test_port_contract_api_contract.py` - 端口契约与接线测试
 - `tests/contracts/test_api_contract_openapi_conformance.py` - AC-1 静态规范纯净度与结构门禁
 - `tests/contracts/test_api_contract_openapi_runtime_drift.py` - AC-2 运行时零漂移门禁
-- `tests/contracts/test_api_contract_openapi_runtime.py` - AC-3 Schemathesis 匿名层
-- `tests/contracts/test_api_contract_openapi_runtime_auth.py` - AC-3 Schemathesis 认证 Positive/Negative 层与七类行为一致性
+- `tests/contracts/test_api_contract_openapi_runtime.py` - AC-3 Schemathesis 匿名层（72 操作）
+- `tests/contracts/test_api_contract_openapi_runtime_auth.py` - AC-3 Schemathesis 认证 Positive（56 操作）/ 互斥四桶 Negative 与七类行为一致性
 - `tests/contracts/test_api_contract_compatibility.py` - AC-4 向后兼容门禁
 - `tests/contracts/test_sap_contract_message.py` - AC-5 SAP 消息契约
 - `tests/contracts/test_event_contract_registry.py` - AC-6 领域事件契约
@@ -1565,7 +1579,7 @@
 - `tests/unit/infrastructure/contracts/test_openapi_spec_adapters.py` - R3 加载器与两阶段容错校验适配器单测
 - `tests/unit/infrastructure/config/test_api_contract_wiring.py` - 装配工厂单测
 - `tests/unit/application/services/test_api_contract_service.py` - 应用服务单测
-- `tests/unit/interfaces/api/test_openapi_schema.py` - 运行时 OpenAPI 生成器单测
+- `tests/unit/interfaces/api/test_openapi_schema.py` - 运行时 OpenAPI 生成器与 `DomainErrorDetail` 三态单测
 - `tests/unit/interfaces/api/test_request_id.py` - `X-Request-ID` 清洗单测
 - `tests/unit/interfaces/sap/test_protocol_version.py` - SAP 协议版本与窗口数学不变量单测
 - `tests/unit/interfaces/cli/test_contract_commands.py` - CLI 命令与启动轻量守卫单测
@@ -1574,9 +1588,9 @@
 - `tests/acceptance/test_acceptance_api_contract.feature` - Gherkin 中文验收场景（33 条）
 - `tests/acceptance/test_acceptance_api_contract.py` - 显式 `@scenario` BDD 步骤实现与收尾清单对账
 
-**待修改既有测试文件/To Be Modified Tests (Dev Story 实施 — 26 项):**
+**待修改既有测试文件/To Be Modified Tests (Dev Story 实施 — 32 项):**
 - `tests/contracts/test_api_contract_api_gateway.py` - `ErrorResponse` 退役改写与逐操作错误响应完备性
-- `tests/contracts/test_api_contract_rbac.py` - 路径模板修正、`DomainErrorResponse`、单一 `Bearer`、`tags`
+- `tests/contracts/test_api_contract_rbac.py` - 路径模板修正、`DomainErrorResponse`、单一 `Bearer`
 - `tests/contracts/test_api_contract_accessibility.py` - L382 `OAuth2` → `Bearer` 同步
 - `tests/contracts/test_api_contract_audit.py` - `AuditLogResponse.required` 与 `log_id` 参数形态对齐运行时
 - `tests/contracts/test_api_contract_embedding.py` - 改读嵌入规范；`validate` 接口；重组承载类
@@ -1586,9 +1600,15 @@
 - `tests/contracts/test_api_contract_health_dashboard.py` - 未文档化路径集合清空；`:291` 补 `/system/metrics`；`Bearer`
 - `tests/contracts/test_api_contract_rest_api.py` - 嵌入契约迁移、`:116` `/documents` 断言调整、对账域与 `Bearer` 口径
 - `tests/contracts/test_api_contract_equilibrium.py` - 待实现标记断言与误引 schema 同步
-- `tests/contracts/test_api_contract_document_version.py` - 死契约删除与 `:102/:122-123` schema 必填集对齐运行时
+- `tests/contracts/test_api_contract_document_version.py` - 删除 6 个死契约测试并保留 4 个版本查询测试（移 `:122-123` 必填断言）
 - `tests/unit/interfaces/api/test_health_dashboard_routes.py` - `:384` `route.operation_id` 断言同步
-- `tests/unit/interfaces/api/test_auth_endpoint_exceptions.py` - 增补 5 处 `/roles/{role_id}*` 非法 UUID 返回 400 单测
+- `tests/unit/interfaces/api/test_auth_endpoint_exceptions.py` - 增补 5 处 `/roles/{role_id}*` 非法 UUID 与角色字段超长返回 400 单测
+- `tests/unit/infrastructure/storage/test_role_repository.py` - 增补重复权限 `["a","a"]` 保序幂等保存单测
+- `tests/unit/interfaces/api/test_audit_endpoint.py` - 增补 `older_than_days > 36500` 与 `True`（`StrictInt`）返回 400 单测
+- `tests/unit/interfaces/api/test_domain_dictionary_api.py` - 增补 `version` 越 `INT4` 边界返回 400 单测
+- `tests/unit/interfaces/api/test_archive_routes.py` - 增补 `offset > 1_000_000` 返回 400 单测
+- `tests/unit/interfaces/api/test_document_upload_routes.py` - 增补含 `/` 路径分隔符文件名上传不抛 500 单测
+- `tests/unit/interfaces/api/test_summary_routes.py` - 增补 3 检索路由去除 `nonlocal` 闭包后替换 `auth_service` 即时感知单测
 - `tests/unit/interfaces/api/middleware/test_api_gateway_middleware.py` - 500 兜底体断言改写（日志防注入测试零回归）
 - `tests/unit/interfaces/api/test_exception_handlers.py` - `expected_types` 增补；清洗函数引用迁移（`12345` 兼容保持）
 - `tests/unit/interfaces/sap/test_message.py` - 字段绊线 15 → 16
@@ -1629,7 +1649,7 @@
 
 > 编号规则：`R<轮次>-<两位序号>`（独立于用户裁定 `D-n`、架构决策 `DC-n`、偏离声明 `OD-n`、接线锚 `W-n` 与留项 `7-6-DFn`）。
 
-#### Round 1（2026-12-14 · 四路 D1 实证 + 三路 D2 审查 · P0×12 / P1×15 / P2×10 / P3×6 · 升版 v1.2.0）
+#### Round 1（2026-12-14 · 四路 D1 实证 + 三路 D2 审查 · 20 表行 / 分级展开 43 项：P0×12 / P1×15 / P2×10 / P3×6 · 升版 v1.2.0）
 
 | # | 问题 | 严重度 | 修复方案 |
 |---|---|---|---|
@@ -1640,7 +1660,7 @@
 | R1-05 | 认证层直接修改 `case.headers["Authorization"]` × `negative` 模式触发三重坑（`NoneType` 崩溃 / `ignored_auth` 与无参受保护端点 200 假红 / 3.39.16 `_hypothesis.py:110` 可选 query 负向 bug），且共享管理员令牌调 `POST /auth/logout` 会真实吊销自身致后续全 401 | P0 | 改为四层解耦：认证层启用 `GenerationConfig(with_security_parameters=False)` 并经 `case.call_and_validate(headers=...)` 传参；`POST /auth/logout` 签发一次性专用 JWT；认证 Negative 层仅作用于有真实输入约束端点，3.39.16 bug 端点以确定性负向用例覆盖并登记 `7-6-DF2`；认证层独立临时 PG 库防写操作 fuzz 污染共享表（AC-3 / 隔离表 / Task 6 / OD-8 / S-09） |
 | R1-06 | 网关全局错误响应策略漏挂全部 70 非豁免操作注入检测 `403` 与 `GET /system/metrics` 源网络 `403`、误给豁免路由挂 411/413/429、盲删全部 `422` 误杀 14 类业务 422、`POST /auth/logout` 运行时误生成 `security` | P0 | `openapi_schema.py` 直接以领域单一真源 `build_default_route_table()` 驱动错误响应（72 操作 400、70 非豁免 403/411/413/429、67 受保护 401、`metrics` 403 且豁免不挂 411/413/429）与 `security`（强制透传 5 操作 `security: []`）；精准仅剥离引用 `HTTPValidationError` 的 422 保留业务 422（AC-1 / AC-2 / 策略表 / Task 4 / Task 5 / DC-6 / S-03） |
 | R1-07 | ORM 与已合入迁移 `001`–`021` 存在 18/27 张共有表历史漂移（34 索引 / 2 表 CHECK / 3 表 UNIQUE 形态 / 5 表 7 列类型）且 `022_memory_tables.py` 漏列 `memory.py` 2 个 `index=True` 索引 | P0 | `022` 补全全部 5 个索引（补 `ix_memory_metadata_deleted_at` 与 `ix_memory_change_history_memory_id`）；严守禁改 `001`–`021` 与 D-5，将 AC-7 升级为四维分层对账（剔除 PG backing index；表/列名/可空性与新表/修表 100% 零差异；18 表历史漂移与 5 表 7 列类型以精确冻结常量双边锁死只减不增并登记 `7-6-DF1`）（AC-7 / Task 10 / DC-9 / S-25 / `deferred-work.md`） |
-| R1-08 | `auth.py` 5 个 `/roles/{role_id}*` 端点裸调 `UUID(role_id)` 引发未捕获 500 必炸 Schemathesis，`DELETE /roles/{role_id}` 装饰器错标 `403` 漏 `422`/`409`，且父 `APIRouter(tags=["authentication"])` 会把 `/roles` 拼接成双 tag | P0 | 审查新增最小面收敛（已单列标注）：`auth.py` 拆 `auth_router`/`roles_router` 消除 tag 拼接、新增私有 `_parse_role_id` 兜底 5 端点 7 处转 400 `EXCEPTION_201`（保持 `role_id: str` 与 admin 403 优先序）、修正 `DELETE /roles/{role_id}` `422`/`409` 并于 `test_auth_endpoint_exceptions.py` 补单测（用户裁定注记 / AC-2 / Task 5 / 回归面 / File List） |
+| R1-08 | `auth.py` 5 个 `/roles/{role_id}*` 端点裸调 `UUID(role_id)` 引发未捕获 500 必炸 Schemathesis，`DELETE /roles/{role_id}` 装饰器错标 `403` 漏 `422`/`409`，且父 `APIRouter(tags=["authentication"])` 会把 `/roles` 拼接成双 tag | P0 | 审查新增最小面收敛（已单列标注）：`auth.py` 拆 `auth_router`/`roles_router` 消除 tag 拼接（**Round 2 勘误为保留 `create_auth_router` 单工厂、移除路由器级 `tags` 改逐装饰器单元素 `tags`，见 R2-07**）、新增私有 `_parse_role_id` 兜底 5 端点 7 处转 400 `EXCEPTION_201`（保持 `role_id: str` 与 admin 403 优先序）、修正 `DELETE /roles/{role_id}` `422`/`409` 并于 `test_auth_endpoint_exceptions.py` 补单测（用户裁定注记 / AC-2 / Task 5 / 回归面 / File List） |
 | R1-09 | `openapi-spec-validator 0.7.2` `validate()` 仅抛首错无法收集 ≤50 条，且 `OpenApiSpecValidatorPort.validate()` 抛 201 与 `check_spec()` 报告态自相矛盾；`iter_errors()` 遇非 dict 节点抛 `AttributeError`，`str(err)` 泄漏 36KB 文档 | P0 | `validate()` 统一收口为报告态（仅入参非 `Mapping` 抛 201、缺依赖抛 101），R3 实现改用 `asyncio.to_thread` + `OpenAPIV31SpecValidator(doc)` 两阶段容错迭代（先 `schema_validator.iter_errors()`，仅零错再走 `root_validator` 并兜底），仅格式化 `err.path` + 截断 256 字符的 `err.message`（禁 `str(err)`）（AC-1 / 方法契约 / 异常契约 / Task 2 / Sources） |
 | R1-10 | Typer `0.24.2` 多命令组直接 `return 1` 在 `CliRunner().invoke()` 下恒得 `exit_code == 0` | P0 | 控制器保持返回 `int`（零 `typer` 依赖），`contract_commands.py` 出口显式 `if code != 0: raise typer.Exit(code=code)`，保证 `CliRunner` 与 `main_cli` 退出码一致（AC-8 / CLI 契约 / Task 11 / DC-12 / S-28） |
 | R1-11 | `DomainErrorDetail` 模型定义（`cause: DomainErrorCause \| None = None`）丢失递归分支、多出 `null` 且产生孤立 schema；AC-1 要求独立嵌入规范 `openapi-embedding.yaml` 过 L5 与实现互斥 | P0 | `shared_models.py` 不建 `DomainErrorCause` BaseModel，`DomainErrorDetail` 保持 `context` 无默认值必填 + 递归 `cause` + `json_schema_extra` 规范化为无 `null` `oneOf`；`OpenApiSpecLinter.lint` 与 `check_spec` 新增 `enforce_domain_error: bool = True`，嵌入规范传 `False`（AC-1 / AC-2 / 数据模型 / Task 1 / Task 5 / S-01） |
@@ -1653,6 +1673,25 @@
 | R1-18 | L1/L2/L3/L4/L6/L7/L8 纯净度规则边界加固、运行时对账器 4 处归一化盲区、SAP 兼容窗口单元素真空真与跨主版本漏洞、`SAPProtocolVersionError` 缺 `context_extra` 与 `list(supported)`、`SAPMessage` 6 vs 10 必填字段混淆、`bus.py::deserialize` 归属歧义 | P1 | 加固 L1–L8（Schema 上下文/段边界/path `required: true`/`HTTP_METHODS`/RFC 6901 + 禁外部 `$ref`/`.strip()`）；定义对账器完整归一化算法；新增 `validate_supported_versions` 强制 `1<=len<=2` 与 `M1==M2 and m2-m1==1`；补 `context_extra` 与 `list(supported)`；区分 10 核心字段与 6 无默认必填；标明模块级函数（AC-1 / AC-2 / AC-5 / SDD / Task 1 / Task 5 / Task 8） |
 | R1-19 | 架构文档行尾与章节号失实（`sisys-uni-exception-design.md` 为纯 LF 非 CRLF、HTTP 映射在 §3.3 非 §3.7；`interface-design.md` §8.2 无 `/security/*`/`GET /health`/`POST /v1/embeddings`；`sisys-test-system-design.md` §10.1 漏同步）、`deferred-work.md` 现状与 `7-2-DF7` 摘要失实、白名单路径混用 `/api/v1`、S-11 重跑全量套件致 CI 跑三遍、L503 `--cov=tests/integration` 失效 | P1 | 全文同步勘正三份架构文档行尾/章节号、补 §10.1；更新 Task 0.8 与留项核对（区分 `7-2-DF5`/`7-2-DF7`）；白名单统一 YAML 键 `POST /search/layered`；S-11 改为断言同轮 S-08+S-09 累计耗时；修正 L503 覆盖率命令（AC-1 / AC-5 / 覆盖率 / Task 0.8–0.9 / Task 11.8 / 留项 / 文档同步 / S-11） |
 | R1-20 | 内部一致性与文本错账：L32/L327/L818 将 `OD-9` 错写为 `OD-10`、L1205 漏 `OD-10`；AC-1 静态独有 15 操作漏计第 15 项；五表（测试分类/追溯矩阵/回归面/项目结构/File List）漏列与冲突（`test_app.py`、`_openapi_reconcile.py`、`test_api_contract_wiring.py`、`test_api_contract_service.py`、`test_openapi_spec_ports.py`、碰撞消歧落位）；`tests/unit/domain/events/` 26→28 与误引 `test_arch_health_dashboard.py`；`SEMVER_PATTERN` 禁前导零；S-07 四类说五类；L992 错别字「功作」；L1696–1697 相关文档断链；BDD marker 格式统一 | P2/P3 | 逐项全出现位修正并由自动化审计脚本核验（全文 90 个 Subtask、File List 5 节计数、OD 编号、GFM 表格列数零差异） |
+
+#### Round 2（2026-12-14 · 三路 D1 组合交互实测 + 两路 D2 方案评审 · 14 表行：P0×7 / P1×5 / P2×2 · 升版 v1.3.0）
+
+| # | 问题 | 严重度 | 修复方案 |
+|---|---|---|---|
+| R2-01 | `schemathesis` 默认 `ASGITransport.send()` 忽略 `session=` 每请求启停 `TestClient` → 每请求触发 `_lifespan()` / `await shutdown()` 毁全进程池并销毁事件循环，且硬编码 `client=["testclient", 50000]` 回退 `0.0.0.0` 致 `metrics` 恒 403、多 worker 撞桶，裸 `FastAPI` 实例还触发 `fixups.fast_api` 篡改 OAS 3.1 `exclusiveMinimum` | P0 | 新增共享辅助模块 `tests/contracts/_schemathesis_runtime.py`：`_no_lifespan_asgi(app, peer_ip)`（拦截 `lifespan`、`http` 注入 `peer_ip`、非 `FastAPI` 避开 `fast_api` fixup）+ 夹具级单 `StarletteTestClient(..., raise_server_exceptions=False)` + `PersistentASGITransport` 覆写 `schema.transport`（AC-3 / 隔离表 / Task 0.4 / Task 6 / S-08 / S-33 / File List） |
+| R2-02 | 7-5「16 端口清单」漏掉 `outbox_repo` / `dead_letter_queue` / `token_usage_ledger` / `component_health_probes` / `health_dashboard_*` / `entity_extraction_rule` 及 `_scoped_context` 已缓存的 `document_repository`；且 `summary.py`/`relevance_evaluation.py`/`traceability.py` `nonlocal _auth_service` 永久闭包缓存导致跨测试脏循环与永久 401 | P0 | 升级为全量 `Resolver` 快照暂存/恢复（精确保留 10 个 `_PRESERVED_SINGLETON_PORTS`，清空并还原 `_scoped_context`）+ 严格 **7 步逆序 teardown**（`client.portal` 存活期先关新建池）；Task 5.3 移除 3 个检索路由的 `nonlocal` 闭包缓存（审查新增，补 `test_summary_routes.py` 单测）（用户裁定注记 / AC-2 / AC-3 / BDD 约束 / Task 5 / Task 6 / 回归面 / File List） |
+| R2-03 | `GenerationConfig(with_security_parameters=False)` + `case.call_and_validate(headers=...)` 在每个返 2xx 受保护端点触发 `ignored_auth → _set_auth_for_case` `NoneType` 崩溃；默认 `allow_x00=True` 致 PG `\x00` 500；`format: uuid` 默认吐乱码；`schema.get_all_operations()` 返回 `Result(Ok)` 未解包即 `AttributeError` | P0 | 统一在 `_schemathesis_runtime.py` 注册 `schemathesis.openapi.format("uuid", st.uuids().map(str))`（不覆写 `date-time`）、设 `GenerationConfig(with_security_parameters=False, allow_x00=False)`、调用前必加 `if case.headers is None: case.headers = {}`、`get_all_operations()` 显式 `res.ok()` 解包（AC-3 / Task 0.4 / Task 6 / S-08 / S-09） |
+| R2-04 | 认证层 Positive fuzz 暴露 5 类隐藏 HTTP 500/503 雷区（`auth.py` 角色超列宽 + `role_repository.py:188` 重复权限 `IntegrityError`、`audit.py:113` `older_than_days` `timedelta` 溢出 + `bool→int` 漏网、`domain_dictionary` `version`/`strategic_archive` `offset` 越 PG 整型、`document_upload.py` `NamedTemporaryFile` `/` 500、`crawler.py` 4 端点恒 503 与写共享 MinIO 4 端点） | P0 | 最小面根治（审查新增并补 6 项既有单测）：角色字段对齐 `VARCHAR(50)`/`VARCHAR(200)` + `role_repository.py` `dict.fromkeys()`；`older_than_days: StrictInt = Field(default=30, ge=1, le=36500)`；`version`/`offset` 加 PG 整型边界；`document_upload.py` 安全扩展名；精确冻结 **16 项** `_STATEFUL_EXCLUDED_OPERATIONS`（D-7 8 项 + 4 crawler + 4 写 MinIO，认证覆盖 **56** 操作，S-09 摘除 `@pytest.mark.minio`）（用户裁定注记 / AC-3 / Task 5 / Task 6 / DC-7 / OD-8 / S-09 / File List） |
+| R2-05 | Schemathesis 3.39.16 Negative 模式存在三类分流（B1 7 个零路径纯 query 含 3 必填、B2 26 个 `string`/`uuid` 路径 `Unsatisfiable`、B3 1 可选 body `logout` + 11 零输入）且原「≥50% 产出 2xx」在空临时库数学不可达（上限 ≤47.4%） | P0 | 56 非排除操作互斥完备四桶分流（`11 原生 + 7 B1 + 26 B2 + 12 B3 == 56`）；慢操作控例 `_OPERATION_MAX_EXAMPLES = {"getSystemDashboard": 1, "login": 5}`；重设计双守卫必然 2xx 基线（14 受保护 + 3 透传 = 17/17 确定性全中）；同步补录 `Unsatisfiable` 上游缺陷进 `7-6-DF2`（AC-3 / Task 6 / DC-7 / OD-8 / S-09 / `deferred-work.md`） |
+| R2-06 | `DomainErrorDetail` 在 `json_schema_extra` 硬编码 `$ref` 致 Pydantic 2.13.4 `model_json_schema()` 全线 `KeyError`；注入 `components.schemas` 遗留嵌套 `"$defs"`；裸 `model_dump()` 输出 `"cause": None` 被无 `null` `oneOf` 拒绝 | P0 | 冻结五项硬契约：`from __future__ import annotations` + `model_rebuild()` + `_patch_domain_error_detail_schema` 动态提取 `self_ref` + `openapi_schema.py` 提升 `"$defs"` 平铺 + `model_dump(exclude_none=True)` 序列化校验及三态单测（AC-2 / 数据模型 / Task 5 / File List） |
+| R2-07 | Round 1（R1-08）提出将 `auth.py` 拆分为 `auth_router`/`roles_router` 破坏 `create_auth_router` 4 文件 5 处调用方（`test_integration_auth_api_endpoints.py` 与 `test_auth_endpoint_exceptions.py` 全部 `/roles*` 用例 404） | P0 | 全文 11 处统一回改为「保留 `create_auth_router` 单工厂不拆分，移除 `auth.py:230` 路由器级 `tags`，改为 4 个 `/auth/*` + 7 个 `/roles/*` 逐装饰器单元素 `tags`」（100% 等效且零爆炸半径），并将 `test_integration_auth_api_endpoints.py` 纳入回归验证清单（AC-2 / Task 4 / Task 5 / 回归面 / 项目结构 / File List / R1-08 勘误） |
+| R2-08 | `tests/contracts/test_api_contract_tools.py:105` 硬锁 `ToolVersionResponse.status.enum`，但 `tools.py:63` 为裸 `str`，Story v1.2.0 误标「回归验证零改动」致 Task 4/5 必红 | P1 | Task 5.3 将 `tools.py:63` 收窄为内联 `Literal["pending", "canary", "stable", "deprecated"]`（实测 Pydantic 生成内联 enum 且 mypy 零错误），保护 `test_api_contract_tools.py` 零改动（用户裁定注记 / AC-2 / Task 4 / Task 5 / 回归面 / File List） |
+| R2-09 | PG 15.4 实测 `pg_constraint.conindid` 含 `contype = 'f'` 外键记录（7 条），裸过滤会误剔除被外键引用的显式唯一索引；`models/__init__.py` 仅往 `__all__` 补 `MemoryGroupMemberModel` 漏 `import` 触发 ruff `F822`；AC-7「其余 18 张表」与 `event_outbox` 重叠 | P1 | 明确对齐 SQLAlchemy 的过滤 SQL `NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conrelid = i.indrelid AND con.conindid = c.oid AND con.contype IN ('p', 'u', 'x'))`；改为「导入并导出 `BrandTemplateModel` 与 `MemoryGroupMemberModel`」；消除 `event_outbox` 与 18 表措辞重叠（AC-7 / Task 10 / 留项核对 / S-25 / File List） |
+| R2-10 | `.pre-commit-config.yaml` `pytest-bdd` 钩子漏 `-o addopts= --strict-markers` 触发全局 `--cov=src -n auto`（实测 9.0s + 4 万行伪覆盖率表 vs 0.6s 干净输出）；`Makefile` 新增 `test-contracts` 缺命令体/`.PHONY`/`help:` | P1 | 钩子补 `-o addopts= --strict-markers`；明确 `test-contracts` 命令体 `$(POETRY) run pytest tests/contracts/` 并同步 `Makefile:261` `.PHONY` 与 `:882-892` `help:` 及 `TestToolchainHooksReachable` 断言（AC-8 / Task 11 / S-31 / File List） |
+| R2-11 | 既有契约测试隐藏耦合漏记：`test_api_contract_document_version.py` 实有 6 个死契约测试须删 + 4 个保留；`test_api_contract_api_gateway.py:247-248` 硬锁 6 键头；`health_dashboard` & `accessibility` 逐字硬锁属性位 `description` | P1 | 在 Task 4 治理纪律、YAML 锚点说明、回归面清单与 File List 补充全部精确防呆硬锁与 6 删 4 留清单（API 契约 / Task 4 / 回归面 / File List） |
+| R2-12 | AC-1 L48 主语反写（「71 路径与运行时 61 路径零重合」）；`deferred-work.md:871-879` 残留 4 处 v1.1.0 旧口径（版本号、`7-6-OD-6`/`OD-8`/`OD-10`） | P1 | 修正 AC-1 为「待实现白名单 10 路径与运行时 61 路径零重合，合计 71 路径 / 83 操作」；全量同步 `deferred-work.md` 7-6 节（含版本号 `v1.3.0`、`7-6-OD-6`/`8`/`10` 与 `7-6-DF2`）（AC-1 / `deferred-work.md`） |
+| R2-13 | AC-9 / Subtask 14.4 / File List 仍硬写 `git diff --name-only e7191c3a..HEAD`（文档审查已新增提交致基准漂移）；`equilibrium_security.py` `ErrorResponse` 实为 22 处（非 21）；`test_api_contract_rbac.py` 实测零 `tags` 断言 | P2 | 统一改为 `<dev-base-sha>`（Dev Story 启动前文档终稿收敛提交）；勘正 22 处；删去 `test_api_contract_rbac.py` 虚标 `tags` 同步（AC-9 / Task 5 / Task 14 / 回归面 / File List） |
+| R2-14 | Round 1 台账标题仅写展开计数未标表行数（20 表行 vs 43 项易生算术歧义） | P2 | 补充双口径「20 表行 / 分级展开 43 项」（Docs Review Fixes） |
 
 ---
 
@@ -1760,10 +1799,11 @@
 
 ---
 
-**故事版本/Story Version:** v1.2.0
+**故事版本/Story Version:** v1.3.0
 **创建日期/Created:** 2026-12-14
 **最后更新/Last Updated:** 2026-12-14
 **更新说明/Description:**
+- v1.3.0: 文档审查 Round 2 组合交互与回归深化修订（R2-01 ~ R2-14：新增 `_schemathesis_runtime.py` 与 `PersistentASGITransport` / `_no_lifespan_asgi(peer_ip)` / 10 项保留快照 7 步 teardown；精确 16 项排除集 + 56 操作互斥四桶 Negative + 14+3 必然 2xx 基线 + 慢操作控例；根治 4 类隐藏 500 边界与 3 检索路由 `nonlocal` 闭包；`DomainErrorDetail` 动态 `self_ref` 与 `$defs` 提升 + `exclude_none=True`；`auth.py` 保留单工厂逐装饰器 `tags`；`tools.py:63` 收窄四态 `Literal`；PG 15.4 `con.contype IN ('p','u','x')`、`models/__init__.py` 导入导出、`pytest-bdd` 补 `-o addopts= --strict-markers`、`Makefile` `test-contracts` 完整规格与 `deferred-work.md` 同步）
 - v1.2.0: 文档审查 Round 1 收敛修订（R1-01 ~ R1-20：修正 30 类型变与安全布尔蕴含归级、Schemathesis 3.39.16 四层解耦与 `app=app`/临时库隔离、领域 `GatewayRouteTable` 驱动错误响应与精准 422 剥离、Alembic 022 全量 5 索引与 18 表历史漂移四维冻结基线、R3 `iter_errors()` 两阶段容错与 `to_thread`+`deepcopy`、事件 `Sequence[str]` 与函数内合成类、CLI `typer.Exit` 与工具链修复、回归面与 File List 双向对齐、同步 `deferred-work.md` 登记 `7-6-DF1`/`7-6-DF2`）
 - v1.1.0: 落档 2026-12-14 用户裁定（D-1 ~ D-8 全部采纳推荐方案执行），同步更新 OD-7/OD-9、完成清单、sprint-status.yaml 与 deferred-work.md
 - v0.1.0: 创建故事文件（立项摆清八项分歧 D-1 ~ D-8，状态流转 ready-for-dev）
