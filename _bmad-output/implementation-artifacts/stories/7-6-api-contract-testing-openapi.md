@@ -20,10 +20,10 @@
 - **清偿跨 Story 指名归宿的存量漂移**：Story 7-2/7-3/7-4/7-5 已把「OpenAPI 3.1 全面治理与系统化契约测试」明确归口本 Story（`7-2-DF7` / `7-2-DF15②` / `7-2-DF28` / `7-3-OD-5` / `7-4-OD-25` / `7-5-OD-6` / `7-5-DF1` / `7-5-DF2`）。立项实测：手工维护的 `docs/api/openapi.yaml`（51 路径 / 59 操作）与运行时 `create_app().openapi()`（61 路径 / 72 操作）仅 44 个操作重合——28 个运行时操作零契约、15 个静态操作无运行时实现、41 处 OpenAPI 3.0 废弃语法 `nullable: true`、71 处遗留 `ErrorResponse`（`{detail}`）引用与真实统一错误体不符、38/59 个操作缺 `operationId`；`schemathesis 3.39.16` 已安装于 dev 组却全仓零调用。
 - **在 Epic 7 中的承上启下定位**：7-2（REST）/7-3（网关）/7-4（仪表盘）/7-5（无障碍）已交付全部端点，本 Story 是 Epic 7 收口前的「契约定版」Story——冻结首版 API 基线 `v0.1.0`，使 7-7（API E2E）与 7-8（骨架屏）在确定的契约之上开发。
 
-### 用户裁定（2026-12-14）
+### 用户裁定（2026-12-14 立项裁定 D-1 ~ D-8；2026-12-17 追认审查新增六类）
 
 > 本 Story 立项前就八项范围分歧摆清实测事实与代价，**2026-12-14 经用户明确裁定：D-1 至 D-8 全部采纳推荐方案执行**（无改判），所有后续 AC、任务、追溯矩阵与偏离声明均严格以此为准。
-> **文档审查新增收敛范围说明（审查新增·未追认，建议实施前知会）**：Round 1–3 代码实证发现六类阻断契约闭环的既有实现细节，已按最小爆炸半径纳入本 Story 规范——① `src/interfaces/api/auth.py` 5 个 `/roles/{role_id}*` 端点裸调 `UUID(role_id)` 抛未捕获 `ValueError` 返回 500、`DELETE /roles/{role_id}` 装饰器错标 `403`（实为 `422`）并漏 `409` → 经模块私有 `_parse_role_id` 转为 `ValidationError(201)`（400）并修正装饰器（保留 `create_auth_router` 单工厂与 `role_id: str` 及 admin 403 优先序）；② 认证层 Positive fuzz 暴露 4 处输入上界/幂等 500 雷区 → `auth.py` 角色请求模型字段长度对齐 DB `VARCHAR(50)`/`VARCHAR(200)` + `role_repository.py:188` `dict.fromkeys()` 保序去重、`audit.py:113` `ArchiveRequest.older_than_days: StrictInt = Field(default=30, ge=1, le=36500)`（同治 `timedelta` 500 与 `bool→int` 漏网）、`domain_dictionary.py:59,370` `version` 加 PG `INT4` 上限、`strategic_archive.py:209` `offset` 加 `le=1_000_000`、`document_upload.py:182,238` `NamedTemporaryFile` 仅取安全扩展名；③ `tools.py:63` `ToolVersionResponse.status: str` 收窄为四态 `Literal["pending", "canary", "stable", "deprecated"]`（对齐领域 `ToolVersionStatus` 与静态契约，保护 `test_api_contract_tools.py:105` 零修改）及 3 个检索路由（`summary.py` / `relevance_evaluation.py` / `traceability.py`）移除 `nonlocal` 永久闭包缓存（消除跨测试脏事件循环与 `auth_service` 固化）；④ 18 张存量表 ORM 与已合入迁移 `001`–`021` 存在历史索引/约束/类型漂移，严守「禁改 `001`–`021`」与 D-5 范围，改为「表/列名/可空性零容忍 + 新表/修表零差异 + 18 表历史漂移精确冻结基线（只减不增）」并将清偿归宿登记于 `deferred-work.md`（`7-6-DF1`）；⑤ Round 3 实证新增：4 个布尔字段收紧 `StrictBool`（实测 Negative 漏网 5/10000 与 3/10000）、7 处 UUID 语义的 `str` 参数补 `format: uuid` 注解、`GET /plans/{plan_id}/trace` 的 `depth` 加 `ge=1, le=4`、`AssignPermissionRequest.permissions` 对齐元素上限、`monitoring.py` 与嵌入服务 `embedding_api_server.py` 补 `operation_id` 与错误响应声明（`operation_id` 与声明为零行为变更；`StrictBool`/边界上限属请求校验收紧——仅越界或非法输入由宽容强转或 200 改为 400，合法输入零变更）；⑥ 死声明移除（纯契约纠错，零行为变更）：`POST /auth/login` 的 `423`（`AuthServiceImpl` 全路径无 `context.locked`，生产不可达）与 `POST /search/evaluate` 的 `422`（端口契约不抛阻断异常），账户锁定 423 语义缺口登记 `7-6-DF4`。
+> **文档审查新增收敛范围说明（2026-12-17 经用户确认追认，纳入本 Story 实施范围）**：Round 1–3 代码实证发现六类阻断契约闭环的既有实现细节，已按最小爆炸半径纳入本 Story 规范——① `src/interfaces/api/auth.py` 5 个 `/roles/{role_id}*` 端点裸调 `UUID(role_id)` 抛未捕获 `ValueError` 返回 500、`DELETE /roles/{role_id}` 装饰器错标 `403`（实为 `422`）并漏 `409` → 经模块私有 `_parse_role_id` 转为 `ValidationError(201)`（400）并修正装饰器（保留 `create_auth_router` 单工厂与 `role_id: str` 及 admin 403 优先序）；② 认证层 Positive fuzz 暴露 4 处输入上界/幂等 500 雷区 → `auth.py` 角色请求模型字段长度对齐 DB `VARCHAR(50)`/`VARCHAR(200)` + `role_repository.py:188` `dict.fromkeys()` 保序去重、`audit.py:113` `ArchiveRequest.older_than_days: StrictInt = Field(default=30, ge=1, le=36500)`（同治 `timedelta` 500 与 `bool→int` 漏网）、`domain_dictionary.py:59,370` `version` 加 PG `INT4` 上限、`strategic_archive.py:209` `offset` 加 `le=1_000_000`、`document_upload.py:182,238` `NamedTemporaryFile` 仅取安全扩展名；③ `tools.py:63` `ToolVersionResponse.status: str` 收窄为四态 `Literal["pending", "canary", "stable", "deprecated"]`（对齐领域 `ToolVersionStatus` 与静态契约，保护 `test_api_contract_tools.py:105` 零修改）及 3 个检索路由（`summary.py` / `relevance_evaluation.py` / `traceability.py`）移除 `nonlocal` 永久闭包缓存（消除跨测试脏事件循环与 `auth_service` 固化）；④ 18 张存量表 ORM 与已合入迁移 `001`–`021` 存在历史索引/约束/类型漂移，严守「禁改 `001`–`021`」与 D-5 范围，改为「表/列名/可空性零容忍 + 新表/修表零差异 + 18 表历史漂移精确冻结基线（只减不增）」并将清偿归宿登记于 `deferred-work.md`（`7-6-DF1`）；⑤ Round 3 实证新增：4 个布尔字段收紧 `StrictBool`（实测 Negative 漏网 5/10000 与 3/10000）、7 处 UUID 语义的 `str` 参数补 `format: uuid` 注解、`GET /plans/{plan_id}/trace` 的 `depth` 加 `ge=1, le=4`、`AssignPermissionRequest.permissions` 对齐元素上限、`monitoring.py` 与嵌入服务 `embedding_api_server.py` 补 `operation_id` 与错误响应声明（`operation_id` 与声明为零行为变更；`StrictBool`/边界上限属请求校验收紧——仅越界或非法输入由宽容强转或 200 改为 400，合法输入零变更）；⑥ 死声明移除（纯契约纠错，零行为变更）：`POST /auth/login` 的 `423`（`AuthServiceImpl` 全路径无 `context.locked`，生产不可达）与 `POST /search/evaluate` 的 `422`（端口契约不抛阻断异常），账户锁定 423 语义缺口登记 `7-6-DF4`。
 
 | 编号 | 裁定项 | 实测事实与代价 | 裁定结论（2026-12-14 用户确认） |
 |---|---|---|---|
@@ -1517,7 +1517,7 @@
 - [x] 架构约束从 `architecture.md` / `interface-design.md` / `sisys-test-system-design.md` / `sisys-port-management-design.md` / `.importlinter` 与现有代码（立项 5 路并行 + Round 1 四路 D1 实证 + 三路 D2 审查）提取并独立复核
 - [x] AC 与架构/规划五维一致性校验表（依据 `docs/developer/story-ac-consistency-check.md`）已完成并落表
 - [x] 关键技术事实均经本仓库 poetry 环境与源码独立实测验证
-- [x] 八项立项分歧（D-1 ~ D-8）已于 2026-12-14 经用户明确裁定全部按推荐方案执行并落档「用户裁定」；Round 1–4 审查新增最小面收敛（六类，含 Round 5 终审清偿后的口径）已单列说明
+- [x] 八项立项分歧（D-1 ~ D-8）已于 2026-12-14 经用户明确裁定全部按推荐方案执行并落档「用户裁定」；Round 1–4 审查新增最小面收敛（六类，含 Round 5 终审清偿后的口径）已单列说明并经 2026-12-17 用户确认追认
 - [x] 前一个故事（Story 7-5）与 Epic 7 学习经验整合完成
 - [x] SDD+TDD 融合开发要求、R1–R4 端口清单与方法契约、30 类变更归级表、L1–L8、领域 `GatewayRouteTable` 驱动错误响应策略、异常契约、API/CLI 契约、链路接线断言清单、治理表（OD-1~OD-12 + 留项核对 + 五维校验 + 范围边界 + 回归面 + 文档同步 + 33 场景 BDD 规划）定义完成
 - [x] 状态设置为 `ready-for-dev`
@@ -1790,6 +1790,8 @@
 | R5-02 | 记录级计数勘误 3 项：无显式 `responses=` 的操作「61」实为 **63**（装饰器级探针：72 − 9，仅 9 个 `auth.py` 装饰器已有）；Debug Log「43 处无 `content`」现存实为 48（治理保留面 43）；`ErrorResponse` 引用「35 处」实为 **36**（13 + 23，含 2 处 import） | P3 | 逐处勘正（策略表 / Task 5.3 / Debug Log / R4-01 行同步） |
 | R5-03 | 记录级同步 6 项：完成清单「Round 1 审查新增两项」与注记「六类」不一致；Subtask 0.8 与文档同步清单仅点名 `7-6-DF1`/`DF2`；Round 1 台账标题的分级展开口径不可由行级列复算；排除集未说明 2 个慢操作由专属用例覆盖；CI 记录止于 Round 3 且未明示 `e5e38b84` 的 combined failure 来源；72 个 `operationId` 仅点名约 60 个 | P3 | 逐项同步（完成清单 / Task 0.1 / Task 0.8 / 文档同步清单 / Round 1 标题注 / Task 6 排除策略 / CI 记录） |
 
+> **用户追认（2026-12-17）**：六类审查新增改动——① `auth.py` 5 端点非法 UUID 500→400 与 `DELETE /roles/{role_id}` 装饰器修正、保留单工厂改逐装饰器 `tags`；② 请求校验收紧（字段长度/`StrictInt`/`StrictBool`/数值上限/安全扩展名/重复权限去重）；③ `tools.py:63` 四态 `Literal` 与 3 个检索路由去 `nonlocal`；④ 18 表 ORM↔迁移历史漂移冻结基线；⑤ `monitoring.py` 与嵌入服务补 `operation_id` 与错误响应声明；⑥ 死声明移除（`/auth/login` 423、`/search/evaluate` 422）与 `/search/summary` 补 422——连同认证层排除集由 D-7 的 8 项扩为 16 项，**经用户确认纳入本 Story 实施范围**，由「审查新增·未追认」转为「已追认」。
+
 #### 文档审查收敛声明（五轮，2026-12-17）
 
 > **收敛结论**：Story 7-6 自立项提交 `e7191c3a` 后经四轮修订提交（Round 1 `5813be78` v1.2.0 / Round 2 `e5e38b84` v1.3.0 / Round 3 `56727f44` v1.4.0 / Round 4 `b9727dd6` v1.5.0）与 Round 5 独立终审清偿（v1.6.0），累计 **60 行审查修复**（Round 1：20 行 / 展开 43 项，P0×12 / P1×15 / P2×10 / P3×6；Round 2：14 行，P0×7 / P1×5 / P2×2；Round 3：12 行，P0×4 / P1×6 / P2×2；Round 4：11 行，P0×1 / P1×6 / P2×3 / P3×1；Round 5：3 行，P2×1 / P3×2），**零 P0/P1 残留**。
@@ -1798,7 +1800,7 @@
 >
 > **CI 状态**：四个修订提交的 CI Pipeline 主流水线均为变更检测通过、其余按文档路径跳过；`e5e38b84` 的 combined `failure` 来源为定时回归 run 2680 的 2 例环境抖动（证据回写 `7-4-DF7`），与本 Story 无关。
 >
-> **留项与待知悉**：`7-6-DF1`~`7-6-DF6` 与 `7-6-OD-1/5/6/8/10/11/12` 已双台账登记；「审查新增·未追认」六类收敛（见「用户裁定」注记）建议实施前知会。文档审查收敛，Story 可进入 `dev-story`（Status 维持 `ready-for-dev`）。
+> **留项与待知悉**：`7-6-DF1`~`7-6-DF6` 与 `7-6-OD-1/5/6/8/10/11/12` 已双台账登记；「审查新增」六类收敛已于 2026-12-17 经用户确认追认（见「用户裁定」注记与 Round 5 追认记录）。文档审查收敛，Story 可进入 `dev-story`（Status 维持 `ready-for-dev`）。
 
 ---
 
@@ -1906,10 +1908,11 @@
 
 ---
 
-**故事版本/Story Version:** v1.6.0
+**故事版本/Story Version:** v1.6.1
 **创建日期/Created:** 2026-12-14
 **最后更新/Last Updated:** 2026-12-17
 **更新说明/Description:**
+- v1.6.1: 落档 2026-12-17 用户对六类「审查新增」改动的确认追认（用户裁定标题与注记、Round 5 追认记录、收敛声明、完成清单与两份台账同步）
 - v1.6.0: 文档审查 Round 5 独立终审收敛（R5-01 ~ R5-03：审查新增「零行为变更」措辞勘正为请求校验收紧分述口径；装饰器级探针定谳无显式 `responses=` 操作 63 个、`ErrorResponse` 引用 36 处与无 `content` 现存 48 处三项计数勘误；记录级同步六项；落档五轮收敛声明——60 行修复、零 P0/P1 残留）
 - v1.5.0: 文档审查 Round 4 实施可行性与锚点回归修订（R4-01 ~ R4-11：Task 5 `ErrorResponse` 删除时点后移与 5.3 七步内部顺序；红线/抑制注释自查改「新增行零命中」口径并登记 `7-6-DF6`；`poetry lock` 命令勘正；Schemathesis API 落点四条；对账器签名树字段白名单与 `sub()` 判定次序、L7 扫描口径、推导法三方对账等式；零参不可构造事件 14 个勘正；约 550 项锚点核对后的 10 项失实/漂移全量勘正；12.1/12.3 跨目录复用与子进程机制、S-09/S-11/S-14/S-28/S-30 场景补充；Task 0 承载符号名绑定与中间提交策略；`sprint-status.yaml` 同步）
 - v1.4.0: 文档审查 Round 3 规则完备性与运行态实证修订（R3-01 ~ R3-12：操作专属错误响应推导法与 72 操作冻结表 + `INFRA_500_KINDS`；L5 四元组例外闭合与 43 处无 `content` 补齐；`additionalProperties` 三值格与非空联合语言包含判定；对账器归一化真源表（`format` 比对 / 可空 query·body 对齐 / 请求体签名树 / `204` 签名）；`DomainErrorDetail` patch 补 `default` 剥离与第二分支改写 + 双名 schema 防护；`GET /system/metrics` `500 text/plain` 双侧声明；`StrictBool` ×4 与 Negative 漏网基线重跑纪律（含 410 `allowed_statuses` 与 `additionalProperties: false` 禁令）；基线前置条件 `EMBEDDING_API_URL` / 令牌 `username`；嵌入规范诚实契约与运行时 `operation_id`；死声明移除与 `7-6-DF3`~`7-6-DF5` 登记）
