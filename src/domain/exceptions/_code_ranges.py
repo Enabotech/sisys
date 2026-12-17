@@ -402,6 +402,7 @@ _CLASS_TO_SUBDOMAIN: dict[str, str] = {
     "SAPTimeoutError": "sap",
     "SAPBusStateError": "sap",
     "SAPBlackboardWriteError": "sap",
+    "SAPProtocolVersionError": "sap",  # Story 7-6 SAP 协议版本不兼容（463）
     # financial_exceptions.py (Story 5.12 新增 1 个异常——财务建模估值计算失败码)
     "FinancialCalculationError": "financial",
     # planning_exceptions.py (Story 6-1 新增 3 个异常——BLM 规划流程三码；

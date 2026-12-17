@@ -171,7 +171,7 @@ _BREAKING_SAMPLES: tuple[tuple[str, Any, Any], ...] = (
         lambda doc: _operation(doc, "/roles", "post")["requestBody"]["content"].__setitem__(
             "text/plain", {"schema": {"type": "string"}}
         ),
-        lambda doc: _operation(doc, "/roles", "post")["requestBody"]["content"].pop("text/plain"),
+        None,
     ),
     ("RESPONSE_STATUS_REMOVED", None, lambda doc: _operation(doc, "/roles", "post")["responses"].pop("201")),
     (
@@ -179,7 +179,7 @@ _BREAKING_SAMPLES: tuple[tuple[str, Any, Any], ...] = (
         lambda doc: _operation(doc, "/roles", "get")["responses"]["200"]["content"].__setitem__(
             "text/plain", {"schema": {"type": "string"}}
         ),
-        lambda doc: _operation(doc, "/roles", "get")["responses"]["200"]["content"].pop("text/plain"),
+        None,
     ),
     (
         "RESPONSE_SCHEMA_INCOMPATIBLE",
@@ -227,7 +227,7 @@ _NON_BREAKING_SAMPLES: tuple[tuple[str, Any, Any], ...] = (
     (
         "REQUEST_SCHEMA_LOOSENED",
         lambda doc: doc["components"]["schemas"]["CreateRoleRequest"]["required"].append("description"),
-        lambda doc: doc["components"]["schemas"]["CreateRoleRequest"]["required"].remove("description"),
+        None,
     ),
     (
         "REQUEST_CONTENT_TYPE_ADDED",
@@ -286,7 +286,8 @@ class TestBreakingMutationsDetected:
         current = copy.deepcopy(baseline)
         if prepare_baseline is not None:
             prepare_baseline(baseline)
-        mutate_current(current)
+        if mutate_current is not None:
+            mutate_current(current)
         report = engine.diff(current, baseline)
         kinds = {change.kind for change in report.changes if change.severity is severity_enum.BREAKING}
         assert kind_enum[kind_name] in kinds, f"{kind_name} 未检出，实际 {sorted(c.kind.name for c in report.changes)}"
@@ -301,7 +302,8 @@ class TestBreakingMutationsDetected:
         current = copy.deepcopy(baseline)
         if prepare_baseline is not None:
             prepare_baseline(baseline)
-        mutate_current(current)
+        if mutate_current is not None:
+            mutate_current(current)
         report = engine.diff(current, baseline)
         assert not [change for change in report.changes if change.severity is severity_enum.BREAKING], (
             kind_name,

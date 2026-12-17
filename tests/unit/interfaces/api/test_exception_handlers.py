@@ -240,7 +240,7 @@ class TestExceptionHttpMap:
     def test_map_contains_all_expected_exception_types(self):
         """验证映射表包含所有关键异常类型."""
         # Story 6-6 两新异常延迟 import（类未落地时红=运行期 ImportError，收集期零错误——6-x 纪律）
-        from src.domain.exceptions import CheckpointRecoveryError, RecoveryModeConflictError
+        from src.domain.exceptions import CheckpointRecoveryError, RecoveryModeConflictError, SAPProtocolVersionError
 
         expected_types = {
             # 三层基类
@@ -388,6 +388,7 @@ class TestExceptionHttpMap:
             SAPTimeoutError,  # 460 — Story 5.11 SAP 请求-响应关联等待超时（504）
             SAPBusStateError,  # 461 — Story 5.11 SAP 总线状态违规（409）
             SAPBlackboardWriteError,  # 462 — Story 5.11 SAP 公共黑板写入失败（500）
+            SAPProtocolVersionError,  # 463 — Story 7-6 SAP 协议版本不兼容（400）
             FinancialCalculationError,  # 470 — Story 5.12 财务计算失败（422）
             PlanningNotFoundError,  # 480 — Story 6.1 规划任务不存在（404）
             PlanningExecutionError,  # 481 — Story 6.1 规划执行失败终态（500）

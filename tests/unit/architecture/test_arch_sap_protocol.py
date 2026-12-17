@@ -117,7 +117,7 @@ class TestValidatorBInstantiationAndDependencies:
 
     @pytest.mark.parametrize(
         "exception_class",
-        ["SAPTimeoutError", "SAPBusStateError", "SAPBlackboardWriteError"],
+        ["SAPTimeoutError", "SAPBusStateError", "SAPBlackboardWriteError", "SAPProtocolVersionError"],
     )
     def test_sap_exception_defined_only_in_registry(self, exception_class: str) -> None:
         """SAP 异常类定义仅在注册三件内的 sap_exceptions.py（唯一真源）。"""

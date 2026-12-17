@@ -13,6 +13,8 @@ Run with:
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from src.domain.exceptions import (
@@ -315,3 +317,104 @@ class TestSAPCodeUniqueness:
         evaluation_codes = {"EXCEPTION_450", "EXCEPTION_451", "EXCEPTION_452"}
         sap_codes = {SAPTimeoutError.code, SAPBusStateError.code, SAPBlackboardWriteError.code}
         assert sap_codes & evaluation_codes == set()
+
+
+# ==== SAPProtocolVersionError（EXCEPTION_463——BusinessException，协议版本不兼容——Story 7-6） ====
+
+
+def _load_protocol_version_error() -> Any:
+    """延迟加载 SAPProtocolVersionError（类未落地时红=运行期 ImportError，收集期零错误）。"""
+    import importlib
+
+    return getattr(importlib.import_module("src.domain.exceptions"), "SAPProtocolVersionError")
+
+
+class TestSAPProtocolVersionErrorConstruction:
+    """SAPProtocolVersionError 构造/属性/context 截断与 list(supported) 保真（Story 7-6）。"""
+
+    def test_default_code_message_and_context(self) -> None:
+        """默认 code EXCEPTION_463、message 静态文案、context 双键（原始值 + supported 列表）。"""
+        cls = _load_protocol_version_error()
+        error = cls(protocol_version="2.0", supported=("1.0",))
+        assert error.code == "EXCEPTION_463"
+        assert error.message == "SAP 协议版本不兼容"
+        assert error.context == {"protocol_version": "2.0", "supported": ["1.0"]}
+        assert isinstance(error.context["supported"], list)
+        assert str(error) == error.message
+
+    def test_context_extra_merges(self) -> None:
+        """context_extra 合并扩展键（对齐既有三 SAP 异常的 update 语义）。"""
+        cls = _load_protocol_version_error()
+        error = cls("2.0", ("1.0",), context_extra={"peer": "agent-x"})
+        assert error.context["peer"] == "agent-x"
+        assert error.context["supported"] == ["1.0"]
+        assert error.context["protocol_version"] == "2.0"
+
+    def test_overlong_version_truncated_to_64_chars(self) -> None:
+        """超长原始值经 repr() 截断至 64 字符。"""
+        cls = _load_protocol_version_error()
+        error = cls("x" * 500, ("1.0",))
+        assert len(error.context["protocol_version"]) <= 64
+
+    def test_non_string_version_converted_via_repr(self) -> None:
+        """非字符串原始值经 repr() 转为字符串。"""
+        cls = _load_protocol_version_error()
+        error = cls(1.0, ("1.0",))  # type: ignore[arg-type]
+        assert isinstance(error.context["protocol_version"], str)
+        assert error.context["protocol_version"] == "1.0"
+
+    def test_cause_chain_and_to_dict(self) -> None:
+        """cause 链与 to_dict() 形态。"""
+        cls = _load_protocol_version_error()
+        root = RuntimeError("wire")
+        error = cls("2.0", ("1.0",), cause=root)
+        assert error.cause is root
+        payload = error.to_dict()
+        assert payload["code"] == "EXCEPTION_463"
+        assert payload["context"] == {"protocol_version": "2.0", "supported": ["1.0"]}
+        assert payload["cause"] == {"type": "RuntimeError", "message": "wire"}
+
+    def test_inheritance_chain(self) -> None:
+        """继承链：SAPProtocolVersionError → BusinessException → DomainError。"""
+        cls = _load_protocol_version_error()
+        assert issubclass(cls, BusinessException)
+        assert not issubclass(cls, SystemException)
+        assert cls.__mro__[1] is BusinessException
+
+
+class TestSAPProtocolVersionErrorHttpMapping:
+    """SAPProtocolVersionError HTTP 映射（463→400——对端版本是调用方可处理结果）。"""
+
+    def test_get_http_status_400(self) -> None:
+        """_get_http_status 正向 400。"""
+        cls = _load_protocol_version_error()
+        from src.interfaces.api.exception_handlers import _get_http_status
+
+        assert _get_http_status(cls("2.0", ("1.0",))) == 400
+
+    def test_exception_http_map_direct(self) -> None:
+        """EXCEPTION_HTTP_MAP 表直查 400（精确注册，不依赖 MRO 回退）。"""
+        cls = _load_protocol_version_error()
+        from fastapi import status
+
+        from src.interfaces.api.exception_handlers import EXCEPTION_HTTP_MAP
+
+        assert EXCEPTION_HTTP_MAP[cls] == status.HTTP_400_BAD_REQUEST
+
+
+class TestSAPProtocolVersionErrorSubdomainRegistration:
+    """SAPProtocolVersionError 子域段注册（463 落 sap 段）。"""
+
+    def test_class_to_subdomain_and_range(self) -> None:
+        """_CLASS_TO_SUBDOMAIN 映射 sap 且编码 463 落 [460, 469]。"""
+        cls = _load_protocol_version_error()
+        assert _CLASS_TO_SUBDOMAIN["SAPProtocolVersionError"] == "sap"
+        low, high = CODE_RANGES["sap"]
+        assert low <= int(cls.code.removeprefix("EXCEPTION_")) <= high
+
+    def test_exported_from_package(self) -> None:
+        """包级导出与 __all__ 登记。"""
+        import src.domain.exceptions as exceptions_pkg
+
+        assert "SAPProtocolVersionError" in exceptions_pkg.__all__
+        assert exceptions_pkg.SAPProtocolVersionError is _load_protocol_version_error()

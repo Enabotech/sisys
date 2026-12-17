@@ -16,10 +16,12 @@ ToolExecutionTimeoutError 385「business+超时+504」三合一先例）；461/4
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from src.domain.exceptions.business_exceptions import BusinessException
 from src.domain.exceptions.system_exceptions import SystemException
 
-__all__ = ["SAPBlackboardWriteError", "SAPBusStateError", "SAPTimeoutError"]
+__all__ = ["SAPBlackboardWriteError", "SAPBusStateError", "SAPProtocolVersionError", "SAPTimeoutError"]
 
 
 class SAPTimeoutError(BusinessException):
@@ -160,6 +162,54 @@ class SAPBlackboardWriteError(SystemException):
             context_extra: 扩展上下文键（合并不覆盖 conversation_id）
         """
         context: dict[str, str] = {"conversation_id": conversation_id}
+        if context_extra:
+            context.update(context_extra)
+        super().__init__(message=message, cause=cause, context=context)
+
+
+class SAPProtocolVersionError(BusinessException):
+    """SAP 协议版本不兼容（Story 7-6 — AC-5 消息契约 protocol_version）
+
+    触发场景：
+    - ``deserialize()`` 收到格式非法（不匹配 ``^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)$``，禁前导零）
+      或不在 ``SAP_SUPPORTED_PROTOCOL_VERSIONS`` 内的 ``protocol_version``
+    - 非字符串形态（``null`` / 数值）由 Pydantic Schema 校验层原样抛 ``pydantic.ValidationError``，
+      不进入本异常
+
+    归级口径：对端协议版本不受支持是调用方可处理结果（与 ``ToolInputSchemaValidationError 395 → 400``、
+    ``GatewayMalformedRequestError 502 → 400`` 同口径），HTTP 映射 400。
+
+    Attributes:
+        code: EXCEPTION_463
+        message: 默认消息（静态文案）
+        context: 领域上下文（protocol_version——原始值经 ``repr()`` 截断至 64 字符防超长载荷注入日志；
+            supported——``list(supported)`` 保证 JSON 列表形态与 ``to_dict()`` 一致）
+    """
+
+    code = "EXCEPTION_463"
+    message = "SAP 协议版本不兼容"
+
+    def __init__(
+        self,
+        protocol_version: object,
+        supported: Sequence[str],
+        message: str | None = None,
+        cause: Exception | None = None,
+        context_extra: dict[str, str] | None = None,
+    ) -> None:
+        """初始化协议版本不兼容异常
+
+        Args:
+            protocol_version: 对端声明的协议版本原始值（任意形态，经 ``repr()`` 转字符串并截断）
+            supported: 本端受支持的协议版本序列（转为 list 保真）
+            message: 自定义消息（缺省回落类属性静态文案）
+            cause: 底层异常
+            context_extra: 扩展上下文键（合并不覆盖既有双键）
+        """
+        context: dict[str, str | list[str]] = {
+            "protocol_version": repr(protocol_version)[:64] if not isinstance(protocol_version, str) else protocol_version[:64],
+            "supported": list(supported),
+        }
         if context_extra:
             context.update(context_extra)
         super().__init__(message=message, cause=cause, context=context)

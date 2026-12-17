@@ -356,3 +356,20 @@ def test_gateway_subdomain_range_and_registration() -> None:
         assert get_subdomain_for_class(cls.__name__) == "gateway", cls.__name__
         code = _extract_numeric_code(cls.code)
         assert code is not None and 500 <= code <= 509, f"{cls.__name__}: {cls.code}"
+
+
+def test_sap_subdomain_range_and_registration() -> None:
+    """sap 子域（Story 5.11 + Story 7-6）：范围 (460, 469)，四类全部登记且编码落在范围内."""
+    from src.domain.exceptions import (
+        SAPBlackboardWriteError,
+        SAPBusStateError,
+        SAPProtocolVersionError,
+        SAPTimeoutError,
+    )
+    from src.domain.exceptions._code_ranges import get_range_for_subdomain
+
+    assert get_range_for_subdomain("sap") == (460, 469)
+    for cls in (SAPTimeoutError, SAPBusStateError, SAPBlackboardWriteError, SAPProtocolVersionError):
+        assert get_subdomain_for_class(cls.__name__) == "sap", cls.__name__
+        code = _extract_numeric_code(cls.code)
+        assert code is not None and 460 <= code <= 469, f"{cls.__name__}: {cls.code}"

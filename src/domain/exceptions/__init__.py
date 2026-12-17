@@ -152,6 +152,7 @@ from src.domain.exceptions.sandbox_exceptions import (
 from src.domain.exceptions.sap_exceptions import (
     SAPBlackboardWriteError,
     SAPBusStateError,
+    SAPProtocolVersionError,
     SAPTimeoutError,
 )
 from src.domain.exceptions.service_exceptions import (
@@ -356,6 +357,7 @@ __all__ = [
     "SAPTimeoutError",
     "SAPBusStateError",
     "SAPBlackboardWriteError",
+    "SAPProtocolVersionError",
     # 财务子域异常（Story 5.12 财务建模与估值——470 计算失败[IRR 求解失败 + NPV 为零]）
     "FinancialCalculationError",
     "PlanningNotFoundError",
