@@ -1,6 +1,6 @@
 # Story 7.6: API 契约测试（OpenAPI 3.1）
 
-**Status:** `ready-for-dev`
+**Status:** `in-progress`
 
 > **Note:** 本 Story 严格遵循 **SDD 规范驱动 + TDD 测试驱动** 融合模式。
 > 每个 Task 必须独立完成完整的 TDD 红→绿→变异→重构循环，禁止将测试编写与代码实现分离。
@@ -638,21 +638,21 @@
 
 > **目的：** 在编写任何生产实现代码之前，冻结契约真源（值对象、30 类变更归级表、L1–L8、端口与异常契约、网关错误响应挂载策略、CLI 契约）、编写全部契约/验收红阶段测试骨架、完成 SDD 工具链实证探针，并同步架构文档与留项台账。
 
-- [ ] Subtask 0.1: 冻结范围与真源常量——零新增领域事件（56 通道键不变）、53 事件清单、唯一新异常码 `EXCEPTION_463`、`API_VERSION = "0.1.0"`、`DEFAULT_BASELINE_WINDOW = 2`、待实现白名单（YAML 路径键口径：`/security/*` 10 操作 + `POST /search/layered`）、认证层排除集初版（按 `operationId` 索引，逐项附原因）、72 个 `operationId` 全表（小驼峰唯一、逐操作冻结；16 项排除集与 14+3 基线点名之外的操作一并命名，避免实施期自由命名漂移）、操作专属错误码冻结表 `S(op)`（按「操作专属错误响应推导法」逐操作推导）与 `INFRA_500_KINDS` 封闭清单
-- [ ] Subtask 0.2: 冻结数据模型（值对象字段表、`SpecValidationResult` / `SpecCheckReport` / `BatchCompatibilityReport` 形态）、核心方法契约表、30 类变更归级表（含请求逆变 / 响应协变 / 安全布尔蕴含与 Schema 规范化公理）、L1–L8 规则表、领域 `GatewayRouteTable` 驱动的网关错误响应挂载策略表、Alembic 022 规格（三表 DDL 单一真源为 `models/memory.py`，含全部 5 个索引）、18 表历史漂移冻结基线框架与对账器「归一化真源表」（`format` 一律比对 / 可空形态 / `additionalProperties` 三值格 / `204` 签名 / `default` 语义 / 请求体结构签名树）
-- [ ] Subtask 0.3: 编写 AC-1 门禁契约测试 `tests/contracts/test_api_contract_openapi_conformance.py`（`OpenAPIV31SpecValidator(doc).iter_errors()` 结构校验；对未建领域 linter 以 `importlib.import_module()` 字符串延迟加载，**零静态 `from src.<未建模块>`**；主规范 L1–L8 全严检、嵌入规范 `enforce_domain_error=False`；含 L1–L8 正负样本自检、路径 71 / 操作 83 / `operationId` 冻结计数、待实现白名单守卫、安全方案统一断言），运行确认红阶段失败
-- [ ] Subtask 0.4: 编写 AC-2/AC-3 骨架并执行 **SDD 工具链实证探针**——① `tests/contracts/test_api_contract_openapi_runtime_drift.py`（共享归一化对账器落位 `tests/contracts/_openapi_reconcile.py`，正负样本 ≥ 12 类）；② 共享运行态辅助 `tests/contracts/_schemathesis_runtime.py` 与 `tests/contracts/test_api_contract_openapi_runtime.py` / `test_api_contract_openapi_runtime_auth.py`（`from_pytest_fixture` + `_no_lifespan_asgi` + `PersistentASGITransport` 延迟加载骨架）；③ 探针四项（见 Task 0 完成标志）以 `poetry run python -c` 实测并把输出摘要落档到本 Story「调试记录」；运行确认红阶段失败
-- [ ] Subtask 0.5: 编写端口契约测试骨架 `tests/contracts/test_port_contract_api_contract.py`（`importlib` 延迟加载 3 个待建端口接口；先写 8 维元数据表驱动、工厂参数名 `resolver` 与模块落位、`def test_spec_loader_port_registered`[`W-01`]、`def test_spec_validator_port_registered`[`W-02`]；`TestApiContractServiceWiring`[`W-03`] 在 Task 3.1 红补、3.4 转绿——彻底消除跨 Task 实施死锁），运行确认红阶段失败
-- [ ] Subtask 0.6: 编写其余契约测试骨架（均以延迟加载访问未建符号，收集期零错误）——`tests/contracts/test_api_contract_compatibility.py`、`test_sap_contract_message.py`、`test_event_contract_registry.py`、`test_database_contract_alembic.py`，运行确认红阶段失败
-- [ ] Subtask 0.7: 编写 Gherkin 验收测试 `tests/acceptance/test_acceptance_api_contract.feature` 与步骤文件 `tests/acceptance/test_acceptance_api_contract.py`（**文件顶层零新增 `src.*` 未建模块导入**，未建符号经 `importlib.import_module()` 或 `pytest.fail` 红态占位；覆盖 AC-1~AC-9 规划的 **33 条场景** + `test_feature_scenarios_all_bound`；文件级标 `pytest.mark.xdist_group("api-contract-acceptance")`），运行确认红阶段失败
-- [ ] Subtask 0.8: 复核前置留项处置（`7-2-DF7` / `7-2-DF15②` / `7-2-DF28` / `7-3-OD-5` / `7-3-DF30` / `7-4-OD-25` / `7-4-DF4` / `7-5-OD-6` / `7-5-DF1` / `7-5-DF2`）与偏离声明 `OD-1`~`OD-12`，在 `_bmad-output/implementation-artifacts/deferred-work.md` 的各留项所属原节（7-2 / 7-3 / 7-4 / 7-5）追加「归宿触发：Story 7-6 实施承接」注记，并复核立项已建的 `Deferred from: 7-6-api-contract-testing-openapi` 节（含审查新增的 `7-6-DF1` 18 表历史漂移冻结基线、`7-6-DF2` Schemathesis 3.39.16 上游 bug、`7-6-DF3` 不可达 null 分支、`7-6-DF4` 账户锁定 423 语义、`7-6-DF5` `date-time` 极值与 `7-6-DF6` 存量红线债六项留项）
-- [ ] Subtask 0.9: 同步架构文档（**保持各文档既有行尾并以 `git diff --stat` 确认无全文件行尾改写**：`architecture.md` 与 `interface-design.md` 为 CRLF；**`sisys-uni-exception-design.md` 为纯 LF，禁转 CRLF**）——`docs/architecture/interface-design.md`（**§4.3** 补 `4.3.10 API 契约工具（sisys contract，Story 7-6）`、**§7.4** 补 `protocol_version` 字段与兼容窗口、**§8.2** 增补注记说明契约真源拆分与 `/security/*` 待实现声明态、**§14.1** 补 REST 基线与弃用周期、**§14.3** 契约测试表补「向后兼容性 / 事件契约 / 数据库契约」实现口径）；`docs/architecture/architecture.md`（项目结构树补 `src/infrastructure/contracts/`、`src/infrastructure/config/api_contract.py`、`src/interfaces/api/openapi_schema.py`、`request_id.py`、`contract_commands.py` / `contract_controller.py`，CLI `main.py` 注释「6+2 模块」更新为「九模块」）；`docs/architecture/sisys-uni-exception-design.md`（**§3.3 HTTP 映射表 L432–462** 与 **§3.3.2 完整编码分配表 L749 + 子域范围表 L854** 登记 `EXCEPTION_463`）
+- [x] Subtask 0.1: 冻结范围与真源常量——零新增领域事件（56 通道键不变）、53 事件清单、唯一新异常码 `EXCEPTION_463`、`API_VERSION = "0.1.0"`、`DEFAULT_BASELINE_WINDOW = 2`、待实现白名单（YAML 路径键口径：`/security/*` 10 操作 + `POST /search/layered`）、认证层排除集初版（按 `operationId` 索引，逐项附原因）、72 个 `operationId` 全表（小驼峰唯一、逐操作冻结；16 项排除集与 14+3 基线点名之外的操作一并命名，避免实施期自由命名漂移）、操作专属错误码冻结表 `S(op)`（按「操作专属错误响应推导法」逐操作推导）与 `INFRA_500_KINDS` 封闭清单
+- [x] Subtask 0.2: 冻结数据模型（值对象字段表、`SpecValidationResult` / `SpecCheckReport` / `BatchCompatibilityReport` 形态）、核心方法契约表、30 类变更归级表（含请求逆变 / 响应协变 / 安全布尔蕴含与 Schema 规范化公理）、L1–L8 规则表、领域 `GatewayRouteTable` 驱动的网关错误响应挂载策略表、Alembic 022 规格（三表 DDL 单一真源为 `models/memory.py`，含全部 5 个索引）、18 表历史漂移冻结基线框架与对账器「归一化真源表」（`format` 一律比对 / 可空形态 / `additionalProperties` 三值格 / `204` 签名 / `default` 语义 / 请求体结构签名树）
+- [x] Subtask 0.3: 编写 AC-1 门禁契约测试 `tests/contracts/test_api_contract_openapi_conformance.py`（`OpenAPIV31SpecValidator(doc).iter_errors()` 结构校验；对未建领域 linter 以 `importlib.import_module()` 字符串延迟加载，**零静态 `from src.<未建模块>`**；主规范 L1–L8 全严检、嵌入规范 `enforce_domain_error=False`；含 L1–L8 正负样本自检、路径 71 / 操作 83 / `operationId` 冻结计数、待实现白名单守卫、安全方案统一断言），运行确认红阶段失败
+- [x] Subtask 0.4: 编写 AC-2/AC-3 骨架并执行 **SDD 工具链实证探针**——① `tests/contracts/test_api_contract_openapi_runtime_drift.py`（共享归一化对账器落位 `tests/contracts/_openapi_reconcile.py`，正负样本 ≥ 12 类）；② 共享运行态辅助 `tests/contracts/_schemathesis_runtime.py` 与 `tests/contracts/test_api_contract_openapi_runtime.py` / `test_api_contract_openapi_runtime_auth.py`（`from_pytest_fixture` + `_no_lifespan_asgi` + `PersistentASGITransport` 延迟加载骨架）；③ 探针四项（见 Task 0 完成标志）以 `poetry run python -c` 实测并把输出摘要落档到本 Story「调试记录」；运行确认红阶段失败
+- [x] Subtask 0.5: 编写端口契约测试骨架 `tests/contracts/test_port_contract_api_contract.py`（`importlib` 延迟加载 3 个待建端口接口；先写 8 维元数据表驱动、工厂参数名 `resolver` 与模块落位、`def test_spec_loader_port_registered`[`W-01`]、`def test_spec_validator_port_registered`[`W-02`]；`TestApiContractServiceWiring`[`W-03`] 在 Task 3.1 红补、3.4 转绿——彻底消除跨 Task 实施死锁），运行确认红阶段失败
+- [x] Subtask 0.6: 编写其余契约测试骨架（均以延迟加载访问未建符号，收集期零错误）——`tests/contracts/test_api_contract_compatibility.py`、`test_sap_contract_message.py`、`test_event_contract_registry.py`、`test_database_contract_alembic.py`，运行确认红阶段失败
+- [x] Subtask 0.7: 编写 Gherkin 验收测试 `tests/acceptance/test_acceptance_api_contract.feature` 与步骤文件 `tests/acceptance/test_acceptance_api_contract.py`（**文件顶层零新增 `src.*` 未建模块导入**，未建符号经 `importlib.import_module()` 或 `pytest.fail` 红态占位；覆盖 AC-1~AC-9 规划的 **33 条场景** + `test_feature_scenarios_all_bound`；文件级标 `pytest.mark.xdist_group("api-contract-acceptance")`），运行确认红阶段失败
+- [x] Subtask 0.8: 复核前置留项处置（`7-2-DF7` / `7-2-DF15②` / `7-2-DF28` / `7-3-OD-5` / `7-3-DF30` / `7-4-OD-25` / `7-4-DF4` / `7-5-OD-6` / `7-5-DF1` / `7-5-DF2`）与偏离声明 `OD-1`~`OD-12`，在 `_bmad-output/implementation-artifacts/deferred-work.md` 的各留项所属原节（7-2 / 7-3 / 7-4 / 7-5）追加「归宿触发：Story 7-6 实施承接」注记，并复核立项已建的 `Deferred from: 7-6-api-contract-testing-openapi` 节（含审查新增的 `7-6-DF1` 18 表历史漂移冻结基线、`7-6-DF2` Schemathesis 3.39.16 上游 bug、`7-6-DF3` 不可达 null 分支、`7-6-DF4` 账户锁定 423 语义、`7-6-DF5` `date-time` 极值与 `7-6-DF6` 存量红线债六项留项）
+- [x] Subtask 0.9: 同步架构文档（**保持各文档既有行尾并以 `git diff --stat` 确认无全文件行尾改写**：`architecture.md` 与 `interface-design.md` 为 CRLF；**`sisys-uni-exception-design.md` 为纯 LF，禁转 CRLF**）——`docs/architecture/interface-design.md`（**§4.3** 补 `4.3.10 API 契约工具（sisys contract，Story 7-6）`、**§7.4** 补 `protocol_version` 字段与兼容窗口、**§8.2** 增补注记说明契约真源拆分与 `/security/*` 待实现声明态、**§14.1** 补 REST 基线与弃用周期、**§14.3** 契约测试表补「向后兼容性 / 事件契约 / 数据库契约」实现口径）；`docs/architecture/architecture.md`（项目结构树补 `src/infrastructure/contracts/`、`src/infrastructure/config/api_contract.py`、`src/interfaces/api/openapi_schema.py`、`request_id.py`、`contract_commands.py` / `contract_controller.py`，CLI `main.py` 注释「6+2 模块」更新为「九模块」）；`docs/architecture/sisys-uni-exception-design.md`（**§3.3 HTTP 映射表 L432–462** 与 **§3.3.2 完整编码分配表 L749 + 子域范围表 L854** 登记 `EXCEPTION_463`）
 
 **完成标准/Definition of Done:**
-- [ ] 全部规范项冻结完毕（值对象 / 30 类归级 / L1–L8 / 端口与异常契约 / 领域驱动的网关错误响应挂载策略 / CLI 契约 / 接线清单 `W-01`~`W-14`）
-- [ ] 三份架构文档同步完成（各自保持原行尾）且 `openapi-spec-validator docs/api/openapi.yaml` 仍通过（Task 0 不修改规范本体）
-- [ ] 全部契约测试、端口契约测试与 Gherkin 验收测试运行失败（🔴 红阶段确认），且 `pytest --collect-only` 零收集错误
-- [ ] SDD 工具链实证探针四项结论落档
+- [x] 全部规范项冻结完毕（值对象 / 30 类归级 / L1–L8 / 端口与异常契约 / 领域驱动的网关错误响应挂载策略 / CLI 契约 / 接线清单 `W-01`~`W-14`）
+- [x] 三份架构文档同步完成（各自保持原行尾）且 `openapi-spec-validator docs/api/openapi.yaml` 仍通过（Task 0 不修改规范本体）
+- [x] 全部契约测试、端口契约测试与 Gherkin 验收测试运行失败（🔴 红阶段确认），且 `pytest --collect-only` 零收集错误
+- [x] SDD 工具链实证探针四项结论落档
 
 ---
 
@@ -1511,6 +1511,19 @@
 | 异常码位 | 148 个异常类；`sap: (460, 469)` 已占 460–462；`510–519` 已由 Story 7-5 预留 `accessibility`（未登记于 `_code_ranges.py`）；`sisys-uni-exception-design.md` 为纯 LF（HTTP 映射在 §3.3、编码表在 §3.3.2） |
 | Round 3 运行态形态实测 | 72 操作：`204` ×3（无 `content`）、`201` ×7；非 JSON 仅 3 个 multipart 请求与 `GET /system/metrics` 的 `200/500 text/plain`；`POST /plans/{plan_id}/export` 实返 `200 application/json` 元数据；参数 75 个（`path 37 / query 30 / header 8`[全部必填 `X-Tenant-ID`]）；15 个可选 query 为 `anyOf: [T, null]`、3 个可选 requestBody 为 `anyOf: [$ref, null]`；`additionalProperties` schema 对象型运行时 4 处；静态 8 处 `format: float`、7 处参数 `format: uuid` 漂移、现存 48 处 4xx/5xx 无 `content`（治理保留面 43 处）、2 处 `x-implemented: true`；63 个操作装饰器无显式 `responses=`（仅 9 个 `auth.py` 装饰器已有）；`POST /auth/login` 423 生产不可达、`POST /search/evaluate` 422 为死声明；Pydantic 2.13.4 宽容强转实测（`True→1`、`0→False`、`'yes'→True`，`StrictInt` 后 `audit/archive` 漏网 7/1500 → 0）；FastAPI 0.111.1 对同作 `response_model` 与 `responses=` 的模型产出 `-Input`/`-Output` 双名 schema；17 个必然 2xx 基线端点 13 个真机实测 200 + 4 个写端点源码确证 |
 
+**Dev Story 实施实证记录（2026-12-17 Task 0，`poetry run python` / 只读命令实测，dev-base-sha=`bc5e50e5`）：**
+
+| 实证项 | 结论 |
+|---|---|
+| 探针①（OAS 3.1 + 持久传输） | `OPEN_API_3_1.enable()` + `schemathesis.openapi.format("uuid", st.uuids().map(str))` 后 `from_path(docs/api/openapi.yaml, app=wrapped, validate_schema=True, generation_config=GenerationConfig(with_security_parameters=False, allow_x00=False))`：`schema.base_url` 为 `None`、`base_path="/api/v1/"`、`get_base_url()=="file:///api/v1"`（加载器以文件 URI 为基址）；默认 `ASGITransport.send` 在 `base_url is None` 时回退 `case.get_full_base_url()`（→ `http://localhost/api/v1`），**自定义 `PersistentASGITransport(RequestsTransport)` 必须复刻该回退，否则请求 URL 为 `file://` 直接 `InvalidSchema`**。`TestClient` 未入上下文时每个请求新建 portal/事件循环，Redis 客户端跨循环返 `EXCEPTION_303`（限流存储不可用）；改为夹具级 `TestClient.__enter__()`（单 portal）+ `_no_lifespan_asgi` 拦截 lifespan（startup/shutdown 仅进出上下文各 1 次、应用自身 lifespan 未执行）后 12 个认证基线端点全部 200。109 请求 / 1.1 秒 |
+| 探针②（延迟加载零副作用） | `from_pytest_fixture("<name>")` 产出 `LazySchema`（无 `transport` 属性，须在夹具内对 `from_path` 返回的具体 schema 覆写 `schema.transport`）；子进程仅 `import tests.contracts.test_api_contract_openapi_runtime` 后 `sys.modules` 零 `fastapi` / 零 `src.entrypoints.api_app`；`--collect-only` 224 用例零错误 |
+| 探针③（3.39.16 API 落点） | `Ok`/`Err` 自 `schemathesis.internal.result` 导入（非 `result` 包）；`APIOperation` 无 `operationId` 属性，须经 `operation.definition.raw["operationId"]`；`verbose_name` 含完整路径（`PUT /api/v1/roles/{role_id}`）；`exclude(operation_id=[...])` 返回新实例；`DataGenerationMethod` 成员为**小写** `negative`（`NEGATIVE` 为 `AttributeError`）；`hypothesis.settings` 无 `profile=` 关键字，须 `settings.get_profile(name)` 取实例作装饰器；`GenerationConfig` 字段 `allow_x00 / graphql_allow_null / codec / with_security_parameters / headers / unexpected_methods` |
+| 探针④（两阶段容错） | `OpenAPIV31SpecValidator(doc).schema_validator.iter_errors(doc)` 可收集多条（`responses: "bad"` → `'bad' is not of type 'object'`）；`root_validator` 为 `RootValidator` 对象**无 `iter_errors`**（`AttributeError`），整体判定走无参 `is_valid()`；对当前规范 `schema errors: 0` |
+| 探针⑤（夹具前置与漏网基线） | 独立进程实测：`EMBEDDING_API_URL=""` 时 `runArchiveStalenessCheck` 400 / `listCheckpoints` 400、`queryBlmChainTrace` 503；设为不可达地址 `http://127.0.0.1:9/v1` 后三者 200（且 `getCurrentUser` / `listRoles` / `getSystemDashboard` / `searchAuditLogs` / `getSystemMetrics` 200）——夹具必须显式注入非空合法 `EMBEDDING_API_URL` |
+| Negative 四桶机械推导 | 以运行时规范的「路径参数 / 必填 query / 可选 query / 请求体」形态推导 56 操作：B1 = 7（零路径纯 query：4 可选 + 3 必填 `getAuditArchiveStatus` / `listCheckpoints` / `queryBlmChainTrace`）；B3 = 12（11 零输入 + `logout` 可选体）；原生 11 = 9 个零路径 JSON 体 + 2 个路径参数操作（初版取 `uploadChunkedPart` / `assignRolePermissions`，Task 6.5 固定种子实测冻结）；B2 = 26 |
+| `S(op)` 推导补正 | `login` / `refreshToken` 调用链真实抛 `AuthenticationError(205→401)`（`AuthServiceImpl.authenticate` / `refresh_token`），故事 30 项表未含——实施冻结表 `_OPERATION_SPECIFIC_STATUSES` 以 **32 个非空项**落位（`logout` 全路径无 raise，空集） |
+| `openapi-spec-validator` / mypy | `poetry run openapi-spec-validator docs/api/openapi.yaml` 退出码 0（Task 0 未改规范本体）；新增 12 个测试/辅助文件 `mypy --no-incremental` 146 源文件零错误、`ruff check --no-cache` 零告警 |
+
 ### 完成清单 Completion Notes List
 
 - [x] 故事需求从 `epics_v1.0.md` 提取并交叉核验 `prd.md`（NFR-INT-01 / NFR-INT-05 / NFR-IF-05）
@@ -1521,6 +1534,7 @@
 - [x] 前一个故事（Story 7-5）与 Epic 7 学习经验整合完成
 - [x] SDD+TDD 融合开发要求、R1–R4 端口清单与方法契约、30 类变更归级表、L1–L8、领域 `GatewayRouteTable` 驱动错误响应策略、异常契约、API/CLI 契约、链路接线断言清单、治理表（OD-1~OD-12 + 留项核对 + 五维校验 + 范围边界 + 回归面 + 文档同步 + 33 场景 BDD 规划）定义完成
 - [x] 状态设置为 `ready-for-dev`
+- [x] **Dev Story Task 0（2026-12-17）**：冻结常量落位 `tests/contracts/test_api_contract_openapi_conformance.py`（72 运行时 + 11 待实现 `operationId` 全表、5 透传、`S(op)` 32 非空项、Negative 防漏网 9 模型）与 `tests/contracts/_schemathesis_runtime.py`（16 项排除集逐项附原因、14+3 必然 2xx 基线、慢操作控例、Negative 四桶初版）；全部契约/端口/验收红阶段骨架（10 契约 + 1 端口 + 1 feature + 1 步骤文件，224 用例可收集零错误，红阶段 66 失败 / 6 通过）；共享归一化对账器 `_openapi_reconcile.py`（签名树白名单 / 等价归一 / 环占位 / 19 类自检样本）；Schemathesis 持久传输 + 全量快照 7 步逆序 teardown；探针五项结论落档「调试日志引用」；`deferred-work.md` 10 条承接注记 + 7-6 节启动注记；三份架构文档同步（`architecture.md` / `interface-design.md` CRLF 保持、`sisys-uni-exception-design.md` 纯 LF 保持）；`openapi-spec-validator` 对规范本体仍通过；mypy / ruff 零告警
 
 ### 文件清单 File List
 

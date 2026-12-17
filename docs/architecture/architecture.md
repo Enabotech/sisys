@@ -2089,7 +2089,13 @@ src/infrastructure/
 │   ├── gateway.py                                         # API 网关配置 `GATEWAY_*`（Story 7-3——解析期拒绝非法 CIDR，含 IPv4 映射形态）
 │   ├── latency_metrics.py                                 # 延迟度量工厂 `build_latency_metrics`（Story 7-4——模块级实例缓存对齐 Prometheus 注册表生命周期）
 │   ├── token_usage.py                                     # 用量账本与记录器工厂 `build_token_usage_ledger` / `build_llm_usage_recorder`（Story 7-4）
-│   └── health_dashboard.py                                # 组件探测工厂 `build_component_probes`（Story 7-4——六个探测适配器）
+│   ├── health_dashboard.py                                # 组件探测工厂 `build_component_probes`（Story 7-4——六个探测适配器）
+│   └── api_contract.py                                 # API 契约治理端口装配工厂（Story 7-6）
+│
+├── contracts/                                            # API 契约基础设施适配（Story 7-6）
+│   ├── __init__.py
+│   ├── yaml_spec_loader.py                               # R3 YAML/JSON 规范加载器
+│   └── openapi_spec_validator_adapter.py                 # R3 OpenAPI 3.1 两阶段容错校验适配器
 │
 ├── security/                                              # 安全服务（已实现）
 │   ├── audit_service_impl.py                              # 审计服务实现
@@ -2145,7 +2151,7 @@ src/interfaces/
 │
 ├── cli/                                                   # 命令行接口 (typer 0.24+, Python 类型注解驱动)
 │   ├── __init__.py
-│   ├── main.py                                            # CLI 主入口（6+2 服务模块）
+│   ├── main.py                                            # CLI 主入口（九模块：document/tool/agent/plan/checkpoint/archive/system/accessibility/contract）
 │   ├── commands/                                          # CLI 命令定义
 │   │   ├── __init__.py
 │   │   ├── document_commands.py                           # sisys document upload/parse/search
@@ -2156,6 +2162,7 @@ src/interfaces/
 │   │   ├── archive_commands.py                            # sisys archive query/diff/timeline
 │   │   ├── system_commands.py                             # sisys system auth/monitor/route（Story 7-4 交付：health 与 monitor 两命令——health 输出组件健康、monitor 输出仪表盘快照；auth/route 归 7-1-DF2 顺延）
 │   │   ├── accessibility_commands.py                      # sisys accessibility tokens/check-contrast/audit-html（Story 7-5 交付：WCAG 2.1 AA 令牌、对比度与静态 HTML 审计）
+│   │   ├── contract_commands.py                           # sisys contract check/compat/diff（Story 7-6，typer.Exit 退出码）
 │   │   └── config_commands.py                             # sisys config env/route/isolation
 │   ├── controllers/                                       # CLI 控制器
 │   │   ├── __init__.py
@@ -2167,6 +2174,7 @@ src/interfaces/
 │   │   ├── archive_controller.py
 │   │   ├── system_controller.py                           # Story 7-4 交付：run_health / run_monitor（PORT_NAME=health_dashboard_use_case）
 │   │   ├── accessibility_controller.py                    # Story 7-5 交付：run_tokens / run_check_contrast / run_audit_html（PORT_NAME=accessibility_service，模块顶层零重导入）
+│   │   ├── contract_controller.py                       # Story 7-6 交付：run_check / run_compat / run_diff（零 typer）
 │   │   └── config_controller.py
 │   └── formatters/                                        # 输出格式化器
 │       ├── __init__.py
@@ -2178,6 +2186,8 @@ src/interfaces/
 ├── api/                                                   # REST API 接口 (FastAPI 0.111+)
 │   ├── __init__.py
 │   ├── main.py                                            # FastAPI 应用
+│   ├── openapi_schema.py                                 # 运行时 OpenAPI 集中生成器（Story 7-6，领域 GatewayRouteTable 驱动）
+│   ├── request_id.py                                     # X-Request-ID 共享清洗函数（Story 7-6）
 │   ├── v1/                                                # API 版本 1
 │   │   ├── __init__.py
 │   │   ├── routes/                                        # 路由定义 (30+ 端点)

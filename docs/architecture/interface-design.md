@@ -589,6 +589,20 @@ sisys accessibility audit-html --file <path> [--level AA|AAA] [--format json|tab
 
 > 实现状态（Story 7-5）：三条查询/诊断命令均声明完整 6 项共享选项（`--yes`/`--cost-budget`/`--session`/`--dry-run`/`--mock`/`--format`），查询态退出码恒为 `0`，通过 `verdict`（`[通过] PASS` / `[未通过] FAIL`）双重编码表达结论；并全局遵循 `NO_COLOR` 非空环境变量抑制 Rich ANSI 颜色输出。
 
+
+#### 4.3.10 API 契约工具（sisys contract，Story 7-6 已实现）
+
+```bash
+sisys contract check   [--spec <docs/api/openapi.yaml>] [--yes] [--cost-budget <金额>] [--session <id>] [--dry-run] [--mock] [--format json|table|pretty|accessible]
+sisys contract compat  [--spec <docs/api/openapi.yaml>] [--baselines <docs/api/baselines>] [--window 1|2] [共享 6 项选项]
+sisys contract diff    --current <规范> --baseline <规范> [共享 6 项选项]
+```
+
+> 实现状态（Story 7-6）：三条**门禁型**只读诊断命令统一走 `execute_command`（短路优先级 `--yes`+`--cost-budget` 守卫 → `--dry-run` →
+> `--mock` 四键冻结 DTO → `real_runner`），控制器返回 `int`、命令入口对非零结果 `raise typer.Exit(code=code)`（`CliRunner` 与
+> `main_cli` 退出码一致）：`check` 规范有效=0 / 存在结构或纯净度问题=1；`compat` 窗口内全部兼容=0 / 破坏性变更或**零基线**=1；
+> `diff` 零破坏性=0 / 有破坏性=1。端口 `api_contract_service`（R2，组合注入 R1 `openapi_spec_loader` / `openapi_spec_validator` 与
+> 领域 `OpenApiSpecLinter` / `OpenApiCompatibilityService`）；两 CLI 模块顶层零重导入（启动 P95 < 500ms）。
 ### 4.4 Agent 专用参数规范
 
 所有命令必须支持以下 Agent 模式参数：
@@ -1322,7 +1336,7 @@ class CEOSkill:
 
 ### 7.4 消息格式定义
 
-> **Schema 已定义注记（Story 5-3，2026-10-20）：** SAPMessage 15 字段契约已落地
+> **Schema 已定义注记（Story 5-3，2026-10-20）：** SAPMessage 16 字段契约已落地（Story 7-6 新增第 16 字段 `protocol_version`，默认 `"1.0"`，兼容窗口 `SAP_SUPPORTED_PROTOCOL_VERSIONS = ("1.0",)`；遗留 15 字段 wire 报文经 `bus.deserialize` 归一 `1.0`，格式非法或不支持抛 `SAPProtocolVersionError`（`EXCEPTION_463`，HTTP 400）；`validate_supported_versions(current, supported)` 守卫 `1 <= len <= 2`、末项 == 当前版本、双元素同主版本且小版本差恒为 1）
 > `src/interfaces/sap/`（types.py 枚举 + message.py Pydantic 模型——FR-IF-03
 > Schema-only 交付）；correlation_id 修正为 `UUID | None = None` 联合类型
 > （pydantic v2 非法默认修正，5-3 D-7）；isolation_level 复用 domain
@@ -1361,6 +1375,7 @@ class SAPMessage(BaseModel):
     correlation_id: UUID = None    # 关联请求 ID
     isolation_level: str = "L4"    # 隔离等级
     blackboard_visible: bool = False  # 是否对公共黑板可见
+    protocol_version: str = SAP_PROTOCOL_VERSION  # 协议版本（Story 7-6，默认 "1.0"；deserialize 校验 463）
 ```
 
 ### 7.5 SAP 通信流程
@@ -1403,6 +1418,11 @@ Base URL: /api/v1
 ```
 
 ### 8.2 完整业务端点清单
+
+> **契约真源拆分注记（Story 7-6）：** 主应用契约单一权威真源为 `docs/api/openapi.yaml`（`servers[0].url` 含 `/api/v1`，`paths:` 键不带前缀；71 路径 / 83 操作），
+> 嵌入微服务（`embedding_api_server.py` 独立进程）拆分为 `docs/api/openapi-embedding.yaml`（`GET /health`、`POST /v1/embeddings`，原生 `{detail}` / 422，不走主应用
+> `ExceptionHandlers`）；`/security/*` 10 个操作以 `x-implemented: false` 保持「待实现声明态」（冻结白名单，挂载时须同步移出白名单——7-2-DF3 等保接线专项）；
+> 运行时 `create_app().openapi()` 与静态规范由零漂移门禁（`tests/contracts/test_api_contract_openapi_runtime_drift.py`）双向锁定。
 
 #### 8.2.1 文档管理
 
@@ -1778,6 +1798,7 @@ applicable_stages: ["market-insight", "strategic-analysis"]
 |------|---------|-----------|
 | **CLI** | `sisys v1.0.0` | 向后兼容 2 个主版本 |
 | **REST API** | `/api/v1/` | URL 路径包含版本号 |
+| **REST API 契约基线** | `docs/api/baselines/openapi-v<info.version>.yaml`（首版 `openapi-v0.1.0.yaml`，SHA-256 锁定） | 破坏性变更须升 API 次/主版本号并冻结上一版本；移除操作前须至少一个基线版本标 `deprecated: true`；兼容门禁窗口 `DEFAULT_BASELINE_WINDOW = 2`（Story 7-6）
 | **Skills** | `SKILL.md` frontmatter `version` | 向后兼容 1 个主版本 |
 | **MCP** | `registry.yaml` version | 向后兼容 1-2 个版本 |
 | **SAP** | 消息头 `protocol_version` | 向后兼容 1 个版本 |
@@ -1797,11 +1818,13 @@ applicable_stages: ["market-insight", "strategic-analysis"]
 | 契约类型 | 工具 | 验证内容 | 通过率要求 |
 |---------|------|---------|-----------|
 | **CLI 契约** | typer 测试框架 | 命令解析 + 输出格式 | 100% |
-| **API 契约** | Schemathesis | OpenAPI 3.1 验证 | 100% |
+| **API 契约** | Schemathesis 3.39.16（`OPEN_API_3_1.enable()`）+ openapi-spec-validator 0.7.2 + 领域 `OpenApiSpecLinter` | 运行态四层（匿名 72 / 认证 Positive 56 / 互斥四桶 Negative / 行为一致性）+ 静态纯净度 L1–L8 + 运行时零漂移 | 100% |
 | **Skill 契约** | jsonschema | SKILL.md Schema 验证 | 100% |
 | **MCP 契约** | jsonschema | 工具输入/输出 Schema | 100% |
-| **SAP 契约** | Pydantic 模型 | 消息格式验证 | 100% |
-| **事件契约** | Pydantic 模型 | 领域事件 Schema | 100% |
+| **SAP 契约** | Pydantic 模型 + `validate_supported_versions` 窗口守卫 | 16 字段消息格式验证、遗留 15 字段归一、463 拒绝面、wire 往返 | 100% |
+| **向后兼容性** | 领域 `OpenApiCompatibilityService`（30 类归级：15 BREAKING / 13 NON_BREAKING / 2 INFO）+ 基线目录 | 请求逆变 / 响应协变 / 安全布尔蕴含；1–2 版本窗口门禁；弃用周期 | 100% |
+| **事件契约** | 标准库 `frozen dataclass`（领域层零 Pydantic） | 包级导入即注册（53）+ 规范化往返幂等 + 容器元素类型化还原 + 通道双登记（56 键） | 100% |
+| **数据库契约** | Alembic + SQLAlchemy 元数据 | 全链往返（临时库 `upgrade head → downgrade base → upgrade head`）+ ORM ↔ 迁移四维分层对账 + 迁移链健康（单 head） | 100% |
 
 ---
 
