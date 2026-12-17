@@ -216,3 +216,33 @@ class TestSecurityEndpointsRequireAuth:
                 if method in ("get", "post", "put", "patch", "delete"):
                     security = operation.get("security", [])
                     assert len(security) > 0, f"{method.upper()} {path} requires authentication"
+
+
+class TestSecurityPendingWhitelist:
+    """Story 7-6 OD-5：/security/* 9 路径 10 操作保持「待实现声明态」（x-implemented: false）且等保域 schema 引用正确。"""
+
+    def test_all_security_operations_marked_not_implemented(self) -> None:
+        """全部 /security/* 操作 x-implemented 恰为 false（冻结白名单，禁 true 噪声）."""
+        spec_dict, _ = read_from_filename("docs/api/openapi.yaml")
+        count = 0
+        for path_key, path_item in spec_dict["paths"].items():
+            if not path_key.startswith("/security/"):
+                continue
+            for method in ("get", "post", "put", "delete", "patch"):
+                if method in path_item:
+                    assert path_item[method].get("x-implemented") is False, (
+                        f"{method.upper()} {path_key} 应为 x-implemented: false"
+                    )
+                    count += 1
+        assert count == 10
+
+    def test_integrity_verify_references_security_domain_schemas(self) -> None:
+        """/security/integrity/verify 引用等保域 SecurityIntegrityVerify{Request,Response}（非审计域 IntegrityVerify*）."""
+        spec_dict, _ = read_from_filename("docs/api/openapi.yaml")
+        op = spec_dict["paths"]["/security/integrity/verify"]["post"]
+        assert op["requestBody"]["content"]["application/json"]["schema"] == {
+            "$ref": "#/components/schemas/SecurityIntegrityVerifyRequest"
+        }
+        assert op["responses"]["200"]["content"]["application/json"]["schema"] == {
+            "$ref": "#/components/schemas/SecurityIntegrityVerifyResponse"
+        }

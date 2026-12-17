@@ -366,7 +366,7 @@ class TestAccessibilityOpenApiSpec:
         assert "tags" not in spec_dict, "openapi.yaml 不应新增顶层 tags 块"
 
     def test_accessibility_paths_methods_and_security(self) -> None:
-        """4 路径 6 operation 全部声明 camelCase operationId、accessibility tag 与 OAuth2 security。"""
+        """4 路径 6 operation 全部声明 camelCase operationId、accessibility tag 与 Bearer security。"""
         paths = _spec()["paths"]
         for yaml_path, expected_ops in _ACCESSIBILITY_OPERATIONS.items():
             assert yaml_path in paths, f"openapi.yaml 缺少路径 {yaml_path}"
@@ -379,7 +379,7 @@ class TestAccessibilityOpenApiSpec:
                 assert _CAMEL_CASE.fullmatch(op_id), f"operationId 应为 camelCase: {op_id}"
                 assert op.get("tags") == ["accessibility"]
                 security = op.get("security", [])
-                assert any("OAuth2" in scheme for scheme in security), f"{yaml_path} {method} 缺少 OAuth2 security"
+                assert any("Bearer" in scheme for scheme in security), f"{yaml_path} {method} 缺少 Bearer security"
                 assert _response_schema(_spec(), yaml_path, method, "200") == {"$ref": meta["response_ref"]}
                 if "request_ref" in meta:
                     assert _request_schema(_spec(), yaml_path, method) == {"$ref": meta["request_ref"]}

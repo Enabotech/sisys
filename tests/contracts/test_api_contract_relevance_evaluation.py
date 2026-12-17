@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 import yaml
-from openapi_spec_validator import validate_spec
+from openapi_spec_validator import validate
 
 
 def load_openapi_spec() -> dict[str, Any]:
@@ -20,16 +20,16 @@ def load_openapi_spec() -> dict[str, Any]:
 def test_openapi_spec_is_valid() -> None:
     """OpenAPI 3.1 规范语法正确"""
     spec = load_openapi_spec()
-    validate_spec(cast(Any, spec))
+    validate(cast(Any, spec))
 
 
 class TestRelevanceEvaluationPathsInContract:
     """检索相关性评估 API 路径在契约中定义"""
 
-    EVALUATE_PATH = "/api/v1/search/evaluate"
+    EVALUATE_PATH = "/search/evaluate"
 
     def test_evaluate_path_exists(self) -> None:
-        """POST /api/v1/search/evaluate 路径存在"""
+        """POST /search/evaluate 路径存在（servers[0].url 已含 /api/v1，路径键不带前缀）"""
         spec = load_openapi_spec()
         assert self.EVALUATE_PATH in spec["paths"]
         path_item = spec["paths"][self.EVALUATE_PATH]

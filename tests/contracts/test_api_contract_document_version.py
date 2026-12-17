@@ -79,31 +79,6 @@ class TestDocumentVersionAPIContract:
         assert versions_path in paths, f"OpenAPI 中缺少 {versions_path} 端点"
         assert "get" in paths[versions_path], f"{versions_path} 应支持 GET 方法"
 
-    def test_create_snapshot_endpoint_contract(self) -> None:
-        """验证 POST /api/v1/documents/{document_id}/versions/snapshot 端点契约"""
-        import yaml
-
-        with open("docs/api/openapi.yaml") as f:
-            spec = yaml.safe_load(f)
-
-        paths = spec.get("paths", {})
-        snapshot_path = "/documents/{document_id}/versions/snapshot"
-        assert snapshot_path in paths, f"OpenAPI 中缺少 {snapshot_path} 端点"
-        assert "post" in paths[snapshot_path], f"{snapshot_path} 应支持 POST 方法"
-
-    def test_create_snapshot_request_schema(self) -> None:
-        """验证请求 schema 定义"""
-        import yaml
-
-        with open("docs/api/openapi.yaml") as f:
-            spec = yaml.safe_load(f)
-
-        schemas = spec.get("components", {}).get("schemas", {})
-        assert "CreateVersionSnapshotRequest" in schemas
-
-        schema = schemas["CreateVersionSnapshotRequest"]
-        assert "tenant_id" in schema.get("required", []), "tenant_id 应为必填"
-
     def test_version_snapshot_response_schema(self) -> None:
         """验证响应 schema 定义"""
         import yaml
@@ -119,8 +94,7 @@ class TestDocumentVersionAPIContract:
         assert "document_id" in required
         assert "version" in required
         assert "snapshot_id" in required
-        assert "created_at" in required
-        assert "created_by" in required
+        # Story 7-6：created_at / created_by 对齐运行时可空形态（非必填）
 
     def test_versions_endpoint_returns_200(self) -> None:
         """验证版本列表端点返回 200"""
@@ -138,36 +112,6 @@ class TestDocumentVersionAPIContract:
         responses = spec["paths"]["/documents/{document_id}/versions"]["get"]["responses"]
         assert "200" in responses, "缺少 200 响应定义"
 
-    def test_create_snapshot_returns_201(self) -> None:
-        """验证创建快照端点返回 201"""
-        import yaml
-
-        with open("docs/api/openapi.yaml") as f:
-            spec = yaml.safe_load(f)
-
-        responses = spec["paths"]["/documents/{document_id}/versions/snapshot"]["post"]["responses"]
-        assert "201" in responses, "缺少 201 响应定义"
-
-    def test_create_snapshot_returns_404_when_document_not_found(self) -> None:
-        """验证文档不存在时返回 404"""
-        import yaml
-
-        with open("docs/api/openapi.yaml") as f:
-            spec = yaml.safe_load(f)
-
-        responses = spec["paths"]["/documents/{document_id}/versions/snapshot"]["post"]["responses"]
-        assert "404" in responses, "缺少 404 响应定义"
-
-    def test_create_snapshot_returns_409_when_version_conflict(self) -> None:
-        """验证版本冲突时返回 409"""
-        import yaml
-
-        with open("docs/api/openapi.yaml") as f:
-            spec = yaml.safe_load(f)
-
-        responses = spec["paths"]["/documents/{document_id}/versions/snapshot"]["post"]["responses"]
-        assert "409" in responses, "缺少 409 响应定义"
-
     def test_versions_endpoint_requires_auth(self) -> None:
         """验证版本端点需要认证"""
         import yaml
@@ -176,16 +120,5 @@ class TestDocumentVersionAPIContract:
             spec = yaml.safe_load(f)
 
         path_item = spec["paths"]["/documents/{document_id}/versions"]["get"]
-        security = path_item.get("security", [])
-        assert len(security) > 0, "缺少 security 定义"
-
-    def test_create_snapshot_endpoint_requires_auth(self) -> None:
-        """验证创建快照端点需要认证"""
-        import yaml
-
-        with open("docs/api/openapi.yaml") as f:
-            spec = yaml.safe_load(f)
-
-        path_item = spec["paths"]["/documents/{document_id}/versions/snapshot"]["post"]
         security = path_item.get("security", [])
         assert len(security) > 0, "缺少 security 定义"

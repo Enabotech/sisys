@@ -103,22 +103,22 @@ class TestRBACOpenAPISpec:
         assert "is_active" in required
 
     def test_error_response_schema_exists(self) -> None:
-        """验证 ErrorResponse schema 存在"""
+        """验证统一错误体 DomainErrorResponse schema 存在（Story 7-6：ErrorResponse 退役）"""
         spec_dict, _ = read_from_filename("docs/api/openapi.yaml")
         schemas = spec_dict.get("components", {}).get("schemas", {})
 
-        assert "ErrorResponse" in schemas
-        error_schema = schemas["ErrorResponse"]
+        assert "ErrorResponse" not in schemas
+        error_schema = schemas["DomainErrorResponse"]
         required = error_schema.get("required", [])
-        assert "detail" in required
+        assert "error" in required and "request_id" in required
 
     def test_security_schemes_defined(self) -> None:
         """验证安全方案已定义"""
         spec_dict, _ = read_from_filename("docs/api/openapi.yaml")
         security_schemes = spec_dict.get("components", {}).get("securitySchemes", {})
 
-        assert "OAuth2" in security_schemes
-        assert "Bearer" in security_schemes
+        assert set(security_schemes) == {"Bearer"}, "Story 7-6：安全方案统一为单一 Bearer（占位 OAuth2 删除）"
+        assert security_schemes["Bearer"]["scheme"] == "bearer"
 
     def test_api_version_prefix(self) -> None:
         """验证 API 版本前缀正确"""
@@ -151,8 +151,8 @@ class TestRBACOpenAPISpec:
         spec_dict, _ = read_from_filename("docs/api/openapi.yaml")
         paths = spec_dict.get("paths", {})
 
-        delete_perms = paths["/roles/{role_id}/permissions"].get("delete")
-        assert delete_perms is not None, "DELETE method not found for /roles/{role_id}/permissions"
+        delete_perms = paths["/roles/{role_id}/permissions/{permission}"].get("delete")
+        assert delete_perms is not None, "DELETE method not found for /roles/{role_id}/permissions/{permission}"
 
         params = delete_perms.get("parameters", [])
         param_names = [p["name"] for p in params]
@@ -164,6 +164,6 @@ class TestRBACOpenAPISpec:
         spec_dict, _ = read_from_filename("docs/api/openapi.yaml")
         paths = spec_dict.get("paths", {})
 
-        delete_perms = paths["/roles/{role_id}/permissions"].get("delete", {})
+        delete_perms = paths["/roles/{role_id}/permissions/{permission}"].get("delete", {})
         security = delete_perms.get("security", [])
-        assert len(security) > 0, "DELETE /roles/{role_id}/permissions should require authentication"
+        assert len(security) > 0, "DELETE /roles/{role_id}/permissions/{permission} should require authentication"

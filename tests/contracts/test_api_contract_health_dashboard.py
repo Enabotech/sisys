@@ -94,7 +94,7 @@ _RUNTIME_SYSTEM_PATHS: tuple[str, ...] = (
     "/api/v1/system/health",
     "/api/v1/system/metrics",
 )
-_UNDOCUMENTED_RUNTIME_PATHS = frozenset({"/api/v1/system/metrics"})
+_UNDOCUMENTED_RUNTIME_PATHS: frozenset[str] = frozenset()  # Story 7-6：GET /system/metrics 已补入契约（原 7-4-OD-17 口径清空）
 
 
 def _spec() -> dict:
@@ -235,10 +235,10 @@ class TestDashboardOpenApiSpec:
         assert operation_id == "getSystemDashboard"
         assert _CAMEL_CASE.fullmatch(operation_id), f"operationId 应为 camelCase: {operation_id}"
 
-    def test_path_declares_oauth2_security(self) -> None:
-        """受保护操作声明 `security: - OAuth2: []`."""
+    def test_path_declares_bearer_security(self) -> None:
+        """受保护操作声明 `security: - Bearer: []`（Story 7-6：安全方案统一为单一 Bearer）."""
         security = _spec()["paths"][_YAML_PATH]["get"].get("security", [])
-        assert any("OAuth2" in scheme for scheme in security), "/system/dashboard 应声明 OAuth2 security"
+        assert security == [{"Bearer": []}], "/system/dashboard 应声明单一 Bearer security"
 
     def test_success_response_references_dashboard_schema(self) -> None:
         """200 引用 `HealthDashboardResponse`."""
@@ -288,7 +288,11 @@ class TestDashboardOpenApiSpec:
         assert health["security"] == [], "/system/health 应保持显式 security: []（设计豁免）"
         health_schema = health["responses"]["200"]["content"]["application/json"]["schema"]
         assert health_schema == {"$ref": "#/components/schemas/SystemHealthResponse"}
-        assert sorted(path for path in paths if path.startswith("/system/")) == ["/system/dashboard", "/system/health"]
+        assert sorted(path for path in paths if path.startswith("/system/")) == [
+            "/system/dashboard",
+            "/system/health",
+            "/system/metrics",
+        ]
 
 
 class TestDashboardRuntimeReconciliation:

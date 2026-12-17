@@ -133,15 +133,31 @@ class TestGatewayOpenApiSpec:
         assert headers["X-RateLimit-Remaining"]["schema"]["minimum"] == 0
 
     def test_component_responses_not_attached_per_operation(self) -> None:
-        """不逐操作挂组件级响应引用（OD-5——60 个受保护操作逐一改写收益低且扰动既有对账用例）."""
+        """操作级 responses 不以 $ref 指向 components.responses（OD-7 修订：网关错误响应以 YAML 锚点别名逐操作内联挂载，
+        加载后即为内联对象，仍满足本断言）."""
         refs = list(_iter_operation_responses(_spec()))
         attached = [ref for ref in refs if ref.startswith("#/components/responses/")]
         assert not attached, f"组件级响应不应逐操作挂引用: {attached}"
 
-    def test_existing_error_response_schema_untouched(self) -> None:
-        """既有 ErrorResponse（required: [detail]）保持不动——被约 30 处既有操作引用并被 RBAC 契约测试硬锁."""
-        schemas = _spec()["components"]["schemas"]
-        assert "detail" in schemas["ErrorResponse"]["required"]
+    def test_legacy_error_response_retired_and_domain_error_everywhere(self) -> None:
+        """ErrorResponse 退役（Story 7-6 OD-7）：schema 不存在且全部操作的 4xx/5xx JSON 体均引用 DomainErrorResponse."""
+        spec = _spec()
+        schemas = spec["components"]["schemas"]
+        assert "ErrorResponse" not in schemas
+        assert set(schemas["DomainErrorResponse"]["required"]) == {"error", "request_id"}
+        for path_item in spec["paths"].values():
+            for method in ("get", "put", "post", "delete", "patch"):
+                op = path_item.get(method)
+                if not isinstance(op, dict):
+                    continue
+                for code, resp in op.get("responses", {}).items():
+                    if code == "default" or not str(code).isdigit() or int(code) < 400:
+                        continue
+                    content = resp.get("content", {})
+                    if "application/json" in content:
+                        assert content["application/json"]["schema"] == {"$ref": "#/components/schemas/DomainErrorResponse"}, (
+                            f"{method} {code} 错误体须引用 DomainErrorResponse"
+                        )
 
 
 class TestDomainErrorBodyConformsSchema:

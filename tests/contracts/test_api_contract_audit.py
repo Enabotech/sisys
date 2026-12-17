@@ -81,13 +81,11 @@ class TestAuditOpenAPISpec:
 
         assert "AuditLogResponse" in schemas
         audit_schema = schemas["AuditLogResponse"]
-        required = audit_schema.get("required", [])
-        assert "log_id" in required
-        assert "timestamp" in required
-        assert "actor" in required
-        assert "action_type" in required
-        assert "target_resource" in required
-        assert "checksum" in required
+        # Story 7-6：required 集合对齐运行时 Pydantic 模型（audit.py 仅 log_id 必填，其余字段可空）
+        assert audit_schema.get("required", []) == ["log_id"]
+        properties = audit_schema.get("properties", {})
+        for field in ("log_id", "timestamp", "actor", "action_type", "target_resource", "checksum"):
+            assert field in properties, f"AuditLogResponse 缺少字段 {field}"
 
     def test_audit_log_list_response_schema_exists(self) -> None:
         """验证 AuditLogListResponse schema 存在"""

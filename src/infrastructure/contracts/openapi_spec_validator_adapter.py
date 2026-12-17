@@ -16,6 +16,8 @@ import asyncio
 from collections.abc import Hashable, Mapping
 from typing import Any, cast
 
+from referencing.exceptions import Unresolvable
+
 from src.domain.exceptions import ConfigurationError, ValidationError
 from src.domain.ports.openapi_spec_validator import OpenApiSpecValidatorPort
 from src.domain.value_objects.api_contract import (
@@ -56,9 +58,9 @@ class OpenApiSpecValidatorAdapter(OpenApiSpecValidatorPort):
         if openapi_version != SUPPORTED_OPENAPI_VERSION:
             issues.append(f"/openapi: 版本须为 {SUPPORTED_OPENAPI_VERSION}，实际 {openapi_version!r}")
         validator = self._build_validator(document)
-        issues.extend(self._format_errors(validator.schema_validator.iter_errors(document)))
+        issues.extend(self._format_errors(self._collect(self._iter_schema_errors, validator, document)))
         if not issues:
-            issues.extend(self._format_errors(self._consume_root(validator)))
+            issues.extend(self._format_errors(self._collect(self._consume_root, validator)))
         return SpecValidationResult(
             is_valid=not issues,
             issues=tuple(issues[:MAX_VALIDATION_ISSUES]),
@@ -76,11 +78,22 @@ class OpenApiSpecValidatorAdapter(OpenApiSpecValidatorPort):
         return OpenAPIV31SpecValidator(cast(Mapping[Hashable, Any], document))
 
     @staticmethod
+    def _iter_schema_errors(validator: Any, document: Mapping[str, Any]) -> Any:
+        return validator.schema_validator.iter_errors(document)
+
+    @staticmethod
     def _consume_root(validator: Any) -> list[Any]:
+        return list(validator.root_validator(validator.schema_path))
+
+    @staticmethod
+    def _collect(stage: Any, validator: Any, document: Mapping[str, Any] | None = None) -> list[Any]:
+        """执行单阶段校验并兜底 ``referencing`` 悬空引用与畸形节点异常（报告态）。"""
         try:
-            return list(validator.root_validator(validator.schema_path))
+            return list(stage(validator, document) if document is not None else stage(validator))
+        except Unresolvable as exc:
+            return [_RootFailure(f"/: 悬空或不可解析的 $ref（{exc}）"[:256])]
         except (AttributeError, TypeError, KeyError) as exc:
-            return [_RootFailure(f"/: 根校验无法完成（{type(exc).__name__}）")]
+            return [_RootFailure(f"/: 校验阶段无法完成（{type(exc).__name__}）")]
 
     @staticmethod
     def _format_errors(errors: Any) -> list[str]:

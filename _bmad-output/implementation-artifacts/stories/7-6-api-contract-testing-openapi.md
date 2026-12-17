@@ -671,10 +671,10 @@
 | 🟡 变异 | ① 把「响应非空→可空」误归为 `NON_BREAKING`、把「请求可空→非空」误归为 `NON_BREAKING`、把「`security` 列表新增 OR 备选方案」误归为 `BREAKING` → 确认红；② 移除深度上限或改单侧判环跳过首层差异 / 把 `additionalProperties` schema 对象坍缩为 `true` / 以分支数增减而非语言包含判定联合型变 → 确认红；③ 把 `OPERATION_REMOVED` 的弃用降级判定反转为恒降级 → 确认红；④ 立即还原确认绿 |
 | 🔄 重构 | 收敛归级判定为表驱动、补齐类型注解与中文 docstring，运行 `ruff` + `mypy` |
 
-- [ ] Subtask 1.1: 🔴 红 — 编写值对象与兼容性引擎单测并运行确认失败
-- [ ] Subtask 1.2: 🟢 绿 — 实现值对象与 `OpenApiCompatibilityService`
-- [ ] Subtask 1.3: 🟡 变异 — 对归级（含型变与安全蕴含）、有界性与双侧判环执行突变注入-还原验证
-- [ ] Subtask 1.4: 🔄 重构 — 优化代码并通过 `ruff` + `mypy`
+- [x] Subtask 1.1: 🔴 红 — 编写值对象与兼容性引擎单测并运行确认失败
+- [x] Subtask 1.2: 🟢 绿 — 实现值对象与 `OpenApiCompatibilityService`
+- [x] Subtask 1.3: 🟡 变异 — 对归级（含型变与安全蕴含）、有界性与双侧判环执行突变注入-还原验证
+- [x] Subtask 1.4: 🔄 重构 — 优化代码并通过 `ruff` + `mypy`
 
 #### TDD 循环 B：`OpenApiSpecLinter`（L1–L8）
 
@@ -685,8 +685,8 @@
 | 🟡 变异 | 关闭 L1 判定 / 放行 `ErrorResponse` 引用 / 漏判 L3 `required: true` / 放行外部 `https://` `$ref` → 逐项确认红 → 还原绿 |
 | 🔄 重构 | 规则表驱动、统一问题文案，运行 `ruff` + `mypy` |
 
-- [ ] Subtask 1.5: 🔴 红 — 编写 linter 单测并运行确认失败
-- [ ] Subtask 1.6: 🟢 绿 + 🟡 变异 — 实现 linter 并执行规则突变实证
+- [x] Subtask 1.5: 🔴 红 — 编写 linter 单测并运行确认失败
+- [x] Subtask 1.6: 🟢 绿 + 🟡 变异 — 实现 linter 并执行规则突变实证
 
 #### TDD 循环 C：`SAPProtocolVersionError` 与 R1 基础端口契约
 
@@ -697,13 +697,13 @@
 | 🟡 变异 | 把 463 改到 `gateway` 段 / 删除 `_CLASS_TO_SUBDOMAIN` 登记 / 把 HTTP 映射改为 500 → `test_error_code_uniqueness.py` / `test_code_ranges.py` / `test_exception_handlers.py` 逐项红 → 还原绿 |
 | 🔄 重构 | 统一 `__all__`，运行 `ruff` + `mypy` + `lint-imports` |
 
-- [ ] Subtask 1.7: 🔴 红 — 编写 463 异常测试与 R1 端口契约单测并运行确认失败
-- [ ] Subtask 1.8: 🟢 绿 + 🟡 变异 + 🔄 重构 — 实现异常与两个 R1 端口，完成编码/映射突变实证并验证 `src/domain` 零外部依赖与新增领域文件覆盖率 ≥95%
+- [x] Subtask 1.7: 🔴 红 — 编写 463 异常测试与 R1 端口契约单测并运行确认失败
+- [x] Subtask 1.8: 🟢 绿 + 🟡 变异 + 🔄 重构 — 实现异常与两个 R1 端口，完成编码/映射突变实证并验证 `src/domain` 零外部依赖与新增领域文件覆盖率 ≥95%
 
 **完成标准/Definition of Done:**
-- [ ] 值对象、兼容性引擎（30 类）、linter、`SAPProtocolVersionError` 与两个 R1 端口全部实现
-- [ ] 领域层零外部依赖通过 `lint-imports` 与 `test_hexagonal_architecture_constraints.py`
-- [ ] 新增领域文件行覆盖率 ≥95%，关键分支 100%
+- [x] 值对象、兼容性引擎（30 类）、linter、`SAPProtocolVersionError` 与两个 R1 端口全部实现
+- [x] 领域层零外部依赖通过 `lint-imports` 与 `test_hexagonal_architecture_constraints.py`
+- [x] 新增领域文件行覆盖率 ≥95%，关键分支 100%
 
 ---
 
@@ -725,9 +725,9 @@
 | 🟡 变异 | 去掉体量守卫 / 去掉 `copy.deepcopy` / 改用单错 `validate()`（仅返回 1 条而非多条）/ 放行 `3.0.3` / 去掉两阶段熔断触发 `AttributeError` → 逐项红 → 还原绿 |
 | 🔄 重构 | 统一异常包装与 docstring，运行 `ruff` + `mypy` |
 
-- [ ] Subtask 2.1: 🔴 红 — 编写加载器与校验适配器单测并运行确认失败
-- [ ] Subtask 2.2: 🟢 绿 — 实现 R3 加载器与校验适配器
-- [ ] Subtask 2.3: 🟡 变异 — 对体量/编码/锚点解耦/两阶段容错与版本强制执行突变实证
+- [x] Subtask 2.1: 🔴 红 — 编写加载器与校验适配器单测并运行确认失败
+- [x] Subtask 2.2: 🟢 绿 — 实现 R3 加载器与校验适配器
+- [x] Subtask 2.3: 🟡 变异 — 对体量/编码/锚点解耦/两阶段容错与版本强制执行突变实证
 
 #### TDD 循环 B：R1 装配工厂、依赖组迁移与组合根注册
 
@@ -738,14 +738,14 @@
 | 🟡 变异 | 把工厂参数改名 `r`（违反 `resolver` 契约）→ `resolve` 抛 `TypeError` → 红；改 `lifetime` 为 `SCOPED` / 改 `owner` → 端口契约测试红 → 还原绿 |
 | 🔄 重构 | 运行 `ruff` + `mypy` + `lint-imports`，`W-01` / `W-02` 转绿 |
 
-- [ ] Subtask 2.4: 🔴 红 — 确认端口契约 `W-01`/`W-02` 红并编写两个 R1 装配工厂单测
-- [ ] Subtask 2.5: 🟢 绿 — 实现 R1 装配工厂、组合根注册与依赖组迁移
-- [ ] Subtask 2.6: 🟡 变异 + 🔄 重构 — 工厂契约突变实证，端口契约测试 `W-01`/`W-02` 转绿
+- [x] Subtask 2.4: 🔴 红 — 确认端口契约 `W-01`/`W-02` 红并编写两个 R1 装配工厂单测
+- [x] Subtask 2.5: 🟢 绿 — 实现 R1 装配工厂、组合根注册与依赖组迁移
+- [x] Subtask 2.6: 🟡 变异 + 🔄 重构 — 工厂契约突变实证，端口契约测试 `W-01`/`W-02` 转绿
 
 **完成标准/Definition of Done:**
-- [ ] 加载器、校验适配器与两个 R1 工厂全部实现，两个 R1 端口可经 `resolve()` 解析
-- [ ] `poetry run pytest tests/unit/infrastructure/contracts/ tests/unit/infrastructure/config/test_api_contract_wiring.py tests/contracts/test_port_contract_api_contract.py -v` 全绿
-- [ ] `git diff poetry.lock` 仅含预期 `groups` 变化
+- [x] 加载器、校验适配器与两个 R1 工厂全部实现，两个 R1 端口可经 `resolve()` 解析
+- [x] `poetry run pytest tests/unit/infrastructure/contracts/ tests/unit/infrastructure/config/test_api_contract_wiring.py tests/contracts/test_port_contract_api_contract.py -v` 全绿
+- [x] `git diff poetry.lock` 仅含预期 `groups` 变化
 
 ---
 
@@ -762,14 +762,14 @@
 | 🟡 变异 | 把零基线分支改为 `is_compatible=True` / `window` 守卫上界改为 3 / 聚合时只取第一个基线 → 逐项红 → 还原绿 |
 | 🔄 重构 | 统一 DTO 命名与 docstring，`W-03` 转绿，运行 `ruff` + `mypy` + `lint-imports` |
 
-- [ ] Subtask 3.1: 🔴 红 — 编写应用服务单测并红补端口契约 `W-03`
-- [ ] Subtask 3.2: 🟢 绿 — 实现 R2 端口、应用服务、工厂与组合根注册
-- [ ] Subtask 3.3: 🟡 变异 — 对报告聚合、零基线与窗口守卫执行突变实证
-- [ ] Subtask 3.4: 🔄 重构 — 优化代码，端口契约测试 `W-03` 转绿
+- [x] Subtask 3.1: 🔴 红 — 编写应用服务单测并红补端口契约 `W-03`
+- [x] Subtask 3.2: 🟢 绿 — 实现 R2 端口、应用服务、工厂与组合根注册
+- [x] Subtask 3.3: 🟡 变异 — 对报告聚合、零基线与窗口守卫执行突变实证
+- [x] Subtask 3.4: 🔄 重构 — 优化代码，端口契约测试 `W-03` 转绿
 
 **完成标准/Definition of Done:**
-- [ ] `resolve("api_contract_service")` 可达，运行态内省持有两个 R1 端口
-- [ ] 应用层新增文件覆盖率 ≥90%，`src/application` 零 `infrastructure` 依赖
+- [x] `resolve("api_contract_service")` 可达，运行态内省持有两个 R1 端口
+- [x] 应用层新增文件覆盖率 ≥90%，`src/application` 零 `infrastructure` 依赖
 
 ---
 
@@ -794,9 +794,9 @@
 | 🟡 变异 | 在内存副本（`copy.deepcopy`）逐一注入：`nullable: true`、双前缀路径、`ErrorResponse` 引用、缺 `operationId`、白名单外的 `x-implemented: false` 操作 → 门禁逐项红 → 还原绿 |
 | 🔄 重构 | 运行 `poetry run openapi-spec-validator docs/api/openapi.yaml docs/api/openapi-embedding.yaml` |
 
-- [ ] Subtask 4.1: 🔴 红 — 确认 AC-1 门禁红并落档治理前基线
-- [ ] Subtask 4.2: 🟢 绿 — 纯净度修复（`nullable`、双前缀、路径模板、误引 schema）
-- [ ] Subtask 4.3: 🟢 绿 — 拆分嵌入微服务规范、删除死契约、标注待实现白名单
+- [x] Subtask 4.1: 🔴 红 — 确认 AC-1 门禁红并落档治理前基线
+- [x] Subtask 4.2: 🟢 绿 — 纯净度修复（`nullable`、双前缀、路径模板、误引 schema）
+- [x] Subtask 4.3: 🟢 绿 — 拆分嵌入微服务规范、删除死契约、标注待实现白名单
 
 #### TDD 循环 B：补齐 28 个零契约操作、schema 漂移对齐、`operationId` 全量与错误响应治理
 
@@ -807,15 +807,15 @@
 | 🟡 变异 | 删除任一新增操作 / 把任一 `operationId` 改为重复或蛇形 / 把任一 4xx 响应体引用改回 `ErrorResponse` / 去掉某非豁免操作的 403 或 429 / 给任一 4xx 去掉 `content`（含待实现操作）/ 给 `metrics` 声明 JSON 500 / 保留 `x-implemented: true` / 给 `DictionaryEntryCreate` 加 `additionalProperties: false` → 门禁逐项红 → 还原绿 |
 | 🔄 重构 | 同步既有纯静态 API 契约测试（清单见「全仓回归面清单」——含 `test_api_contract_accessibility.py:382` `OAuth2→Bearer`、`test_api_contract_audit.py`、`test_api_contract_rest_api.py:116`、`test_api_contract_health_dashboard.py:291`、`test_api_contract_document_version.py` 删 6 个死契约测试并保留 4 个版本查询测试去掉 `:122-123` 必填断言；同时校验运行时与静态的测试在 Task 5.6 随运行时对齐一并转绿） |
 
-- [ ] Subtask 4.4: 🟢 绿 — 补齐 28 个零契约操作并对齐 21 个 schema 漂移与全量 `operationId`
-- [ ] Subtask 4.5: 🟢 绿 — 错误响应治理（`ErrorResponse` 退役 + 按 `GatewayRouteTable` 逐操作挂载）与安全方案 / 静态 `tags` 对齐
-- [ ] Subtask 4.6: 🟡 变异 — 逐类注入纯净度与结构违规样本，确认门禁判别力
-- [ ] Subtask 4.7: 🔄 重构 — 同步既有纯静态契约测试，冻结治理后计数常量（精确 71 路径 / 83 操作）
+- [x] Subtask 4.4: 🟢 绿 — 补齐 28 个零契约操作并对齐 21 个 schema 漂移与全量 `operationId`
+- [x] Subtask 4.5: 🟢 绿 — 错误响应治理（`ErrorResponse` 退役 + 按 `GatewayRouteTable` 逐操作挂载）与安全方案 / 静态 `tags` 对齐
+- [x] Subtask 4.6: 🟡 变异 — 逐类注入纯净度与结构违规样本，确认门禁判别力
+- [x] Subtask 4.7: 🔄 重构 — 同步既有纯静态契约测试，冻结治理后计数常量（精确 71 路径 / 83 操作）
 
 **完成标准/Definition of Done:**
-- [ ] `tests/contracts/test_api_contract_openapi_conformance.py` 全绿
-- [ ] 既有 16 个 `test_api_contract_*.py` **全部**零回归（纯静态 7 个：`audit` / `equilibrium` / `layered_retrieval` / `rbac` / `relevance_evaluation` / `summary` / `api_gateway`；运行时耦合 9 个的既有断言均为「存在性」风格[`len(security) > 0`、`"200" in responses`]，不在 Task 4 改动域内；`test_api_contract_embedding.py` 仅做行为型断言[真实 200/503/422 符合静态 schema]，运行时声明断言归 Task 5.4）；`_openapi_reconcile.py` 与 conformance 自检的加载函数返回前 `copy.deepcopy`（PyYAML 别名为同一 dict，原地改 4xx 块会跨 70 操作串扰）
-- [ ] `openapi-spec-validator` 对两份规范退出码 0
+- [x] `tests/contracts/test_api_contract_openapi_conformance.py` 全绿
+- [x] 既有 16 个 `test_api_contract_*.py` **全部**零回归（纯静态 7 个：`audit` / `equilibrium` / `layered_retrieval` / `rbac` / `relevance_evaluation` / `summary` / `api_gateway`；运行时耦合 9 个的既有断言均为「存在性」风格[`len(security) > 0`、`"200" in responses`]，不在 Task 4 改动域内；`test_api_contract_embedding.py` 仅做行为型断言[真实 200/503/422 符合静态 schema]，运行时声明断言归 Task 5.4）；`_openapi_reconcile.py` 与 conformance 自检的加载函数返回前 `copy.deepcopy`（PyYAML 别名为同一 dict，原地改 4xx 块会跨 70 操作串扰）
+- [x] `openapi-spec-validator` 对两份规范退出码 0
 
 ---
 
@@ -1535,6 +1535,9 @@
 - [x] SDD+TDD 融合开发要求、R1–R4 端口清单与方法契约、30 类变更归级表、L1–L8、领域 `GatewayRouteTable` 驱动错误响应策略、异常契约、API/CLI 契约、链路接线断言清单、治理表（OD-1~OD-12 + 留项核对 + 五维校验 + 范围边界 + 回归面 + 文档同步 + 33 场景 BDD 规划）定义完成
 - [x] 状态设置为 `ready-for-dev`
 - [x] **Dev Story Task 0（2026-12-17）**：冻结常量落位 `tests/contracts/test_api_contract_openapi_conformance.py`（72 运行时 + 11 待实现 `operationId` 全表、5 透传、`S(op)` 32 非空项、Negative 防漏网 9 模型）与 `tests/contracts/_schemathesis_runtime.py`（16 项排除集逐项附原因、14+3 必然 2xx 基线、慢操作控例、Negative 四桶初版）；全部契约/端口/验收红阶段骨架（10 契约 + 1 端口 + 1 feature + 1 步骤文件，224 用例可收集零错误，红阶段 66 失败 / 6 通过）；共享归一化对账器 `_openapi_reconcile.py`（签名树白名单 / 等价归一 / 环占位 / 19 类自检样本）；Schemathesis 持久传输 + 全量快照 7 步逆序 teardown；探针五项结论落档「调试日志引用」；`deferred-work.md` 10 条承接注记 + 7-6 节启动注记；三份架构文档同步（`architecture.md` / `interface-design.md` CRLF 保持、`sisys-uni-exception-design.md` 纯 LF 保持）；`openapi-spec-validator` 对规范本体仍通过；mypy / ruff 零告警
+- [x] **Dev Story Task 1（2026-12-17）**：`src/domain/value_objects/api_contract.py`（30 类 `ApiChangeKind` + 7 值对象 + 12 常量 + `parse_api_version`）、`src/domain/services/openapi_compatibility.py`（30 类归级引擎：请求逆变 / 响应协变 / 安全布尔蕴含 / `additionalProperties` 三值格 / 非空联合语言包含 / 双侧 `$ref` 判环 / 深度 64 / 报告 1000）、`src/domain/services/openapi_spec_linter.py`（L1–L8 + `pending_operations`）、`src/domain/exceptions/sap_exceptions.py::SAPProtocolVersionError`（463，四项清单齐备）、`src/domain/ports/openapi_spec_{loader,validator}.py`；单测 311 用例全绿、10 个突变体击杀、新增领域文件分支覆盖率 96%~100%；实施补正：`login` / `refreshToken` 的 401 纳入 `S(op)`（32 个非空项）；`⊤(true)` 子类型语义与 σ 空核心方向经白盒用例勘正
+- [x] **Dev Story Task 2+3（2026-12-17）**：R3 `src/infrastructure/contracts/`（`YamlOpenApiSpecLoader` 递归结构拷贝解除锚点共享——实测 `copy.deepcopy` 的 memo 语义会保留 YAML 别名同一性，故事「deepcopy 解除锚点」口径据此修正；`OpenApiSpecValidatorAdapter` 两阶段容错 + 悬空 `$ref`（`referencing.PointerToNowhere`）报告态兜底）、`src/infrastructure/config/api_contract.py` 三工厂、组合根注册三端口（W-01/W-02/W-03 转绿）、R2 `src/application/ports/api_contract.py` + `services/api_contract_service.py`；`openapi-spec-validator` 迁入主依赖组（lock 仅 5 包 `groups` 变化）；`stubs/jsonschema/__init__.pyi` 增补 `Draft202012Validator.validate`
+- [x] **Dev Story Task 4（2026-12-18）**：`docs/api/openapi.yaml` 以运行时为结构真源、静态手写描述保留的一次性治理脚本重生成（71 路径 / 83 操作 / 126 schema；41 处 `nullable` 清零、3 条双前缀、畸形模板修正、`/security/integrity/verify` 误引修正、嵌入微服务拆分至 `docs/api/openapi-embedding.yaml`、死契约删除、11 项 `x-implemented: false` 白名单、单一 `Bearer` + 5 透传 `security: []`、27 个零契约操作补齐（含 3 个 multipart 规范名）、全部 83 个 operationId 冻结、错误响应以 `x-response-templates` 六锚点逐操作别名挂载（6 锚点 / 491 别名）、`ErrorResponse` 退役、静态先行形态（角色模型 DB 列宽上限 / `older_than_days` / `depth` / INT4 / `offset` / 7 处 `format: uuid` / `ToolVersionResponse.status` 四态 / 3 个可选请求体 `anyOf [$ref, null]` / `LogoutRequest` 组件））；12 个既有契约测试同步（`document_version` 删 6 个死契约测试、`embedding` 重组为 `TestEmbeddingContract`[W-07]）；AC-1 门禁 54/54 全绿、R2 `check_spec` 双规范零问题、6 类磁盘变异全部检出且字节级还原
 
 ### 文件清单 File List
 

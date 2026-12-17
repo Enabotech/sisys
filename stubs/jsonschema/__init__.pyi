@@ -5,6 +5,7 @@
 - Story 4.3 端口实现：Draft7Validator 实例化 + iter_errors() / validate() + ValidationError
 - Story 7-3 网关契约测试：Draft202012Validator 实例化（带 registry 解析 OpenAPI 文档内 $ref）
   + iter_errors() / is_valid()
+- Story 7-6 嵌入微服务契约测试：Draft202012Validator.validate()（带 registry 的文档内 $ref 解析）
 """
 
 from typing import Any, Iterable
@@ -22,6 +23,10 @@ class Draft202012Validator:
 
     def is_valid(self, instance: Any) -> bool:
         """判断 instance 是否符合 schema（不抛错形态）"""
+        ...
+
+    def validate(self, instance: Any) -> None:
+        """校验 instance，不符合时抛 ValidationError（Story 7-6 嵌入契约真实响应校验）"""
         ...
 
 class Draft7Validator:

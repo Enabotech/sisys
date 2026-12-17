@@ -1,0 +1,170 @@
+# sisys 嵌入微服务 OpenAPI 3.1 契约（独立进程 embedding_api_server.py，Story 7-6 自主规范拆分）
+# 不走主应用 ExceptionHandlers：错误响应为 FastAPI 原生 {detail} 形态；以 enforce_domain_error=False 通过纯净度门禁。
+openapi: "3.1.0"
+info:
+  title: sisys Embedding API
+  description: |
+    文本嵌入编码微服务（Dense 1024 维 + Sparse 词汇权重），独立进程运行，不走主应用网关与统一错误体；
+    错误响应为 FastAPI 原生 `{detail}` 形态。契约由 `tests/contracts/test_api_contract_embedding.py` 以真实 `TestClient` 响应校验。
+  version: "2.0.0"
+  contact:
+    name: sisys Team
+servers:
+- url: http://localhost:8000
+  description: 嵌入微服务本地地址
+paths:
+  /health:
+    get:
+      tags:
+      - embedding
+      operationId: getEmbeddingHealth
+      summary: 健康检查
+      description: 返回模型加载状态和设备信息；模型未加载或初始化失败时返回 503（`detail` 为健康状态对象）
+      responses:
+        "200":
+          description: 模型正常
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmbeddingHealthResponse'
+        "503":
+          description: 模型未加载或初始化失败（`detail` 为健康状态对象，FastAPI 原生包装）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmbeddingHealthErrorResponse'
+  /v1/embeddings:
+    post:
+      tags:
+      - embedding
+      operationId: createEmbeddings
+      summary: 文本嵌入编码
+      description: Dense 编码（1024维） + Sparse 编码（词汇权重）按需返回
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmbedRequest'
+      responses:
+        "200":
+          description: 编码成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmbedResponse'
+        "422":
+          description: 请求参数校验失败（FastAPI 原生校验错误体）
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - detail
+                properties:
+                  detail:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - loc
+                      - msg
+                      - type
+                      properties:
+                        loc:
+                          type: array
+                          items:
+                            type:
+                            - string
+                            - integer
+                        msg:
+                          type: string
+                        type:
+                          type: string
+        "503":
+          description: 模型未加载（`detail` 为字符串，FastAPI 原生包装）
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - detail
+                properties:
+                  detail:
+                    type: string
+components:
+  schemas:
+    EmbedRequest:
+      type: object
+      required:
+      - texts
+      properties:
+        texts:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: 待编码文本列表
+        return_sparse:
+          type: boolean
+          default: false
+          description: 是否返回稀疏词汇权重
+    EmbedResponse:
+      type: object
+      required:
+      - dense
+      properties:
+        dense:
+          type: array
+          items:
+            type: array
+            items:
+              type: number
+          description: Dense 向量列表（每项 1024 维 float）
+        sparse:
+          type:
+          - array
+          - "null"
+          items:
+            type: object
+            required:
+            - indices
+            - values
+            properties:
+              indices:
+                type: array
+                items:
+                  type: integer
+              values:
+                type: array
+                items:
+                  type: number
+          description: Sparse 向量列表（仅 return_sparse=true 时有值）
+    EmbeddingHealthResponse:
+      type: object
+      required:
+      - status
+      - model
+      - device
+      properties:
+        status:
+          type: string
+          description: 健康状态（ok / loading / unavailable）
+        model:
+          type: string
+          description: 已加载模型名称
+        device:
+          type: string
+          description: 推理设备
+        error:
+          type:
+          - string
+          - "null"
+          description: 加载错误信息（正常时为 null）
+    EmbeddingHealthErrorResponse:
+      type: object
+      required:
+      - detail
+      properties:
+        detail:
+          $ref: '#/components/schemas/EmbeddingHealthResponse'

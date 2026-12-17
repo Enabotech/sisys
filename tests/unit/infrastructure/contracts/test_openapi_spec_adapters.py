@@ -324,14 +324,29 @@ class TestValidatorTwoStageGuard:
     """两阶段容错白盒：根校验阶段对畸形节点抛 ``TypeError`` / ``AttributeError`` / ``KeyError`` 时返回占位错误而非崩溃。"""
 
     def test_consume_root_catches_malformed_node(self, validator: Any) -> None:
-        """``schema: "bad"`` 的文档在根阶段抛 ``TypeError`` → ``_consume_root`` 返回占位错误。"""
+        """``schema: "bad"`` 的文档在根阶段抛 ``TypeError`` → ``_collect`` 兜底返回占位错误。"""
         document = copy.deepcopy(_SPEC)
         document["paths"]["/a"]["get"]["responses"]["200"] = {
             "description": "ok",
             "content": {"application/json": {"schema": "bad"}},
         }
         stage_one = validator._build_validator(document)
-        root_errors = validator._consume_root(stage_one)
-        assert root_errors and all(str(item).startswith("/: 根校验无法完成") for item in root_errors)
+        root_errors = validator._collect(validator._consume_root, stage_one)
+        assert root_errors and all(str(item).startswith("/: 校验阶段无法完成") for item in root_errors)
         result = _run(validator.validate(document))
         assert result.is_valid is False
+
+
+class TestValidatorDanglingRefIsReported:
+    """悬空 ``$ref``（``referencing`` 抛 ``PointerToNowhere``）须以报告态返回问题而非抛异常。"""
+
+    def test_dangling_ref_reported_as_issue(self, validator: Any) -> None:
+        """``$ref`` 指向不存在的组件 → ``is_valid=False`` 且问题文案含指针路径。"""
+        document = copy.deepcopy(_SPEC)
+        document["paths"]["/a"]["get"]["responses"]["404"] = {
+            "description": "x",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ghost"}}},
+        }
+        result = _run(validator.validate(document))
+        assert result.is_valid is False
+        assert any("/components/schemas/Ghost" in issue for issue in result.issues)

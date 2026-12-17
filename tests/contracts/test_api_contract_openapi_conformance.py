@@ -40,7 +40,7 @@ _EMBEDDING_SPEC_PATH = _REPO_ROOT / "docs" / "api" / "openapi-embedding.yaml"
 # =============================================================================
 _EXPECTED_PATH_COUNT = 71
 _EXPECTED_OPERATION_COUNT = 83
-_EXPECTED_SCHEMA_COUNT = 137
+_EXPECTED_SCHEMA_COUNT = 126
 _EXPECTED_EMBEDDING_PATH_COUNT = 2
 _EXPECTED_EMBEDDING_OPERATION_COUNT = 2
 
@@ -150,8 +150,8 @@ _PASSTHROUGH_OPERATION_IDS: frozenset[str] = frozenset(
 
 # 运行时 extra 非 forbid 的请求模型——新建/对齐 schema 时禁止 additionalProperties: false
 _NO_ADDITIONAL_PROPERTIES_FALSE_SCHEMAS: tuple[str, ...] = (
-    "ArchiveRequest",
     "AssignPermissionRequest",
+    "AuditArchiveRequest",
     "CreateRoleRequest",
     "DictionaryEntryCreate",
     "DictionaryEntryUpdate",
@@ -240,6 +240,32 @@ _OPERATION_SPECIFIC_STATUSES: dict[str, frozenset[int]] = {
     "uploadDocument": frozenset(),
     "uploadDocumentsBatch": frozenset(),
     "verifySecurityIntegrity": frozenset(),
+    "archiveAuditLogs": frozenset(),
+    "createDictionarySnapshot": frozenset(),
+    "getAccessibilityPreferences": frozenset(),
+    "getAccessibilityTokens": frozenset(),
+    "getCrawlerTask": frozenset({503}),
+    "getCurrentUser": frozenset(),
+    "getPlanTrace": frozenset(),
+    "getSystemDashboard": frozenset(),
+    "getSystemHealth": frozenset(),
+    "listArchiveEntries": frozenset(),
+    "listArchiveEntriesByPlan": frozenset(),
+    "listCheckpoints": frozenset(),
+    "listDictionaryEntries": frozenset(),
+    "listDictionarySnapshots": frozenset(),
+    "listRoles": frozenset(),
+    "logout": frozenset(),
+    "queryBlmChainTrace": frozenset(),
+    "refreshDictionary": frozenset(),
+    "resetAccessibilityPreferences": frozenset(),
+    "revokeRolePermission": frozenset({404}),
+    "runArchiveStalenessCheck": frozenset(),
+    "searchAuditLogs": frozenset(),
+    "updateAccessibilityPreferences": frozenset(),
+    "validateAccessibilityContrast": frozenset(),
+    "validateAccessibilityHtml": frozenset(),
+    "verifyAuditIntegrity": frozenset(),
 }
 
 
@@ -558,22 +584,22 @@ class TestStaticSpecPurity:
         l7 = _minimal_spec(
             paths={"/a": {"get": _ok_op("a", ref="#/components/schemas/Missing")}},
         )
-        assert any(i.startswith("L7 dangling-ref") for i in linter.lint(l7)), "L7 应拦截悬空 $ref"
+        assert any(i.startswith("L7 dangling-ref") for i in linter.lint(l7, enforce_domain_error=False)), "L7 应拦截悬空 $ref"
         l7b = _minimal_spec(
             paths={"/a": {"get": _ok_op("a", ref="https://example.com/x.yaml#/A")}},
             components={"schemas": {"DomainErrorResponse": {"type": "object"}}},
         )
-        assert any(i.startswith("L7 dangling-ref") for i in linter.lint(l7b)), "L7 应拒绝外部 $ref"
+        assert any(i.startswith("L7 dangling-ref") for i in linter.lint(l7b, enforce_domain_error=False)), "L7 应拒绝外部 $ref"
         l7c = _minimal_spec(
             paths={"/a": {"get": _ok_op("a", ref="#/components/schemas/A~1B")}},
             components={"schemas": {"DomainErrorResponse": {"type": "object"}, "A/B": {"type": "object"}}},
         )
-        assert linter.lint(l7c) == (), "L7 应按 RFC 6901 解码 ~1"
+        assert linter.lint(l7c, enforce_domain_error=False) == (), "L7 应按 RFC 6901 解码 ~1"
         l7d = _minimal_spec(
             paths={"/a": {"get": _ok_op("a", ref="#/components/schemas/K~0T")}},
             components={"schemas": {"DomainErrorResponse": {"type": "object"}, "K~T": {"type": "object"}}},
         )
-        assert linter.lint(l7d) == (), "L7 应按 RFC 6901 解码 ~0"
+        assert linter.lint(l7d, enforce_domain_error=False) == (), "L7 应按 RFC 6901 解码 ~0"
         l7e_op_b = {
             "operationId": "b",
             "summary": "s",
@@ -586,7 +612,7 @@ class TestStaticSpecPurity:
                 "/b": {"get": l7e_op_b},
             }
         )
-        assert linter.lint(l7e) == (), "L7 应支持数组下标与转义段"
+        assert linter.lint(l7e, enforce_domain_error=False) == (), "L7 应支持数组下标与转义段"
 
         l8 = _minimal_spec(paths={"/a": {"get": {"operationId": "a", "responses": {"200": {"description": "ok"}}}}})
         assert any(i.startswith("L8 no-doc") for i in linter.lint(l8)), "L8 应拦截无文档操作"
@@ -868,7 +894,8 @@ class TestStaticFormAlignment:
         """IntegrityVerifyRequest.log_ids 对齐运行时可空形态（list[str] | None）。"""
         log_ids = main_spec["components"]["schemas"]["IntegrityVerifyRequest"]["properties"]["log_ids"]
         assert log_ids["type"] == ["array", "null"]
-        assert log_ids["items"] == {"type": "string", "format": "uuid"}
+        assert log_ids["items"] == {"type": "string"}
+        assert log_ids["maxItems"] == 200
         _, _, op = _operation_by_id(main_spec, "verifyAuditIntegrity")
         assert op["requestBody"]["content"]["application/json"]["schema"] == {
             "$ref": "#/components/schemas/IntegrityVerifyRequest"
@@ -911,7 +938,7 @@ class TestStaticFormAlignment:
         assign = schemas["AssignPermissionRequest"]["properties"]["permissions"]
         assert assign["maxItems"] == 100
         assert assign["items"] == {"type": "string", "minLength": 1, "maxLength": 50}
-        assert schemas["AssignPermissionRequest"]["required"] == ["permissions"]
+        assert schemas["AssignPermissionRequest"]["required"] == ["role_id", "permissions"]
 
     def test_role_permission_path_template_corrected(self, main_spec: dict[str, Any]) -> None:
         """畸形模板修正为 /roles/{role_id}/permissions/{permission} 且旧键消失。"""
@@ -1001,7 +1028,7 @@ class TestStaticFormAlignment:
         _, _, trace = _operation_by_id(main_spec, "getPlanTrace")
         depth = next(p for p in trace["parameters"] if p["name"] == "depth")["schema"]
         assert depth["minimum"] == 1 and depth["maximum"] == 4 and depth["default"] == 4
-        archive_request = main_spec["components"]["schemas"]["ArchiveRequest"]["properties"]["older_than_days"]
+        archive_request = main_spec["components"]["schemas"]["AuditArchiveRequest"]["properties"]["older_than_days"]
         assert archive_request["minimum"] == 1 and archive_request["maximum"] == 36500 and archive_request["default"] == 30
         update_entry = main_spec["components"]["schemas"]["DictionaryEntryUpdate"]["properties"]
         assert update_entry["version"]["maximum"] == 2_147_483_646 and update_entry["version"]["minimum"] == 1

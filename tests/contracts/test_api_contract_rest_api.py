@@ -111,23 +111,30 @@ class TestRestApiOpenAPISpec:
             assert path in paths, f"Path {path} not found in OpenAPI spec"
 
     def test_documents_get_dead_contract_removed(self) -> None:
-        """验证 /documents GET 死契约已删除（无实现契约即死契约——单漂移修正）。"""
+        """验证 /documents GET 死契约已删除；Story 7-6 补齐的 POST /documents 为运行时真实操作（仅 GET 不存在）。"""
         paths = _spec().get("paths", {})
-        assert "/documents" not in paths, "/documents GET 死契约应删除（OD-5 契约治理）"
+        documents = paths.get("/documents", {})
+        assert "get" not in documents, "/documents GET 死契约应删除（OD-5 契约治理）"
+        assert documents["post"]["operationId"] == "uploadDocument"
 
     def test_health_embedding_contract_preserved(self) -> None:
-        """验证既有 /health（embedding server 契约）原样保留不改名。"""
-        paths = _spec().get("paths", {})
-        assert "/health" in paths, "/health 为 embedding 契约（test_api_contract_embedding 消费方）应保留"
+        """验证 /health（embedding server 契约）随 Story 7-6 OD-10 移入独立嵌入规范 ``docs/api/openapi-embedding.yaml``。"""
+        import yaml as _yaml
 
-    def test_protected_paths_require_oauth2(self) -> None:
-        """验证受保护 path 全部声明 OAuth2 security（新增+修正 13 path×method）。"""
+        paths = _spec().get("paths", {})
+        assert "/health" not in paths, "/health 属嵌入微服务（独立进程），应移出主规范"
+        with open("docs/api/openapi-embedding.yaml", encoding="utf-8") as handle:
+            embedding = _yaml.safe_load(handle)
+        assert "/health" in embedding["paths"] and "/v1/embeddings" in embedding["paths"]
+
+    def test_protected_paths_require_bearer(self) -> None:
+        """验证受保护 path 全部声明单一 Bearer security（Story 7-6：占位 OAuth2 方案退役）。"""
         paths = _spec().get("paths", {})
         for path, method in _PROTECTED_PATHS:
             operation = paths.get(path, {}).get(method)
             assert operation is not None, f"{method.upper()} {path} 缺失"
             security = operation.get("security", [])
-            assert any("OAuth2" in scheme for scheme in security), f"{method.upper()} {path} 应声明 OAuth2 security"
+            assert security == [{"Bearer": []}], f"{method.upper()} {path} 应声明单一 Bearer security"
 
     def test_exempt_endpoints_declare_empty_security(self) -> None:
         """验证设计豁免端点（login/health）显式 security: []（防豁免面漂移——R6）。"""

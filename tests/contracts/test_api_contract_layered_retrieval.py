@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 import yaml
-from openapi_spec_validator import validate_spec
+from openapi_spec_validator import validate
 
 
 def load_openapi_spec() -> dict[str, Any]:
@@ -24,16 +24,16 @@ def load_openapi_spec() -> dict[str, Any]:
 def test_openapi_spec_is_valid() -> None:
     """OpenAPI 3.1 规范语法正确"""
     spec = load_openapi_spec()
-    validate_spec(cast(Any, spec))  # openapi_spec_validator 类型标注不完整
+    validate(cast(Any, spec))
 
 
 class TestLayeredRetrievalPathsInContract:
     """分层检索 API 路径在契约中定义"""
 
-    LAYERED_PATH = "/api/v1/search/layered"
+    LAYERED_PATH = "/search/layered"
 
     def test_layered_search_path_exists(self) -> None:
-        """POST /api/v1/search/layered 路径存在"""
+        """POST /search/layered 路径存在（servers[0].url 已含 /api/v1，路径键不带前缀）"""
         spec = load_openapi_spec()
         assert self.LAYERED_PATH in spec["paths"]
         path_item = spec["paths"][self.LAYERED_PATH]
