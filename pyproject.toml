@@ -76,6 +76,7 @@ pdfplumber = "^0.11.0"
 tinytag = "^2.2.1"
 ffmpeg-python = "^0.2.0"
 reportlab = "^4.5.1"  # PDF 渲染（Story 6-5b——自 test 组迁入主依赖组，src 面首次消费）
+openapi-spec-validator = "^0.7.2"  # OpenAPI 3.1 结构校验（Story 7-6——R3 适配器 src 面首次消费，自 dev 组迁入主依赖组）
 
 # OCR
 rapidocr = "3.9.2"
@@ -138,7 +139,6 @@ freezegun = "^1.5.1"
 
 # SDD 工具链
 schemathesis = "^3.19.0"  # API 契约测试
-openapi-spec-validator = "^0.7.2"  # OpenAPI 验证
 jsonschema = "^4.19.0"  # JSON Schema 验证
 safety = "^3.7.0"
 types-requests = "^2.32.4.20260107"

@@ -4005,6 +4005,51 @@ def bootstrap() -> None:
         tags=("accessibility", "wcag", "application"),
     )
 
+    # === Story 7-6: API 契约测试（OpenAPI 3.1）端口注册（R1 → R2）===
+    # 两个 R1 基础端口屏蔽「YAML/JSON 文件解析」与「OpenAPI 3.1 结构校验」技术细节；
+    # 工厂以函数对象引用登记（幂等），参数名 resolver 匹配 Resolver._instantiate 契约。
+    from src.application.ports.api_contract import ApiContractServicePort
+    from src.domain.ports.openapi_spec_loader import OpenApiSpecLoaderPort
+    from src.domain.ports.openapi_spec_validator import OpenApiSpecValidatorPort
+    from src.infrastructure.config.api_contract import (
+        build_api_contract_service,
+        build_openapi_spec_loader,
+        build_openapi_spec_validator,
+    )
+
+    register_port(
+        name="openapi_spec_loader",
+        version="v1.0.0",
+        interface=OpenApiSpecLoaderPort,
+        impl=build_openapi_spec_loader,
+        module="src.infrastructure.contracts.yaml_spec_loader",
+        lifetime=Lifetime.SINGLETON,
+        owner="interfaces-contract",
+        tags=("api-contract", "openapi", "file-io"),
+    )
+    register_port(
+        name="openapi_spec_validator",
+        version="v1.0.0",
+        interface=OpenApiSpecValidatorPort,
+        impl=build_openapi_spec_validator,
+        module="src.infrastructure.contracts.openapi_spec_validator_adapter",
+        lifetime=Lifetime.SINGLETON,
+        owner="interfaces-contract",
+        tags=("api-contract", "openapi", "validation"),
+    )
+    # R2 契约服务端口（组合注入两个 R1 端口与两个领域服务；HTTP 契约由领域兼容性引擎承载，
+    # 不进入 ContractGate 的 Python Protocol 语义）
+    register_port(
+        name="api_contract_service",
+        version="v1.0.0",
+        interface=ApiContractServicePort,
+        impl=build_api_contract_service,
+        module="src.application.services.api_contract_service",
+        lifetime=Lifetime.SINGLETON,
+        owner="interfaces-contract",
+        tags=("api-contract", "openapi", "application"),
+    )
+
     # === 事件处理器注册（register_handlers）===
     # 所有事件处理器端口注册完成后，统一调用注册方法——同步 handler
     # （register_handlers 方法，event_listener 端口注入 InMemoryEventListener）

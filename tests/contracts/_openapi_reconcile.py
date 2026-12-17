@@ -17,11 +17,10 @@ Author: SISYS Team
 
 from __future__ import annotations
 
-import copy
 import os
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import unquote, urlsplit
 
 import yaml
@@ -52,9 +51,18 @@ NULLABLE_KEY = "nullable"
 CYCLE_KEY = "$cycle"
 
 
+def unshare(node: Any) -> Any:
+    """递归结构拷贝：每个节点独立新建，彻底解除 YAML 锚点别名的共享引用（``deepcopy`` 的 memo 会保留同一性）。"""
+    if isinstance(node, Mapping):
+        return {key: unshare(value) for key, value in node.items()}
+    if isinstance(node, list):
+        return [unshare(item) for item in node]
+    return node
+
+
 def load_static_spec(path: Path = MAIN_SPEC_PATH) -> dict[str, Any]:
-    """加载静态规范并 deepcopy 解除 YAML 锚点共享引用。"""
-    return copy.deepcopy(yaml.safe_load(path.read_text(encoding="utf-8")))
+    """加载静态规范并解除锚点共享引用（各节点独立）。"""
+    return cast(dict[str, Any], unshare(yaml.safe_load(path.read_text(encoding="utf-8"))))
 
 
 def load_runtime_spec() -> dict[str, Any]:
@@ -63,7 +71,7 @@ def load_runtime_spec() -> dict[str, Any]:
         os.environ["JWT_SECRET_KEY"] = "sisys-openapi-reconcile-test-secret-min-32-chars"  # pragma: allowlist secret
     from src.entrypoints.api_app import create_app
 
-    return copy.deepcopy(create_app().openapi())
+    return cast(dict[str, Any], unshare(create_app().openapi()))
 
 
 def server_path(document: Mapping[str, Any]) -> str:

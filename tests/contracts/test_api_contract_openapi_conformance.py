@@ -244,9 +244,10 @@ _OPERATION_SPECIFIC_STATUSES: dict[str, frozenset[int]] = {
 
 
 def _load_spec(path: Path) -> dict[str, Any]:
-    """加载 YAML 规范并 deepcopy 解除锚点共享引用（加载后字典结构为唯一判据）。"""
-    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return copy.deepcopy(loaded)
+    """加载 YAML 规范并解除锚点共享引用（各节点独立；加载后字典结构为唯一判据）。"""
+    from tests.contracts._openapi_reconcile import unshare
+
+    return cast(dict[str, Any], unshare(yaml.safe_load(path.read_text(encoding="utf-8"))))
 
 
 def _load_linter() -> Any:
