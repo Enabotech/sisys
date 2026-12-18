@@ -216,11 +216,15 @@ def fresh_peer() -> str:
 
 
 class _WrappedASGI:
-    """拦截 lifespan 握手并为 ``http`` 作用域注入 ``scope['client']`` 的 ASGI 包装。"""
+    """拦截 lifespan 握手并为 ``http`` 作用域注入 ``scope['client']`` 的 ASGI 包装。
 
-    def __init__(self, inner: Any, peer_ip: str) -> None:
+    指定 ``peer_header`` 时按请求头取对端 IP（缺省回退 ``peer_ip``）——并发用例各用独立对端 IP 共用单 portal。
+    """
+
+    def __init__(self, inner: Any, peer_ip: str, peer_header: bytes | None = None) -> None:
         self._inner = inner
         self._peer = peer_ip
+        self._peer_header = peer_header
 
     async def __call__(self, scope: MutableMapping[str, Any], receive: Callable[[], Any], send: Callable[[Any], Any]) -> None:
         if scope.get("type") == "lifespan":
@@ -232,13 +236,16 @@ class _WrappedASGI:
                     await send({"type": "lifespan.shutdown.complete"})
                     return
         if scope.get("type") == "http":
-            scope["client"] = (self._peer, 50000)
+            peer = self._peer
+            if self._peer_header is not None:
+                peer = next((value.decode() for name, value in scope.get("headers") or [] if name == self._peer_header), peer)
+            scope["client"] = (peer, 50000)
         await self._inner(scope, receive, send)
 
 
-def no_lifespan_asgi(app: Any, peer_ip: str) -> _WrappedASGI:
+def no_lifespan_asgi(app: Any, peer_ip: str, *, peer_header: bytes | None = None) -> _WrappedASGI:
     """包装真实应用（非 ``FastAPI`` 实例，规避 ``fixups.fast_api`` 破坏 OAS 3.1）。"""
-    return _WrappedASGI(app, peer_ip)
+    return _WrappedASGI(app, peer_ip, peer_header)
 
 
 class PersistentASGITransport(RequestsTransport):
@@ -266,6 +273,11 @@ class PersistentASGITransport(RequestsTransport):
     def portal(self) -> Any:
         """暴露 portal 以便在存活期关闭新建连接池。"""
         return getattr(self._client, "portal", None)
+
+    @property
+    def client(self) -> TestClient:
+        """夹具级唯一 ``StarletteTestClient``（单 portal；线程安全地并发发起请求）。"""
+        return self._client
 
     def send(
         self,
@@ -644,7 +656,7 @@ class ContractRuntime:
 
     def request(self, method: str, path: str, **kwargs: Any) -> Any:
         """经夹具级 TestClient（单 portal）发起真实请求（``path`` 为 ``/api/v1`` 起始的有效路径）。"""
-        return self.transport._client.request(method, path, **kwargs)
+        return self.transport.client.request(method, path, **kwargs)
 
 
 @contextmanager
@@ -653,8 +665,13 @@ def contract_runtime(
     with_temp_database: bool = False,
     rate_limits: dict[str, str] | None = None,
     metrics_networks: str | None = None,
+    peer_header: bytes | None = None,
 ) -> Iterator[ContractRuntime]:
-    """契约运行态夹具：环境注入 → [临时库 + alembic] → Resolver 快照 → 真实应用 → 持久传输 → 7 步逆序 teardown。"""
+    """契约运行态夹具：环境注入 → [临时库 + alembic] → Resolver 快照 → 真实应用 → 持久传输 → 7 步逆序 teardown。
+
+    ``peer_header``：给定请求头名时，对端 IP 取自该请求头（缺省回退夹具对端 IP）——并发用例各用独立
+    ``fresh_peer()`` 经同一 portal 发请求（限流按 IP 分桶）。
+    """
     import pytest
 
     mp = pytest.MonkeyPatch()
@@ -674,7 +691,7 @@ def contract_runtime(
             alembic_upgrade(database)
         snapshot = stash_resolver()
         app = build_contract_app()
-        transport = PersistentASGITransport(no_lifespan_asgi(app, peer_ip))
+        transport = PersistentASGITransport(no_lifespan_asgi(app, peer_ip, peer_header=peer_header))
         transport.start()
         yield ContractRuntime(app=app, transport=transport, peer_ip=peer_ip, database=database, snapshot=snapshot)
     finally:

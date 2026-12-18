@@ -77,8 +77,8 @@ def build_app(resolve: Callable[[str], Any]) -> typer.Typer:
 
     @app.command("compat")
     def compat_cmd(
-        current: str = typer.Option(_DEFAULT_SPEC, "--current", help="当前 OpenAPI 规范文件路径"),
-        baselines_dir: str = typer.Option(_DEFAULT_BASELINES_DIR, "--baselines-dir", help="基线目录（openapi-v*.yaml）"),
+        spec: str = typer.Option(_DEFAULT_SPEC, "--spec", help="当前 OpenAPI 规范文件路径"),
+        baselines: str = typer.Option(_DEFAULT_BASELINES_DIR, "--baselines", help="基线目录（openapi-v*.yaml）"),
         window: int = typer.Option(2, "--window", help="基线窗口（1–2：对最近 N 个基线逐对 diff；越界拒绝执行）"),
         yes: _params.YesOption = False,
         cost_budget: _params.CostBudgetOption = None,
@@ -91,8 +91,8 @@ def build_app(resolve: Callable[[str], Any]) -> typer.Typer:
         _exit(
             contract_controller.run_compat(
                 resolve,
-                current=current,
-                baselines_dir=baselines_dir,
+                spec=spec,
+                baselines=baselines,
                 window=window,
                 yes=yes,
                 cost_budget=cost_budget,

@@ -229,7 +229,7 @@ class TestContractCommandGroup:
             (
                 ["compat", "--dry-run"],
                 "contract compat",
-                {"current": _SPEC_PATH, "baselines_dir": "docs/api/baselines", "window": 2},
+                {"spec": _SPEC_PATH, "baselines": "docs/api/baselines", "window": 2},
             ),
             (
                 ["diff", "--current", "a.yaml", "--baseline", "b.yaml", "--dry-run"],
@@ -383,21 +383,38 @@ class TestInputGuards:
         [
             (["check", "--spec", ""], "spec"),
             (["check", "--spec", "a\x00b"], "spec"),
-            (["compat", "--current", ""], "current"),
-            (["compat", "--baselines-dir", "x\x00"], "baselines_dir"),
+            (["compat", "--spec", ""], "spec"),
+            (["compat", "--baselines", "x\x00"], "baselines"),
             (["diff", "--current", "", "--baseline", "b.yaml"], "current"),
             (["diff", "--current", "a.yaml", "--baseline", "bad\x00"], "baseline"),
         ],
-        ids=["check-empty", "check-nul", "compat-current-empty", "compat-dir-nul", "diff-current-empty", "diff-baseline-nul"],
+        ids=["check-empty", "check-nul", "compat-spec-empty", "compat-dir-nul", "diff-current-empty", "diff-baseline-nul"],
     )
     def test_invalid_paths_are_rejected_before_resolve(self, argv: list[str], field: str) -> None:
+        """真实执行面（``real_runner``）先拦截空 / NUL 路径 → 201，且先于任何端口解析。"""
         resolve = _resolver(_FakeContractService())
-        result = CliRunner().invoke(create_cli_app(resolve), ["contract", *argv, "--dry-run"])
+        result = CliRunner().invoke(create_cli_app(resolve), ["contract", *argv])
         assert result.exit_code == 1
         assert isinstance(result.exception, ValidationError)
         assert result.exception.code == "EXCEPTION_201"
         assert result.exception.context.get("field") == field
         assert resolve.resolved == []
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["compat", "--dry-run", "--window", "0"],
+            ["check", "--dry-run", "--spec", ""],
+            ["diff", "--dry-run", "--current", "", "--baseline", "b.yaml"],
+        ],
+    )
+    def test_dry_run_precedes_path_and_window_validation(self, argv: list[str]) -> None:
+        """``--dry-run`` 零磁盘 IO：先于窗口校验与路径守卫短路（越界窗口 / 空路径仍退出 0 且零 resolve）。"""
+        resolve = _resolver(_FakeContractService())
+        result = CliRunner().invoke(create_cli_app(resolve), ["contract", *argv, "--format", "json"])
+        assert result.exit_code == 0, result.output
+        assert resolve.resolved == []
+        assert json.loads(result.output)["port"] == "api_contract_service"
 
     def test_shared_yes_cost_budget_guard(self) -> None:
         """共享守卫：``--yes`` 缺 ``--cost-budget`` 拒（201）；提供后 ``--dry-run`` 通过."""

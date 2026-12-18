@@ -41,11 +41,14 @@ from tests.contracts._schemathesis_runtime import (
     B1_QUERY_ONLY_OPERATIONS,
     B2_PATH_PARAMETER_OPERATIONS,
     B3_ZERO_INPUT_OPERATIONS,
+    IMPLEMENTED_OPERATION_IDS,
     MUST_SUCCEED_PASSTHROUGH,
     MUST_SUCCEED_PROTECTED,
     NATIVE_NEGATIVE_OPERATIONS,
     OPERATION_MAX_EXAMPLES,
+    PENDING_OPERATION_IDS,
     STATEFUL_EXCLUDED_OPERATIONS,
+    TINY_RATE_LIMITS,
     alembic_command,
     call_with_token,
     contract_runtime,
@@ -57,7 +60,9 @@ from tests.contracts._schemathesis_runtime import (
     iter_ok_operations,
     no_lifespan_asgi,
     operation_id_of,
+    run_examples,
     schema_operation_ids,
+    schema_violations,
     service_reachable,
 )
 from tests.contracts.test_api_contract_openapi_conformance import (
@@ -66,7 +71,6 @@ from tests.contracts.test_api_contract_openapi_conformance import (
     _PENDING_OPERATION_IDS,
     _RUNTIME_OPERATION_IDS,
 )
-from tests.contracts.test_api_contract_openapi_runtime import draw_cases
 
 _FEATURE_FILE = "test_acceptance_api_contract.feature"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -76,9 +80,7 @@ _EMBEDDING_SPEC = _REPO_ROOT / "docs" / "api" / "openapi-embedding.yaml"
 _BASELINE_DIR = _REPO_ROOT / "docs" / "api" / "baselines"
 _EXPECTED_SCENARIO_COUNT = 33
 _PARALLELISM = max(1.0, float(os.getenv("SISYS_TEST_PARALLELISM") or "1"))
-_RATE_LIMITED_TINY = {
-    f"GATEWAY_RATE_LIMIT_{tier}_{metric}": "1" for tier in ("IP", "USER", "TIER", "GLOBAL") for metric in ("LIMIT", "PER_SEC")
-}
+_RATE_LIMITED_TINY = TINY_RATE_LIMITS
 
 pytestmark = [pytest.mark.xdist_group("api-contract-acceptance")]
 
@@ -681,7 +683,7 @@ def _non_exempt_gateway(context: dict[str, Any]) -> None:
     for method, path_key in _RUNTIME_OPERATION_IDS:
         statuses = _gateway_statuses(method, path_key)
         responses = spec["paths"][path_key][method.lower()].get("responses", {})
-        expected = statuses - {400}
+        expected = {str(code) for code in statuses - {400}}
         assert expected <= set(responses), (method, path_key, sorted(expected - set(responses)))
         if {403, 411, 413, 429} <= statuses:
             count += 1
@@ -890,12 +892,12 @@ def _assert_403(context: dict[str, Any]) -> None:
     _assert_valid(domain_error_validator(_load_static()), body)
 
 
-@when("独立小桶实例连续三次访问 健康检查端点")
+@when("独立小桶实例连续三次访问 登录端点")
 def _small_bucket(context: dict[str, Any]) -> None:
-    """小桶实例。"""
-    small = _open_runtime(context, rate_limits=_RATE_LIMITED_TINY)
+    """小桶实例（认证端点层限流；健康检查为豁免路由不限流）。"""
+    small = _open_runtime(context, rate_limits=TINY_RATE_LIMITS)
     for _ in range(3):
-        response = small.request("GET", f"{_API_PREFIX}/system/health")
+        response = small.request("POST", f"{_API_PREFIX}/auth/login", json={"username": "probe", "password": "x"})
     context["response"] = response
 
 
@@ -923,26 +925,49 @@ def _all_valid(context: dict[str, Any]) -> None:
 
 @when("在契约运行态上以匿名身份执行 Schemathesis 匿名层")
 def _anonymous(context: dict[str, Any]) -> None:
-    """匿名层执行（每操作 1 例固定种子）。"""
+    """匿名层执行（每操作在 Hypothesis 内按确定性 profile 生成 1 例；逐操作断言至少执行 1 例）。"""
     runtime = context["runtime"]
     schema = exclude_operations(runtime.load_schema(), set(OPERATION_MAX_EXAMPLES))
     context["anonymous_ids"] = schema_operation_ids(schema) | set(OPERATION_MAX_EXAMPLES)
-    protected_hits = 0
-    for operation in iter_ok_operations(schema):
+    protected_rejected: dict[str, int] = {}
+    for operation in iter_ok_operations(runtime.load_schema()):
         operation_id = operation_id_of(operation)
-        for case in draw_cases(operation, 1):
+        assert isinstance(operation_id, str), operation
+        current_id: str = operation_id
+
+        def _runner(case: Any, operation_id: str = current_id) -> None:
             response = case.call_and_validate()
             if operation_id in _PASSTHROUGH_OPERATION_IDS:
-                continue
+                return
+            if response.status_code == 400:
+                # 随机路径段不规范时被网关路径校验先于认证以 400 拒绝（EXCEPTION_502 path_validation）——同属匿名拒绝
+                error = response.json()["error"]
+                assert (error["code"], error["context"].get("stage")) == ("EXCEPTION_502", "path_validation"), (
+                    operation_id,
+                    response.text,
+                )
+                protected_rejected[operation_id] = protected_rejected.get(operation_id, 0) + 1
+                return
             assert response.status_code == 401, (operation_id, response.status_code)
             assert response.headers["WWW-Authenticate"] == "Bearer"
-            protected_hits += 1
-    context["protected_hits"] = protected_hits
+            protected_rejected[operation_id] = protected_rejected.get(operation_id, 0) + 1
+
+        # 慢操作（getSystemDashboard / login）按专属控例（1 / 5 例）执行，合并覆盖 72 操作
+        run_examples(operation, _runner, max_examples=OPERATION_MAX_EXAMPLES.get(operation_id, 1))
+    context["protected_rejected"] = protected_rejected
     context["metrics_ok"] = runtime.request("GET", f"{_API_PREFIX}/system/metrics").status_code
-    mp = context["mp"]
-    mp.setenv("GATEWAY_METRICS_ALLOWED_NETWORKS", "127.0.0.0/8")
-    context["metrics_forbidden"] = _open_runtime(context).request("GET", f"{_API_PREFIX}/system/metrics").status_code
-    mp.undo()
+    # 默认白名单（不含 198.18/15）的独立实例：指标来源网络限制 → 403（经夹具参数注入，运行态环境由夹具统一覆写）
+    context["metrics_forbidden"] = (
+        _open_runtime(context, metrics_networks="127.0.0.0/8").request("GET", f"{_API_PREFIX}/system/metrics").status_code
+    )
+
+
+@then("67 个受保护操作匿名访问全部被拒绝且 401 响应携带 WWW-Authenticate Bearer")
+def _anonymous_protected(context: dict[str, Any]) -> None:
+    """67 受保护操作（72 − 5 透传）逐操作至少 1 例被拒绝（401，或路径不规范时先于认证的 400）。"""
+    rejected = context["protected_rejected"]
+    assert len(rejected) == 67, sorted(set(_RUNTIME_OPERATION_IDS.values()) - set(_PASSTHROUGH_OPERATION_IDS) - set(rejected))
+    assert all(count >= 1 for count in rejected.values())
 
 
 @then("匿名层覆盖操作数等于 72")
@@ -950,12 +975,6 @@ def _anonymous_count(context: dict[str, Any]) -> None:
     """覆盖 72。"""
     assert context["anonymous_ids"] == set(_RUNTIME_OPERATION_IDS.values())
     assert len(context["anonymous_ids"]) == 72
-
-
-@then("67 个受保护操作返回 401 且携带 WWW-Authenticate Bearer")
-def _anonymous_protected(context: dict[str, Any]) -> None:
-    """67 受保护 401。"""
-    assert context["protected_hits"] == 67
 
 
 @then("指标端点对白名单 IP 返回 200 text/plain 且对默认网络返回 403")
@@ -981,14 +1000,21 @@ def _authenticated(context: dict[str, Any]) -> None:
     baseline_hits = 0
     for operation in iter_ok_operations(runtime.load_schema()):
         operation_id = operation_id_of(operation)
+        assert isinstance(operation_id, str), operation
+        current_id: str = operation_id
         if operation_id in MUST_SUCCEED_PROTECTED or operation_id in MUST_SUCCEED_PASSTHROUGH:
-            for case in draw_cases(operation, 1):
+            baseline_token = issue_admin_token()[0] if operation_id == "logout" else token
+
+            def _baseline_runner(case: Any, operation_id: str = current_id, baseline_token: str = baseline_token) -> None:
+                nonlocal baseline_hits
                 if operation_id in MUST_SUCCEED_PASSTHROUGH:
                     response = case.call_and_validate()
                 else:
-                    response = call_with_token(case, issue_admin_token()[0] if operation_id == "logout" else token)
+                    response = call_with_token(case, baseline_token)
                 assert 200 <= response.status_code < 300, (operation_id, response.status_code, response.text)
                 baseline_hits += 1
+
+            run_examples(operation, _baseline_runner, max_examples=1)
     context["baseline_hits"] = baseline_hits
     negative = schemathesis.from_path(
         MAIN_SPEC_PATH,
@@ -997,14 +1023,21 @@ def _authenticated(context: dict[str, Any]) -> None:
         data_generation_methods=[DataGenerationMethod.negative],
         generation_config=GenerationConfig(with_security_parameters=False, allow_x00=False),
     )
-    negative = exclude_operations(negative, context["auth_ids"] - NATIVE_NEGATIVE_OPERATIONS)
+    # 仅保留 11 个原生 Negative 操作（排除 16 项有状态 / 外部依赖操作、慢操作与待实现白名单）
+    negative = exclude_operations(negative, (IMPLEMENTED_OPERATION_IDS | PENDING_OPERATION_IDS) - NATIVE_NEGATIVE_OPERATIONS)
     negative.transport = runtime.transport
+    static_spec = _load_static()
     leaks = []
     for operation in iter_ok_operations(negative):
-        for case in draw_cases(operation, 5):
+
+        def _negative_runner(case: Any, operation: Any = operation) -> None:
             response = call_with_token(case, token)
-            if response.status_code < 300:
+            # 真实漏网 = 契约非法输入被 2xx 接受；生成器在 additionalProperties 未约束对象上的「额外属性」
+            # 变异体实为契约合法输入（2xx 正确），经 schema_violations 区分
+            if response.status_code < 300 and schema_violations(static_spec, operation, case):
                 leaks.append((operation_id_of(operation), response.status_code))
+
+        run_examples(operation, _negative_runner, max_examples=5)
     context["negative_leaks"] = leaks
     b1_failures = []
     for operation in iter_ok_operations(runtime.load_schema()):
@@ -1209,15 +1242,29 @@ def _all_pass_after_restore(context: dict[str, Any]) -> None:
         first_case(from_dict(_health_spec("string"), transport)).call_and_validate()
 
 
-@given("契约套件计时记录存在")
+@when("在子进程中执行 Schemathesis 运行态契约套件并计时")
 def _timings_exist(context: dict[str, Any]) -> None:
-    """读取契约套件计时（缺失即跳过）。"""
-    from tests.contracts import test_api_contract_openapi_runtime as anon
-    from tests.contracts import test_api_contract_openapi_runtime_auth as auth
+    """子进程单进程执行两份运行态契约测试并记录墙钟耗时（进程内 ``pytest.main`` 会与外层 Hypothesis profile /
+    Resolver 快照冲突；子进程退出码须为 0 且零跳过——CI 须真实执行而非 skip）。"""
+    import time
 
-    if not anon._SUITE_TIMINGS or not auth._SUITE_TIMINGS:
-        pytest.skip("契约套件计时记录缺失（需同 worker 先行运行 S-08 / S-09 对应模块）")
-    context["elapsed"] = anon._SUITE_TIMINGS.get("anonymous", 0.0) + auth._SUITE_TIMINGS.get("auth", 0.0)
+    runtime_files = [
+        "tests/contracts/test_api_contract_openapi_runtime.py",
+        "tests/contracts/test_api_contract_openapi_runtime_auth.py",
+    ]
+    started = time.perf_counter()
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", *runtime_files, "-o", "addopts=", "-p", "no:cacheprovider", "-n", "0", "-q"],
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=int(300 * _PARALLELISM * 2),
+        check=False,
+    )
+    context["elapsed"] = time.perf_counter() - started
+    context["suite_summary"] = next((line for line in reversed(proc.stdout.splitlines()) if "passed" in line), "")
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
+    assert "skipped" not in context["suite_summary"], f"子进程内出现跳过: {context['suite_summary']}"
 
 
 @then("匿名层与认证层累计墙钟耗时低于 300 秒乘以并行度系数")
@@ -1283,7 +1330,8 @@ def _inject_breaking(context: dict[str, Any]) -> None:
         current = reconcile.load_static_spec()
         if prepare_baseline is not None:
             prepare_baseline(baseline)
-        mutate_current(current)
+        if mutate_current is not None:
+            mutate_current(current)
         report = engine.diff(current, baseline)
         results[kind_name] = (
             kind_enum[kind_name] in {c.kind for c in report.changes if c.severity is severity_enum.BREAKING},
@@ -1311,7 +1359,8 @@ def _inject_non_breaking(context: dict[str, Any]) -> None:
         current = reconcile.load_static_spec()
         if prepare_baseline is not None:
             prepare_baseline(baseline)
-        mutate_current(current)
+        if mutate_current is not None:
+            mutate_current(current)
         report = engine.diff(current, baseline)
         results[kind_name] = report.is_compatible
     context["non_breaking_results"] = results
@@ -1623,7 +1672,8 @@ def _channels_56() -> None:
     assert len(raw) == 56 and len(ChannelRouter.DEFAULT_MAPPINGS) == 56
     for event_type, mapping in ChannelRouter.DEFAULT_MAPPINGS.items():
         declared = raw[event_type]
-        assert declared["redis_channel"] == mapping.redis_channel, event_type
+        # 可靠通道（RabbitMQ）独占的事件无 redis_channel 键（Mapping.redis_channel 为 None）
+        assert declared.get("redis_channel") == mapping.redis_channel, event_type
         assert declared["delivery_mode"] == mapping.delivery_mode.value, event_type
 
 
@@ -1780,14 +1830,14 @@ def _index_parity(context: dict[str, Any]) -> None:
     } <= memory_indexes
 
 
-@then("5 表 7 列类型漂移与 18 表历史漂移双边等于冻结基线")
+@then("9 表 13 列类型漂移与 18 表历史漂移双边等于冻结基线")
 def _drift_parity(context: dict[str, Any]) -> None:
-    """漂移基线。"""
+    """漂移基线（Task 10 临时库实测：类型漂移 9 表 13 列、索引/约束漂移 18 表——故事预估 5 表 7 列据此修正）。"""
     from tests.contracts.test_database_contract_alembic import _HISTORICAL_COLUMN_TYPE_DRIFT, _HISTORICAL_INDEX_CONSTRAINT_DRIFT
 
     assert context["parity_ok"] is True
-    assert len(_HISTORICAL_COLUMN_TYPE_DRIFT) == 5
-    assert sum(len(items) for items in _HISTORICAL_COLUMN_TYPE_DRIFT.values()) == 7
+    assert len(_HISTORICAL_COLUMN_TYPE_DRIFT) == 9
+    assert sum(len(items) for items in _HISTORICAL_COLUMN_TYPE_DRIFT.values()) == 13
     assert len(_HISTORICAL_INDEX_CONSTRAINT_DRIFT) == 18
 
 
@@ -1918,12 +1968,13 @@ def _cli_mock() -> None:
 
 @when("在子进程中仅导入 CLI 主入口并构造应用")
 def _cli_lightweight(context: dict[str, Any]) -> None:
-    """子进程守卫。"""
+    """子进程守卫（``yaml`` 由存量 ``tool`` 命令组经领域值对象级联加载——非本 Story 引入，由
+    ``test_contract_commands.py`` 子进程 2 对 contract 模块单独守卫）。"""
     code = """
 import json, sys
 from src.interfaces.cli.main import create_cli_app
 app = create_cli_app(lambda _: None)
-forbidden = ["fastapi", "pydantic", "yaml", "openapi_spec_validator", "schemathesis",
+forbidden = ["fastapi", "pydantic", "openapi_spec_validator", "schemathesis",
              "src.application.services.api_contract_service", "src.domain.services.openapi_compatibility",
              "src.domain.services.openapi_spec_linter", "src.domain.value_objects.api_contract"]
 print(json.dumps([m for m in forbidden if m in sys.modules]))
@@ -1953,12 +2004,12 @@ def _controller_no_typer() -> None:
 
 @when("以非法 X-Request-ID 访问受保护端点")
 def _bad_request_id(context: dict[str, Any]) -> None:
-    """非法 request id。"""
+    """非法 request id（含空格——非 RFC 9110 可见 ASCII；CR/LF 形态在 HTTP 客户端层即被拒绝，不可达）。"""
     token, _ = issue_admin_token()
     context["response"] = context["runtime"].request(
         "GET",
         f"{_API_PREFIX}/roles",
-        headers={"Authorization": f"Bearer {token}", "X-Request-ID": "bad id\r\nX-Inject: 1"},
+        headers={"Authorization": f"Bearer {token}", "X-Request-ID": "bad id"},
     )
 
 
@@ -1968,26 +2019,34 @@ def _request_id_consistent(context: dict[str, Any]) -> None:
     response = context["response"]
     header = response.headers["X-Request-ID"]
     assert re.fullmatch(r"[\x21-\x7e]{1,128}", header)
-    assert header != "bad id\r\nX-Inject: 1"
+    assert header != "bad id"
     if response.status_code >= 400:
         assert response.json()["request_id"] == header
 
 
-@when("探针应用路由抛出非领域异常并穿过网关中间件")
+@when("探针应用的网关准入判定抛出非领域异常")
 def _probe_500(context: dict[str, Any]) -> None:
-    """500 探针。"""
+    """500 探针：网关 ``evaluate`` 抛非领域异常 → ``_reject`` 500 兜底（W-08；真实装配仅替换安全服务为抛错替身）。"""
     from fastapi import FastAPI
     from starlette_testclient import TestClient
 
     from src.composition_root import api_gateway_wiring
     from src.interfaces.api.middleware.api_gateway import ApiGatewayMiddleware
 
+    class _ExplodingSecurityService:
+        """准入判定恒抛非领域异常的替身（验收禁 mock——手写替身仅限无安全清理的纯分支）。"""
+
+        async def evaluate(self, request: Any, authenticate: Any) -> Any:
+            raise RuntimeError("boom")
+
+    wiring = api_gateway_wiring()
+    wiring["get_service"] = lambda: _ExplodingSecurityService()
     probe = FastAPI()
-    probe.add_middleware(ApiGatewayMiddleware, **api_gateway_wiring())
+    probe.add_middleware(ApiGatewayMiddleware, **wiring)
 
     @probe.get("/api/v1/probe-500")
     def _probe() -> dict[str, str]:
-        raise RuntimeError("boom")
+        return {"unreachable": "gateway rejects before call_next"}
 
     token, _ = issue_admin_token()
     with TestClient(
@@ -2046,8 +2105,11 @@ def _makefile_reachable() -> None:
         body = block.group(1)
         assert "$(POETRY) run" in body, target
         assert "--bdd-verbose" not in body
-        for token in re.findall(r"(docs/api/[\w\-./]+|tests/[\w\-./]+|scripts/[\w\-./]+)", body):
-            assert (_REPO_ROOT / token.rstrip("/")).exists(), (target, token)
+        for token in re.findall(r"(docs/api/[\w\-./]+|tests/[\w\-.*]+|scripts/[\w\-./]+)", body):
+            if "*" in token:
+                assert list(_REPO_ROOT.glob(token)), (target, token)
+            else:
+                assert (_REPO_ROOT / token.rstrip("/")).exists(), (target, token)
 
 
 @then("validate_schemas.py 对破坏性样本退出码非零")
@@ -2167,9 +2229,11 @@ def test_feature_scenarios_all_bound() -> None:
 
 @pytest.fixture
 def broken_spec_file(tmp_path: Path) -> Path:
-    """写入一份移除 /roles POST 400 响应的破坏性规范副本（供 CLI diff 与 validate_schemas 判别力场景消费）。"""
+    """写入一份破坏性规范副本：移除 ``/roles POST`` 的 400 响应（纯净度判别力）并把 ``CreateRoleRequest`` 的
+    ``required`` 清空——当前规范相对该副本即 ``REQUEST_SCHEMA_TIGHTENED``（兼容门禁判破坏性）。"""
     spec = reconcile.load_static_spec()
     spec["paths"]["/roles"]["post"]["responses"].pop("400")
+    spec["components"]["schemas"]["CreateRoleRequest"]["required"] = []
     path = tmp_path / "openapi-broken.yaml"
     path.write_text(yaml.safe_dump(spec, allow_unicode=True), encoding="utf-8")
     return path

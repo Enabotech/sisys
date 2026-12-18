@@ -254,12 +254,15 @@ def run_check(
     mock: bool,
     fmt: OutputFormat,
 ) -> int:
-    """执行 ``sisys contract check``：结构校验 + 纯净度 lint，``is_valid`` 为假退出 1。"""
-    norm_spec = _validate_path(spec, "spec")
+    """执行 ``sisys contract check``：结构校验 + 纯净度 lint，``is_valid`` 为假退出 1。
+
+    路径守卫（空 / NUL → 201）与文件存在性 / 体量 / 编码校验（R3 加载器）均位于 ``real_runner``——
+    ``--dry-run`` 与 ``--mock`` 零磁盘 IO、零 resolve。
+    """
     ctx = CommandContext(
         command="contract check",
         port_name=PORT_NAME,
-        parameters={"spec": norm_spec, "enforce_domain_error": enforce_domain_error},
+        parameters={"spec": spec, "enforce_domain_error": enforce_domain_error},
         yes=yes,
         cost_budget=_parse_cost_budget(cost_budget),
         session=ensure_session(session),
@@ -269,6 +272,7 @@ def run_check(
     )
 
     def _real_runner(res: Callable[[str], Any]) -> int:
+        norm_spec = _validate_path(spec, "spec")
         service = res(PORT_NAME)
         report = _run_coro(lambda: service.check_spec(norm_spec, enforce_domain_error=enforce_domain_error))
         payload, summary = _check_views(norm_spec, report)
@@ -281,8 +285,8 @@ def run_check(
 def run_compat(
     resolve: Callable[[str], Any],
     *,
-    current: str,
-    baselines_dir: str,
+    spec: str,
+    baselines: str,
     window: int,
     yes: bool,
     cost_budget: str | None,
@@ -291,14 +295,14 @@ def run_compat(
     mock: bool,
     fmt: OutputFormat,
 ) -> int:
-    """执行 ``sisys contract compat``：对窗口内基线逐对 diff，存在破坏性变更退出 1。"""
-    norm_current = _validate_path(current, "current")
-    norm_dir = _validate_path(baselines_dir, "baselines_dir")
-    norm_window = _normalize_window(window)
+    """执行 ``sisys contract compat``：对窗口内基线逐对 diff，存在破坏性变更退出 1。
+
+    路径守卫与窗口校验（``1..MAX_BASELINE_WINDOW`` → 201）位于 ``real_runner``——``--dry-run`` 先于窗口校验。
+    """
     ctx = CommandContext(
         command="contract compat",
         port_name=PORT_NAME,
-        parameters={"current": norm_current, "baselines_dir": norm_dir, "window": norm_window},
+        parameters={"spec": spec, "baselines": baselines, "window": window},
         yes=yes,
         cost_budget=_parse_cost_budget(cost_budget),
         session=ensure_session(session),
@@ -308,9 +312,12 @@ def run_compat(
     )
 
     def _real_runner(res: Callable[[str], Any]) -> int:
+        norm_spec = _validate_path(spec, "spec")
+        norm_baselines = _validate_path(baselines, "baselines")
+        norm_window = _normalize_window(window)
         service = res(PORT_NAME)
-        report = _run_coro(lambda: service.check_compatibility(norm_current, norm_dir, window=norm_window))
-        payload, summary = _compat_views(norm_current, norm_dir, norm_window, report)
+        report = _run_coro(lambda: service.check_compatibility(norm_spec, norm_baselines, window=norm_window))
+        payload, summary = _compat_views(norm_spec, norm_baselines, norm_window, report)
         _render(ctx, payload, summary)
         return 0 if report.is_compatible else 1
 
@@ -330,12 +337,10 @@ def run_diff(
     fmt: OutputFormat,
 ) -> int:
     """执行 ``sisys contract diff``：加载两份文档逐对 diff，存在破坏性变更退出 1。"""
-    norm_current = _validate_path(current, "current")
-    norm_baseline = _validate_path(baseline, "baseline")
     ctx = CommandContext(
         command="contract diff",
         port_name=PORT_NAME,
-        parameters={"current": norm_current, "baseline": norm_baseline},
+        parameters={"current": current, "baseline": baseline},
         yes=yes,
         cost_budget=_parse_cost_budget(cost_budget),
         session=ensure_session(session),
@@ -345,6 +350,8 @@ def run_diff(
     )
 
     def _real_runner(res: Callable[[str], Any]) -> int:
+        norm_current = _validate_path(current, "current")
+        norm_baseline = _validate_path(baseline, "baseline")
         loader = res(LOADER_PORT_NAME)
         current_doc, baseline_doc = _run_coro(lambda: _load_both(loader, norm_current, norm_baseline))
         report = res(PORT_NAME).diff(current_doc, baseline_doc)
