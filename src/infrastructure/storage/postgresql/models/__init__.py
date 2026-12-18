@@ -9,6 +9,7 @@ from src.infrastructure.storage.postgresql.models.accessibility_preference impor
 from src.infrastructure.storage.postgresql.models.archive import ArchiveModel
 from src.infrastructure.storage.postgresql.models.audit import AuditLogModel
 from src.infrastructure.storage.postgresql.models.audit_outbox import AuditOutboxModel
+from src.infrastructure.storage.postgresql.models.brand_template import BrandTemplateModel
 from src.infrastructure.storage.postgresql.models.dead_letter_queue import DeadLetterQueueModel
 from src.infrastructure.storage.postgresql.models.dictionary import (
     DictionaryEntryModel,
@@ -28,6 +29,7 @@ from src.infrastructure.storage.postgresql.models.isolation_switch_log import (
 from src.infrastructure.storage.postgresql.models.login_attempt import LoginAttemptModel
 from src.infrastructure.storage.postgresql.models.memory import (
     MemoryChangeHistoryModel,
+    MemoryGroupMemberModel,
     MemoryMetadataModel,
 )
 from src.infrastructure.storage.postgresql.models.outbox import (
@@ -58,13 +60,12 @@ __all__ = [
     "AuditLogModel",
     "AuditOutboxModel",
     "Base",
+    "BrandTemplateModel",
     "DeadLetterQueueModel",
     "OutboxModel",
     "UserModel",
     "RoleModel",
     "PermissionModel",
-    "AuditLogModel",
-    "AuditOutboxModel",
     "DocumentModel",
     "DocumentVersionSnapshotModel",
     "ErrorCaseModel",
@@ -73,6 +74,7 @@ __all__ = [
     "DictionarySnapshotModel",
     "MemoryMetadataModel",
     "MemoryChangeHistoryModel",
+    "MemoryGroupMemberModel",
     "LoginAttemptModel",
     "ToolChainModel",
     "ToolExecutionModel",

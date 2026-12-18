@@ -457,8 +457,9 @@ class TestLinterRobustness:
     def test_resolvable_list_index_out_of_range_and_non_digit(self, linter: Any) -> None:
         """数组下标越界与非数字下标均判不可解析。"""
         doc = _doc()
-        doc["paths"]["/a/{id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] = {
-            "$ref": "#/paths/~1a~1{id}/get/parameters/5"
+        doc["paths"]["/a/{id}"]["get"]["responses"]["200"] = {
+            "description": "ok",
+            "content": {"application/json": {"schema": {"$ref": "#/paths/~1a~1{id}/get/parameters/5"}}},
         }
         doc["paths"]["/b"] = {"get": _op("b", "B")}
         doc["paths"]["/b"]["get"]["responses"]["200"] = {

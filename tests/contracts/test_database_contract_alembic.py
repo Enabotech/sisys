@@ -34,10 +34,182 @@ _EXPECTED_SCRIPT_COUNT = 22
 _TABLE_WHITELIST: dict[str, str] = {"saga_instance": "原生 SQL 仓储（saga_repository.py），非声明式 ORM——不反向重构"}
 _RUNTIME_NATIVE_TABLES: frozenset[str] = frozenset({"event_store", "idempotency_records"})
 
-# 冻结基线（Task 10.1 实测落档，只减不增）：表 → {(列名, ORM 类型, 迁移类型)}
-_HISTORICAL_COLUMN_TYPE_DRIFT: dict[str, frozenset[tuple[str, str, str]]] = {}
-# 冻结基线（Task 10.1 实测落档，只减不增）：表 → {差异描述}
-_HISTORICAL_INDEX_CONSTRAINT_DRIFT: dict[str, frozenset[str]] = {}
+# 冻结基线（Task 10.1 临时库实测落档，2026-12-18；只减不增——新增漂移即红，清偿后同步收缩基线）：
+# 表 → {(列名, ORM 类型, 迁移类型)}。存量迁移 001–021 禁改（D-5），ORM 侧不反向批量修改（7-6-DF1）。
+_HISTORICAL_COLUMN_TYPE_DRIFT: dict[str, frozenset[tuple[str, str, str]]] = {
+    "audit_log": frozenset({("new_value", "jsonb", "json"), ("old_value", "jsonb", "json")}),
+    "audit_outbox": frozenset({("payload", "jsonb", "json")}),
+    "document_version_snapshots": frozenset({("diff_json", "jsonb", "json")}),
+    "documents": frozenset({("file_size_bytes", "biginteger", "integer"), ("metadata", "jsonb", "json")}),
+    "event_outbox": frozenset({("payload", "jsonb", "json")}),
+    "login_attempts": frozenset({("attempted_at", "datetime", "timestamp without time zone")}),
+    "permissions": frozenset({("created_at", "datetime", "timestamp without time zone")}),
+    "roles": frozenset(
+        {("created_at", "datetime", "timestamp without time zone"), ("updated_at", "datetime", "timestamp without time zone")}
+    ),
+    "users": frozenset(
+        {("created_at", "datetime", "timestamp without time zone"), ("updated_at", "datetime", "timestamp without time zone")}
+    ),
+}
+
+# 冻结基线（Task 10.1 实测落档，只减不增）：表 → (迁移侧独有, ORM 侧独有)。
+# 索引以 "名称(列,列)" 表示；唯一约束 "u:名称(列,列)"（ORM 列级 unique=True 的约束无名称，记为 "u:None(...)"）；
+# CHECK 约束 "c:名称"。新表（memory_*）与本 Story 补声明的 event_outbox 索引零漂移，不得进入本基线。
+_HISTORICAL_INDEX_CONSTRAINT_DRIFT: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "audit_log": (
+        frozenset(
+            {
+                "ix_audit_log_action_type(action_type)",
+                "ix_audit_log_actor(actor)",
+                "ix_audit_log_correction_level(correction_level)",
+                "ix_audit_log_timestamp(timestamp)",
+                "ix_audit_log_timestamp_action_type(timestamp,action_type)",
+                "ix_audit_log_timestamp_actor(timestamp,actor)",
+                "u:audit_log_log_id_key(log_id)",
+            }
+        ),
+        frozenset(
+            {
+                "ix_audit_action_type(action_type)",
+                "ix_audit_actor(actor)",
+                "ix_audit_correction_level(correction_level)",
+                "ix_audit_timestamp(timestamp)",
+                "ix_audit_timestamp_action_type(timestamp,action_type)",
+                "ix_audit_timestamp_actor(timestamp,actor)",
+                "u:None(log_id)",
+            }
+        ),
+    ),
+    "audit_outbox": (
+        frozenset(
+            {
+                "c:ck_audit_outbox_max_retries",
+                "c:ck_audit_outbox_retry_count",
+                "c:ck_audit_outbox_status",
+                "ix_audit_outbox_created_at(created_at)",
+                "ix_audit_outbox_status(status)",
+                "u:audit_outbox_event_id_key(event_id)",
+            }
+        ),
+        frozenset({"c:ck_audit_outbox_retry_count_positive", "c:ck_audit_outbox_status_values", "u:None(event_id)"}),
+    ),
+    "dictionary_snapshots": (frozenset({"u:dictionary_snapshots_version_key(version)"}), frozenset({"u:None(version)"})),
+    "documents": (
+        frozenset({"idx_documents_tenant_created_at(tenant_id,created_at)", "idx_documents_tenant_id(tenant_id)"}),
+        frozenset(
+            {
+                "idx_documents_tenant_filter(tenant_id,parse_status,document_type,uploaded_by)",
+                "ix_documents_tenant_id(tenant_id)",
+            }
+        ),
+    ),
+    "error_cases": (
+        frozenset(
+            {
+                "ix_error_cases_tool(tenant_id,tool_id,last_seen_at)",
+                "u:uq_error_cases_natural_key(tenant_id,tool_id,error_signature)",
+            }
+        ),
+        frozenset({"ix_error_cases_tool(tenant_id,tool_id)", "uq_error_cases_natural_key(tenant_id,tool_id,error_signature)"}),
+    ),
+    "event_outbox": (
+        frozenset(
+            {
+                "c:ck_event_outbox_max_retries",
+                "c:ck_event_outbox_retry_count",
+                "c:ck_event_outbox_status",
+                "u:event_outbox_event_id_key(event_id)",
+            }
+        ),
+        frozenset(
+            {
+                "c:ck_outbox_max_retries_positive",
+                "c:ck_outbox_retry_count_positive",
+                "c:ck_outbox_status_values",
+                "u:None(event_id)",
+            }
+        ),
+    ),
+    "permissions": (
+        frozenset(
+            {"ix_permissions_name(name)", "ix_permissions_resource_action(resource,action)", "u:permissions_name_key(name)"}
+        ),
+        frozenset({"u:None(name)"}),
+    ),
+    "role_permissions": (
+        frozenset({"ix_role_permissions_permission_id(permission_id)", "ix_role_permissions_role_id(role_id)"}),
+        frozenset(),
+    ),
+    "roles": (frozenset({"ix_roles_name(name)", "u:roles_name_key(name)"}), frozenset({"u:None(name)"})),
+    "sandbox_sessions": (
+        frozenset(
+            {
+                "ix_sandbox_sessions_container_id_unique(container_id)",
+                "ix_sandbox_sessions_state_last_activity(state,last_activity_at)",
+                "ix_sandbox_sessions_tenant_state(tenant_id,state)",
+            }
+        ),
+        frozenset(),
+    ),
+    "schema_validation_records": (
+        frozenset(
+            {
+                "ix_schema_validation_records_tenant_tool_time(tenant_id,tool_id,validated_at)",
+                "ix_schema_validation_records_tenant_valid_time(tenant_id,is_valid,validated_at)",
+                "ix_schema_validation_records_violations_gin(violations)",
+            }
+        ),
+        frozenset(
+            {
+                "ix_schema_validation_records_tenant_tool_time(tenant_id,tool_id)",
+                "ix_schema_validation_records_tenant_valid_time(tenant_id,is_valid)",
+            }
+        ),
+    ),
+    "strategic_archives": (
+        frozenset(
+            {
+                "ix_strategic_archives_archive_type(archive_type)",
+                "ix_strategic_archives_archived_at(archived_at)",
+                "ix_strategic_archives_plan_id(plan_id)",
+                "ix_strategic_archives_staleness()",
+                "ix_strategic_archives_valid_from(valid_from)",
+                "ix_strategic_archives_valid_until(valid_until)",
+                "ix_strategic_archives_validity_active(valid_from,valid_until)",
+            }
+        ),
+        frozenset(),
+    ),
+    "tool_chains": (frozenset({"ix_tool_chains_nodes_gin(nodes)"}), frozenset()),
+    "tool_evolution_logs": (
+        frozenset(
+            {
+                "ix_tool_evolution_logs_tool(tenant_id,tool_id,created_at)",
+                "u:uq_tool_evolution_logs_execution(tenant_id,execution_id)",
+            }
+        ),
+        frozenset(
+            {"ix_tool_evolution_logs_tool(tenant_id,tool_id)", "uq_tool_evolution_logs_execution(tenant_id,execution_id)"}
+        ),
+    ),
+    "tool_executions": (frozenset({"ix_tool_executions_terminal_state(tenant_id,state)"}), frozenset()),
+    "tool_versions": (
+        frozenset({"u:uq_tool_versions_tool_version(tool_id,version)"}),
+        frozenset({"uq_tool_versions_tool_version(tool_id,version)"}),
+    ),
+    "user_roles": (frozenset({"ix_user_roles_role_id(role_id)", "ix_user_roles_user_id(user_id)"}), frozenset()),
+    "users": (
+        frozenset(
+            {
+                "ix_users_email(email)",
+                "ix_users_username(username)",
+                "u:users_email_key(email)",
+                "u:users_username_key(username)",
+            }
+        ),
+        frozenset({"u:None(email)", "u:None(username)"}),
+    ),
+}
 
 pytestmark = [pytest.mark.xdist_group("api-contract-database"), pytest.mark.database]
 
@@ -129,17 +301,16 @@ def _orm_columns(tables: Mapping[str, Any]) -> dict[str, dict[str, tuple[bool, s
 
 
 def _migration_indexes(database: str) -> dict[str, set[str]]:
-    """迁移侧非 backing 索引：表 → {"索引名(列,列)"}。"""
+    """迁移侧非 backing 索引（含唯一与非唯一；剔除 PK/UNIQUE/EXCLUSION 约束的 backing index）：表 → {"索引名(列,列)"}。"""
     rows = _fetch_sync(
         database,
-        "SELECT t.relname AS table_name, i.relname AS index_name, "
-        "array_to_string(array_agg(a.attname ORDER BY a.attnum), ',') AS cols "
-        "FROM pg_class t JOIN pg_index i ON i.indrelid = t.oid "
-        "JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(i.indkey) "
-        "JOIN pg_constraint c ON c.conindid = i.indexrelid "
-        "WHERE t.relkind = 'r' AND t.relnamespace = 'public'::regnamespace AND i.indisunique "
+        "SELECT t.relname AS table_name, c.relname AS index_name, "
+        "array_to_string(ARRAY(SELECT a.attname FROM generate_subscripts(i.indkey, 1) k "
+        "JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = i.indkey[k]), ',') AS cols "
+        "FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid JOIN pg_class c ON c.oid = i.indexrelid "
+        "WHERE t.relkind = 'r' AND t.relnamespace = 'public'::regnamespace "
         f"AND {_BACKING_INDEX_FILTER} "
-        "GROUP BY t.relname, i.relname, i.indkey ORDER BY t.relname, i.relname",
+        "ORDER BY t.relname, c.relname",
     )
     result: dict[str, set[str]] = {}
     for row in rows:
@@ -151,33 +322,38 @@ def _migration_constraints(database: str) -> dict[str, set[str]]:
     """迁移侧约束：表 → {"u:约束名(列,列)", "c:约束名"}。"""
     rows = _fetch_sync(
         database,
-        "SELECT t.relname AS table_name, con.contype, con.conname, "
+        "SELECT t.relname AS table_name, con.contype::text AS contype, con.conname, "
         "array_to_string(ARRAY(SELECT a.attname FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) "
-        "JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum ORDER BY k.ord), ',') AS cols, "
-        "pg_get_constraintdef(con.oid) AS definition "
+        "JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum ORDER BY k.ord), ',') AS cols "
         "FROM pg_constraint con JOIN pg_class t ON t.oid = con.conrelid "
         "WHERE t.relkind = 'r' AND t.relnamespace = 'public'::regnamespace AND con.contype IN ('u', 'c', 'x') "
         "ORDER BY t.relname, con.conname",
     )
     result: dict[str, set[str]] = {}
     for row in rows:
-        prefix = {"u": "u", "c": "c", "x": "x"}[row["contype"]]
-        item = f"{prefix}:{row['conname']}({row['cols']})" if row["contype"] != "c" else f"c:{row['conname']}"
+        item = f"c:{row['conname']}" if row["contype"] == "c" else f"u:{row['conname']}({row['cols']})"
         result.setdefault(row["table_name"], set()).add(item)
     return result
 
 
 def _orm_indexes(tables: Mapping[str, Any]) -> dict[str, set[str]]:
-    """ORM 侧唯一索引与唯一约束：表 → {"u:名称(列,列)"}。"""
+    """ORM 侧独立索引（含唯一与非唯一）：表 → {"索引名(列,列)"}。"""
+    result: dict[str, set[str]] = {}
+    for name, table in tables.items():
+        result[name] = {f"{index.name}({','.join(c.name for c in index.columns)})" for index in table.indexes}
+    return result
+
+
+def _orm_constraints(tables: Mapping[str, Any]) -> dict[str, set[str]]:
+    """ORM 侧唯一约束与 CHECK 约束：表 → {"u:名称(列,列)", "c:名称"}。"""
     result: dict[str, set[str]] = {}
     for name, table in tables.items():
         items: set[str] = set()
-        for index in table.indexes:
-            if index.unique:
-                items.add(f"u:{index.name}({','.join(c.name for c in index.columns)})")
         for constraint in table.constraints:
             if isinstance(constraint, sa.UniqueConstraint):
                 items.add(f"u:{constraint.name}({','.join(c.name for c in constraint.columns)})")
+            elif isinstance(constraint, sa.CheckConstraint):
+                items.add(f"c:{constraint.name}")
         result[name] = items
     return result
 
@@ -242,29 +418,29 @@ class TestOrmMigrationParity:
                     type_drift.setdefault(table_name, set()).add((column_name, orm_type, migration_type))
         assert {k: frozenset(v) for k, v in type_drift.items()} == _HISTORICAL_COLUMN_TYPE_DRIFT, type_drift
 
-        migration_unique = _migration_indexes(migrated_database)
-        migration_checks = _migration_constraints(migrated_database)
-        orm_unique = _orm_indexes(tables)
-        drift: dict[str, set[str]] = {}
+        migration_indexes = _migration_indexes(migrated_database)
+        migration_constraints = _migration_constraints(migrated_database)
+        orm_indexes = _orm_indexes(tables)
+        orm_constraints = _orm_constraints(tables)
+        drift: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
         for table_name in common:
-            migration_side = migration_unique.get(table_name, set()) | {
-                item for item in migration_checks.get(table_name, set()) if item.startswith("c:")
-            }
-            orm_side = {item.replace("u:", "u:") for item in orm_unique.get(table_name, set())} | {
-                f"c:{constraint.name}"
-                for constraint in tables[table_name].constraints
-                if isinstance(constraint, sa.CheckConstraint)
-            }
-            if migration_side != orm_side:
-                drift[table_name] = {
-                    f"migration={sorted(migration_side - orm_side)}",
-                    f"orm={sorted(orm_side - migration_side)}",
-                }
-        assert {k: frozenset(v) for k, v in drift.items()} == _HISTORICAL_INDEX_CONSTRAINT_DRIFT, drift
+            migration_side = migration_indexes.get(table_name, set()) | migration_constraints.get(table_name, set())
+            orm_side = orm_indexes.get(table_name, set()) | orm_constraints.get(table_name, set())
+            migration_only, orm_only = migration_side - orm_side, orm_side - migration_side
+            if migration_only or orm_only:
+                drift[table_name] = (frozenset(migration_only), frozenset(orm_only))
+        assert drift == _HISTORICAL_INDEX_CONSTRAINT_DRIFT, drift
         for fresh_table in ("memory_metadata", "memory_change_history", "memory_group_members"):
             assert fresh_table not in drift, (fresh_table, drift.get(fresh_table))
-        assert len(migration_unique.get("memory_metadata", set())) + len(migration_checks.get("memory_metadata", set())) >= 4
-        assert any("ix_event_outbox_status" in item for item in migration_unique.get("event_outbox", set()))
+        # event_outbox：本 Story 仅补索引声明——索引零差异（约束命名差异属 001 历史漂移，已入冻结基线）
+        assert not (orm_indexes["event_outbox"] ^ migration_indexes.get("event_outbox", set())), (
+            orm_indexes["event_outbox"],
+            migration_indexes.get("event_outbox"),
+        )
+        assert (
+            len(migration_indexes.get("memory_metadata", set())) + len(migration_constraints.get("memory_metadata", set())) >= 4
+        )
+        assert any("ix_event_outbox_status" in item for item in migration_indexes.get("event_outbox", set()))
 
 
 def _normalize_pg_type(data_type: str) -> str:
@@ -335,17 +511,12 @@ class TestAlembicChainRoundtrip:
                     orm_type,
                     migration_type,
                 )
-        rows = _fetch_sync(
-            migrated_database,
-            "SELECT t.relname AS table_name, i.relname AS index_name FROM pg_class t JOIN pg_index i ON i.indrelid = t.oid "
-            "JOIN pg_constraint c ON c.conindid = i.indexrelid "
-            f"WHERE t.relname LIKE 'memory_%' AND {_BACKING_INDEX_FILTER}",
-        )
-        names = {row["index_name"] for row in rows} | {
-            row["index_name"]
-            for row in _fetch_sync(
-                migrated_database, "SELECT indexname AS index_name FROM pg_indexes WHERE tablename LIKE 'memory_%'"
-            )
+        # 非 backing 索引（含 ix_memory_group_members_group_user 唯一索引；PK/UNIQUE 约束 backing index 已剔除）
+        indexes = _migration_indexes(migrated_database)
+        names = {
+            item.split("(")[0]
+            for memory_table in ("memory_metadata", "memory_change_history", "memory_group_members")
+            for item in indexes.get(memory_table, set())
         }
         assert {
             "ix_memory_metadata_user_id",
@@ -356,7 +527,7 @@ class TestAlembicChainRoundtrip:
         } <= names
         fk = _fetch_sync(
             migrated_database,
-            "SELECT confdeltype AS on_delete FROM pg_constraint WHERE conname LIKE '%memory_id%' AND contype = 'f'",
+            "SELECT confdeltype::text AS on_delete FROM pg_constraint WHERE conname LIKE '%memory_id%' AND contype = 'f'",
         )
         assert any(row["on_delete"] == "c" for row in fk), fk
         pk = _fetch_sync(

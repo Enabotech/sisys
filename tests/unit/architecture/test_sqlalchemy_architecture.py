@@ -58,11 +58,14 @@ class TestArchitectureConstraints:
         assert (tests_dir / "test_association_tables.py").exists(), "test_association_tables.py should exist"
 
     def test_alembic_migration_syntax(self):
-        """测试Alembic迁移脚本语法正确"""
-        versions_dir = Path(__file__).parents[3] / "alembic" / "versions"
+        """测试Alembic迁移脚本语法正确（Story 7-6：修正原不存在的路径——此前恒零脚本虚绿）"""
+        versions_dir = Path(__file__).parents[3] / "deploy" / "postgresql" / "alembic" / "versions"
+        assert versions_dir.is_dir(), f"迁移脚本目录不存在: {versions_dir}"
 
-        for py_file in versions_dir.glob("*.py"):
-            content = py_file.read_text()
+        scripts = sorted(versions_dir.glob("*.py"))
+        assert len(scripts) >= 22, f"迁移脚本数应 ≥ 22（含 022_memory_tables），实际 {len(scripts)}"
+        for py_file in scripts:
+            content = py_file.read_text(encoding="utf-8")
             try:
                 ast.parse(content)
             except SyntaxError as e:

@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
+    Index,
     Integer,
     String,
 )
@@ -48,6 +49,9 @@ class OutboxModel(Base):
 
     __tablename__ = "event_outbox"
     __table_args__ = (
+        # 发布器按状态扫表、按创建时间取最老待发布条目（索引由迁移 001 建出，Story 7-6 补 ORM 声明）
+        Index("ix_event_outbox_status", "status"),
+        Index("ix_event_outbox_created_at", "created_at"),
         CheckConstraint(
             "status IN ('pending', 'published', 'failed', 'archived')",
             name="ck_outbox_status_values",

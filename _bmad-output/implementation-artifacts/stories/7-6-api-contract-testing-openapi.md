@@ -1022,9 +1022,9 @@
 | 🟡 变异 | 从 `022` 删除 `ix_memory_metadata_deleted_at` 或 `ix_memory_group_members_group_user` / 把 `memory_change_history.memory_id` 外键 `ondelete` 改为 `RESTRICT` / 删除 `OutboxModel` 的一个索引声明 → 对账逐项红 → 还原绿 |
 | 🔄 重构 | 复核 `tests/integration/conftest.py::ensure_alembic_migration` 零硬编码 `021`，运行 `ruff` + `mypy` |
 
-- [ ] Subtask 10.1: 🔴 红 — 确认 ORM ↔ 迁移对账红并落档差异清单
-- [ ] Subtask 10.2: 🟢 绿 — 修复 ORM 共享元数据导出与 `OutboxModel` 索引声明
-- [ ] Subtask 10.3: 🟢 绿 — 新增 Alembic 迁移 `022_memory_tables.py`（含全部 5 个索引）
+- [x] Subtask 10.1: 🔴 红 — 确认 ORM ↔ 迁移对账红并落档差异清单
+- [x] Subtask 10.2: 🟢 绿 — 修复 ORM 共享元数据导出与 `OutboxModel` 索引声明
+- [x] Subtask 10.3: 🟢 绿 — 新增 Alembic 迁移 `022_memory_tables.py`（含全部 5 个索引）
 
 #### TDD 循环 B：全链往返、四维分层对账与迁移链健康守卫
 
@@ -1035,13 +1035,13 @@
 | 🟡 变异 | 在临时库中 `ALTER TABLE ... RENAME COLUMN` / `DROP INDEX`（含 `memory_*` 索引）后对账必红 → 还原（临时库随 `finally` 销毁）；把 `022` 的 `downgrade` 改为空实现 → 往返守卫红 → 还原 |
 | 🔄 重构 | 固化临时库夹具（`uuid8` 库名、显式注入 5 个 `POSTGRES_*` 环境变量覆写、`finally` `DROP DATABASE … WITH (FORCE)`），运行 `ruff` + `mypy` |
 
-- [ ] Subtask 10.4: 🟢 绿 — 修复虚绿语法测试路径并落地迁移链健康守卫（单 head `"022"`）
-- [ ] Subtask 10.5: 🟡 变异 — 临时库列/索引篡改与 `downgrade` 空实现突变实证
-- [ ] Subtask 10.6: 🔄 重构 — 全链往返与四维分层对账全绿，`W-12` / `W-13` 承载到位
+- [x] Subtask 10.4: 🟢 绿 — 修复虚绿语法测试路径并落地迁移链健康守卫（单 head `"022"`）
+- [x] Subtask 10.5: 🟡 变异 — 临时库列/索引篡改与 `downgrade` 空实现突变实证
+- [x] Subtask 10.6: 🔄 重构 — 全链往返与四维分层对账全绿，`W-12` / `W-13` 承载到位
 
 **完成标准/Definition of Done:**
-- [ ] Alembic 全链往返在独立临时库通过；四维分层对账通过（表/列名/可空性/新表新索引零差异，存量 18 表历史漂移双边锁死只减不增）
-- [ ] `001`–`021` 零改动；既有迁移相关测试零回归
+- [x] Alembic 全链往返在独立临时库通过；四维分层对账通过（表/列名/可空性/新表新索引零差异，存量 18 表历史漂移双边锁死只减不增）
+- [x] `001`–`021` 零改动；既有迁移相关测试零回归
 
 ---
 
@@ -1543,6 +1543,7 @@
 - [x] **Dev Story Task 7（2026-12-18）**：先在终态 `docs/api/openapi.yaml` 的 `info.description` 增补「兼容策略与弃用周期」段（破坏性变更升次/主版本号并冻结上一版本为基线；移除操作前须至少一个基线版本标 `deprecated: true`；向后兼容变更不升主版本号；基线缺失即门禁不通过），确认 conformance 54/54 + 零漂移 40/40 + 引擎 29 例对终态规范收敛后，逐字节冻结 `docs/api/baselines/openapi-v0.1.0.yaml`（`cmp` 字节一致，SHA-256 `41575548790d3cb167c54995ecfb4001b699f8b05b7044ecbae5f655680762e9` 写入 `_BASELINE_SHA256`）；兼容门禁 35/35 全绿（基线存在 + 哈希锁 + 篡改 1 字节自愈、当前相对基线 `is_compatible` 且 `breaking_count == 0`、白名单为空、R2 端口真实基线目录联调通过 + 临时破坏性基线副本（`PATH_REMOVED`）被拒、内存副本 15 类 BREAKING 逐类检出、9 类非破坏性对照放行、弃用移除计 `allowed_removal`、同文档零变更、自引用规范 diff 不溢出、深度有界）；磁盘变异 M25（改坏 `operationId`）/ M26（收紧 `depth` 上限 4→2）/ M27（篡改基线 1 字节）3 项全部杀死且字节级还原（规范与基线 `cmp` 一致、哈希复核相等）
 - [x] **Dev Story Task 8（2026-12-18）**：`src/interfaces/sap/types.py` 新增 `SAP_PROTOCOL_VERSION = "1.0"` / `SAP_SUPPORTED_PROTOCOL_VERSIONS = ("1.0",)` 单一真源、`validate_supported_versions`（窗口 1..2 项、格式合法、严格升序去重、同主版本、小版本连续、current 为末项——违反抛领域 `ValidationError` 并以 `context.reason` 指明 `length` / `malformed` / `ascending` / `same-major` / `consecutive-minor` / `current-last`）与 `check_protocol_version`（首行强制窗口不变量；格式 `^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$` 且在窗口内归一返回，否则抛 `SAPProtocolVersionError` 463）；`message.py` 增 `protocol_version: str = SAP_PROTOCOL_VERSION`（第 16 字段）；`bus.py::deserialize` 模型校验后调用版本校验；`__init__.py` 导出四新符号。绊线同步：`TestFifteenFields → TestSixteenFields`（16 字段 / 6 无默认必填 / 补充 6 含 `protocol_version` / 类型 `str` / 默认 `"1.0"`）、`test_bus.py` 文案、`test_acceptance_sap_protocol.{feature,py}`（`15 字段 → 16 字段`，满载实例显式 `protocol_version="1.0"`）、`test_acceptance_agent_workflow.{feature,py}`（「十五」→「十六」、`len == 16` + `protocol_version` 存在）；架构守卫异常定义点已在 Task 1 参数化为四类。新建 `tests/unit/interfaces/sap/test_protocol_version.py`（常量 / 窗口不变量正负 11 例 / 463 拒绝面 7 类 / `deserialize` 集成 5 类）；SAP 单测 + `test_sap_contract_message.py`（W-10）+ 架构守卫 + 集成 + 验收（SAP 协议全量 + agent workflow AC-4.1）178 passed；变异 M28（删 `deserialize` 版本校验）/ M29（默认版本改 1.1 窗口不变）/ M30（窗口跨主版本 `("1.0","2.1")`）/ M31（窗口上限放宽为 3）4 项全部杀死且字节级还原；`mypy` 与 `lint-imports` 5/5 零问题
 - [x] **Dev Story Task 9（2026-12-18）**：`src/domain/events/__init__.py` 补 `saga_events` / `sandbox_events` / `tool_chain_events` / `tool_schema_events` 四模块导入与 `__all__` 导出（6 个原漏注册事件：`SagaStatusChanged` / `SandboxSessionStarted` / `SandboxSessionTerminated` / `SandboxExecutionFailed` / `ToolChainExecuted` / `ToolSchemaValidationFailed`）并补 `BackupCompletedEvent` / `EncryptionKeyRotatedEvent` 的 `__all__`（注册 47 → 53，静态扫描 53 个 `DomainEvent` 子类与注册表零差）；`base.py::_deserialize_value` 精确分派重排（`None` → `Union`/`UnionType` 逐非-None 分支递归 → `list`/`MutableSequence` → `tuple` 变长/定长 → `Sequence`（排除 `str`/`bytes`）→ `tuple` → `dict`/`Mapping` → `UUID`/`datetime`/`Enum`），消除原 `if origin is not None` 死分支（容器元素此前永不类型化还原）。契约测试口径修正：合成样本的元素枚举须定义在测试模块顶层（`get_type_hints` 以模块 globals 解析）、子类专属字段位于 wire 报文 `payload` 下、可靠通道独占事件无 `redis_channel` 键；移除 Task 0 骨架遗留的 `noqa: F401` 与 Task 1 遗留的 `type: ignore[arg-type]` 两处抑制注释。事件单测 28 文件 + 事件契约 6 + 通道映射 8 + 注册契约 7 共 567 passed；消息基础设施与架构测试 1834 passed；变异 M32（还原死分支）/ M33（删 `Sequence` 分支）/ M34–M36（删三处补导入）5 项全部杀死且字节级还原；`ruff` / `mypy` / `lint-imports` 5/5 零问题
+- [x] **Dev Story Task 10（2026-12-18）**：`models/__init__.py` 导入并导出 `BrandTemplateModel` / `MemoryGroupMemberModel`（共享元数据 29 → 30 表）并删除 `__all__` 两处重复条目；`models/outbox.py` 补 `ix_event_outbox_status` / `ix_event_outbox_created_at` 声明（**实测修正**：两索引已由迁移 `001` 建出，缺口仅在 ORM 声明——`022` 不重复创建）；`models/memory.py` 的 `name` 唯一键改为具名 `UniqueConstraint("name", name="uq_memory_metadata_name")`（与迁移同名，消除 PG 自动命名 `memory_metadata_name_key` 的新表漂移）；新增 `deploy/postgresql/alembic/versions/022_memory_tables.py`（`revision="022"` / `down_revision="021"`，完整镜像三张记忆表 + 5 索引 + `fk_memory_change_history_memory_id` 外键 `ON DELETE CASCADE` + `(group_id, user_id)` 复合主键，`downgrade` 精确逆序）。对账查询修正：`_migration_indexes` 以 `pg_class c` 别名取索引名、`LEFT JOIN` 语义仅保留非 backing 索引（含非唯一）并按 `indkey` 真实列序拼接，`contype::text` / `confdeltype::text` 显式转文本（asyncpg 对 `"char"` 返回 bytes），ORM 侧索引与约束分离比对；`test_sqlalchemy_architecture.py::test_alembic_migration_syntax` 路径由不存在的 `alembic/versions` 修正为 `deploy/postgresql/alembic/versions` 并断言脚本数 ≥ 22（此前恒零脚本虚绿）。**实测落档（临时库 `upgrade head` 后）**：表级 31 = 31（30 ORM + `saga_instance` 白名单）、列名/可空性 30/30 零差异、类型漂移 **9 表 13 列**（故事预估 5 表 7 列——`jsonb` vs `json` 6 列、`timestamp without time zone` 5 列、`bigint` vs `int` 1 列等，按实测冻结）、索引/约束漂移 **18 表**（按 `(迁移侧独有, ORM 侧独有)` 元组冻结）；`memory_*` 三表与 `event_outbox` 索引零漂移。全链往返 `upgrade head → downgrade base → upgrade head` 幂等、迁移链健康（单 head 022 / 单 base 001 / 22 脚本双向函数与 `ast.parse`）；临时库变异 M37（`downgrade` 空实现）/ M38（删 `ix_memory_metadata_deleted_at`）/ M39（外键改 `RESTRICT`）/ M40（删 `OutboxModel` 索引声明）4 项全部杀死且字节级还原（列重命名/删索引两项由 `TestReconciliationDiscrimination` 在临时库内实证）；回归：unit（infrastructure / architecture / domain）10238 passed、集成（memory/outbox/brand/alembic）85 passed，并修正 Task 1 遗留的 linter 鲁棒性测试夹具（`responses.200` 无 `content` 致 `KeyError`）
 
 ### 文件清单 File List
 
