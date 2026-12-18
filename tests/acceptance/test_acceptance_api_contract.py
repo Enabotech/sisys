@@ -244,6 +244,8 @@ _MODIFIED_TESTS: tuple[str, ...] = (
     "tests/conftest.py",
     "tests/fixtures.py",
     "tests/unit/infrastructure/messaging/test_event_outbox_adapter.py",
+    "tests/integration/test_integration_outbox_termination.py",
+    "tests/integration/test_integration_domain_dictionary.py",
 )
 
 _FILE_LIST_HEADINGS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -992,13 +994,21 @@ def _anonymous_metrics(context: dict[str, Any]) -> None:
 
 @when("在契约运行态上以管理员令牌执行 Schemathesis 认证 Positive 层与互斥四桶 Negative")
 def _authenticated(context: dict[str, Any]) -> None:
-    """认证 Positive + 四桶 Negative。"""
+    """认证 Positive + 四桶 Negative。
+
+    Positive 层与被 2xx 接受的生成器变体会真实写入（词条 / 快照 / 角色……），本步改用独立临时库运行态
+    （``CREATE DATABASE`` + alembic head，teardown ``DROP DATABASE``），不在共享测试库留残局。
+    """
     import schemathesis
     from schemathesis.generation import DataGenerationMethod, GenerationConfig
+    from sqlalchemy.exc import ProgrammingError
 
     from tests.contracts._schemathesis_runtime import MAIN_SPEC_PATH
 
-    runtime = context["runtime"]
+    try:
+        runtime = _open_runtime(context, with_temp_database=True)
+    except ProgrammingError as exc:
+        pytest.skip(f"当前 PostgreSQL 用户无 CREATEDB 权限，动态跳过认证 Positive 层: {exc}")
     token, user_id = issue_admin_token()
     context["user_id"] = user_id
     schema = exclude_operations(runtime.load_schema(), set(STATEFUL_EXCLUDED_OPERATIONS) | set(OPERATION_MAX_EXAMPLES))
@@ -2146,7 +2156,7 @@ def _file_list_equal() -> None:
     assert len(_MODIFIED_SRC) == 48
     assert len(_MODIFIED_DOCS) == 5
     assert len(_CREATED_TESTS) == 26
-    assert len(_MODIFIED_TESTS) == 35
+    assert len(_MODIFIED_TESTS) == 37
 
 
 @then("全部交付文件磁盘存在且非空")

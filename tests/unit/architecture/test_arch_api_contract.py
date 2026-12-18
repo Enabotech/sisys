@@ -274,6 +274,25 @@ class TestDomainEventRegistryIsolation:
             DomainEvent._registry.pop("ContractReferencedEvent", None)
             DomainEvent._registry.pop("ContractUnreferencedEvent", None)
 
+    def test_production_class_registered_under_test_key_is_stashed_but_never_refilled(self) -> None:
+        """生产基类被注册到测试假键（``register("TestEvent", DomainEvent)``，类模块在 ``src.`` 下）同样视为
+        测试条目：暂存弹出；但不按模块命名空间回填——生产基类几乎被每个测试模块导入，按类引用回填
+        会把它泄漏到注册计数类用例。"""
+        from types import SimpleNamespace
+
+        from src.domain.events import DomainEvent
+        from tests.fixtures import module_referenced_domain_events, stash_test_domain_events, test_owned_domain_events
+
+        DomainEvent.register("TestEvent", DomainEvent)
+        try:
+            assert "TestEvent" in test_owned_domain_events()
+            stashed = stash_test_domain_events()
+            assert stashed.get("TestEvent") is DomainEvent
+            assert "TestEvent" not in DomainEvent._registry
+            assert module_referenced_domain_events(SimpleNamespace(DomainEvent=DomainEvent), {"TestEvent": DomainEvent}) == {}
+        finally:
+            DomainEvent._registry.pop("TestEvent", None)
+
     def test_no_module_level_test_events_registered_outside_their_modules(self) -> None:
         """全量单测同进程下（收集期已导入全部模块级测试事件类）：会话级隔离夹具保证任一非归属模块
         执行期注册表零 ``tests.*`` 条目——本模块不引用任何模块级测试事件，断言恒成立；单独运行时为空集。"""

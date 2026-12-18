@@ -406,11 +406,12 @@ def resolve_port(resolver: Resolver, port_name: str, interface: type[T]) -> T:
 
 # =============================================================================
 # 领域事件注册表隔离 - Story 7-6（W-11）
-# 用途：``DomainEvent._registry`` 是进程级全局注册表，测试代码定义的事件类会在 pytest 收集期（模块级）
-#       或用例执行期（函数体内）注册（``__init_subclass__`` 自动注册 ``event_type(init=False)`` 或
-#       ``DomainEvent.register()``），跨模块泄漏到同进程其它用例（如包级注册计数 53 的校验）。
-#       由 ``tests/conftest.py`` 的 session 级 autouse 夹具在会话开始暂存并弹出全部测试条目，
-#       module 级夹具按模块命名空间引用按需回填、模块结束弹出本模块执行期新增的全部测试条目。
+# 用途：``DomainEvent._registry`` 是进程级全局注册表，测试代码会在 pytest 收集期（模块级）或用例执行期
+#       （函数体内）引入注册项——定义事件子类（``__init_subclass__`` 自动注册 ``event_type(init=False)``）或
+#       调用 ``DomainEvent.register()``（含把生产基类注册到 ``"TestEvent"`` 假键），跨模块泄漏到同进程其它
+#       用例（如包级注册计数 53 的校验）。由 ``tests/conftest.py`` 的 session 级 autouse 夹具在会话开始暂存
+#       并弹出全部测试条目，module 级夹具按模块命名空间引用回填测试定义的事件类、模块结束弹出本模块
+#       执行期新增的全部测试条目。
 # =============================================================================
 
 _TEST_EVENT_MODULE_PREFIX = "tests."
@@ -430,17 +431,27 @@ def _is_test_module(module_name: str) -> bool:
     return module_name.startswith(_TEST_EVENT_MODULE_PREFIX)
 
 
+def _declared_event_type(cls: type[DomainEvent]) -> object:
+    """类自身声明的 ``event_type`` 缺省值（dataclass 字段描述符；生产基类为空串）。"""
+    field = getattr(cls, "__dataclass_fields__", {}).get("event_type")
+    return field.default if field is not None else None
+
+
+def _is_test_registration(event_type: str, cls: type[DomainEvent]) -> bool:
+    """注册项是否由测试代码引入：类所在模块位于 ``tests/``，或键与类自身声明的 ``event_type`` 不一致
+    （测试把生产基类注册到 ``"TestEvent"`` 假键——按类所在模块判定会漏）。"""
+    return _is_test_module(getattr(cls, "__module__", "")) or event_type != _declared_event_type(cls)
+
+
 def test_owned_domain_events() -> dict[str, type[DomainEvent]]:
-    """当前注册表中由测试代码定义/登记的事件条目（按类所在模块判定）。"""
+    """当前注册表中由测试代码引入的事件条目（判定规则见 ``_is_test_registration``）。"""
     from src.domain.events import DomainEvent
 
-    return {
-        event_type: cls for event_type, cls in DomainEvent._registry.items() if _is_test_module(getattr(cls, "__module__", ""))
-    }
+    return {event_type: cls for event_type, cls in DomainEvent._registry.items() if _is_test_registration(event_type, cls)}
 
 
 def stash_test_domain_events() -> dict[str, type[DomainEvent]]:
-    """弹出全部测试代码定义/登记的事件注册项并返回（会话开始时清出收集期注册的条目）。"""
+    """弹出全部测试代码引入的事件注册项并返回（会话开始时清出收集期注册的条目）。"""
     from src.domain.events import DomainEvent
 
     stashed = test_owned_domain_events()
@@ -459,6 +470,14 @@ def restore_test_domain_events(stashed: Mapping[str, type[DomainEvent]]) -> None
 def module_referenced_domain_events(
     module_namespace: object, stashed: Mapping[str, type[DomainEvent]]
 ) -> dict[str, type[DomainEvent]]:
-    """暂存条目中被模块命名空间（定义或导入）引用的部分——该模块用例执行期间须保持注册。"""
+    """暂存条目中被模块命名空间（定义或导入）引用的**测试定义**事件类——该模块用例执行期间须保持注册。
+
+    生产类注册到测试假键的条目（如 ``register("TestEvent", DomainEvent)``）无法按类归属定位模块
+    （生产基类几乎被每个测试模块导入），一律不回填；依赖该映射的用例须在执行期自行注册。
+    """
     referenced = vars(module_namespace).values() if module_namespace is not None else ()
-    return {event_type: cls for event_type, cls in stashed.items() if any(obj is cls for obj in referenced)}
+    return {
+        event_type: cls
+        for event_type, cls in stashed.items()
+        if _is_test_module(getattr(cls, "__module__", "")) and any(obj is cls for obj in referenced)
+    }

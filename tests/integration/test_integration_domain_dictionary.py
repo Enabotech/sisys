@@ -167,9 +167,10 @@ class TestDomainDictionaryPersistence:
         # 添加词条
         event_loop.run_until_complete(repo.add_entry(DictionaryEntry(term="BLM", entity_type="CONCEPT")))
 
-        # 创建快照 v1
+        # 创建快照：版本号 = 共享表当前最大版本 + 1（断言带场景身份——他处残留的快照行不影响本用例）
+        latest_version = max((s.version for s in event_loop.run_until_complete(repo.list_snapshots())), default=0)
         snap = event_loop.run_until_complete(repo.create_snapshot("admin"))
-        assert snap.version == 1
+        assert snap.version == latest_version + 1
 
         # 修改词条
         event_loop.run_until_complete(
@@ -179,8 +180,8 @@ class TestDomainDictionaryPersistence:
             )
         )
 
-        # 回滚至 v1
-        event_loop.run_until_complete(repo.rollback(1))
+        # 回滚至刚创建的快照
+        event_loop.run_until_complete(repo.rollback(snap.version))
         restored = event_loop.run_until_complete(repo.get_entry("BLM"))
         assert restored is not None
         assert restored.entity_type == "CONCEPT"

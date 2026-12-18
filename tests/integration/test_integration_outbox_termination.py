@@ -24,7 +24,15 @@ from src.infrastructure.storage.postgresql.session_context import reset_session,
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-DomainEvent.register("TestEvent", DomainEvent)  # to_domain_event 注册表要求（合法行路径）
+
+@pytest.fixture(autouse=True)
+def _register_test_event() -> None:
+    """用例执行期注册 ``TestEvent``（``to_domain_event`` 注册表要求，合法行路径）。
+
+    不在模块级注册：收集期注册项会被 ``tests/conftest.py`` 的会话级隔离夹具暂存弹出，用例期不可见，
+    且生产类注册到测试假键的条目不按模块回填。
+    """
+    DomainEvent.register("TestEvent", DomainEvent)
 
 
 def _make_model(retry_count: int = 0, status: str = "pending") -> OutboxModel:
@@ -77,7 +85,6 @@ class TestOutboxTerminationIntegration:
 
     async def test_requeue_archived_roundtrip(self, pg_session: AsyncSession) -> None:
         """AC-2：requeue archived → pending（计数清零），行重新进入选择集。"""
-        DomainEvent.register("TestEvent", DomainEvent)  # 行内注册（防模块级注册被会话级快照撤销）
         archived = _make_model(retry_count=3, status="failed")
         pg_session.add(archived)
         await pg_session.flush()

@@ -72,7 +72,8 @@ def _stash_module_level_test_events() -> Iterator[None]:
 
 @pytest.fixture(scope="module", autouse=True)
 def _module_referenced_test_events(request: pytest.FixtureRequest) -> Iterator[None]:
-    """本模块用例执行期间回填模块命名空间（定义或导入）引用的测试事件注册项，结束后弹出本模块新增的全部测试条目。"""
+    """本模块用例执行期间回填模块命名空间（定义或导入）引用的测试定义事件类注册项（生产类注册到测试
+    假键的条目不回填），结束后弹出本模块新增的全部测试条目。"""
     from src.domain.events import DomainEvent
 
     referenced = module_referenced_domain_events(request.module, _STASHED_TEST_EVENTS)
