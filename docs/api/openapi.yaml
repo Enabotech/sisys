@@ -36,6 +36,17 @@ info:
     `LengthRequired`、`PayloadTooLarge`、`RateLimited`）——与 `x-response-templates` 锚点别名同口径，
     逐操作内联挂载（加载后即为内联对象，受保护操作另加 401；`GET /system/health` 与 `GET /system/metrics`
     豁免 411/413/429）。
+
+    ## 兼容策略与弃用周期
+
+    本规范是 API 契约的单一权威真源；兼容性以 `docs/api/baselines/openapi-v<version>.yaml` 基线为参照，
+    由兼容门禁（`tests/contracts/test_api_contract_compatibility.py`）以 SHA-256 锁定基线并校验当前版本
+    相对兼容窗口内（最近 1–2 个）基线零破坏性变更——基线缺失即无法证明兼容，门禁不通过。
+    - **破坏性变更**（移除路径/操作、新增必填请求体/参数、收紧请求约束、收窄响应或移除响应状态码/
+      内容类型、收紧安全声明等 15 类）：须升 `info.version`（次/主版本号），并把上一版本逐字节冻结为新基线
+    - **弃用周期**：移除操作前须至少一个基线版本把该操作标 `deprecated: true` 并保持可用，下一版本方可移除
+      （计为允许移除，不计破坏性变更）
+    - **向后兼容变更**（新增可选字段/参数、放宽约束、新增响应状态码或内容类型）不升主版本号
   version: 0.1.0
   contact:
     name: sisys Team

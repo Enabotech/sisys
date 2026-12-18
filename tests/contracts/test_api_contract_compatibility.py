@@ -24,8 +24,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _BASELINE_DIR = _REPO_ROOT / "docs" / "api" / "baselines"
 _BASELINE_PATH = _BASELINE_DIR / "openapi-v0.1.0.yaml"
 _MAIN_SPEC_PATH = _REPO_ROOT / "docs" / "api" / "openapi.yaml"
-# Task 7.3 冻结基线后以 ``sha256sum`` 实测值锁定
-_BASELINE_SHA256 = "0" * 64
+# Task 7.3 冻结基线（2026-12-18，终态 openapi.yaml 逐字节复制）后以 ``sha256sum`` 实测值锁定
+_BASELINE_SHA256 = "41575548790d3cb167c54995ecfb4001b699f8b05b7044ecbae5f655680762e9"  # pragma: allowlist secret
 APPROVED_BREAKING_CHANGES: tuple[str, ...] = ()
 
 pytestmark = pytest.mark.xdist_group("api-contract-compatibility")
@@ -108,6 +108,28 @@ class TestCurrentCompatibleWithBaselines:
         assert report.baselines, "零基线不得通过"
         assert all(item.is_compatible for item in report.baselines)
         assert report.is_compatible is True
+
+    def test_via_r2_port_rejects_breaking_temp_baseline(self, tmp_path: Path) -> None:
+        """经 R2 ``check_compatibility`` 对注入破坏性变更的临时基线目录联调：``is_compatible`` 为假且
+        ``breaking_count > 0``（当前规范缺少临时基线多出的 ``/legacy`` 路径 → ``PATH_REMOVED``）."""
+        baseline = _load(_BASELINE_PATH)
+        baseline["info"]["version"] = "0.0.9"
+        baseline["paths"]["/legacy"] = {"get": copy.deepcopy(baseline["paths"]["/system/health"]["get"])}
+        (tmp_path / "openapi-v0.0.9.yaml").write_text(
+            yaml.safe_dump(baseline, allow_unicode=True, sort_keys=False), encoding="utf-8"
+        )
+        from src.domain.ports.resolver import get_resolver
+
+        if _global_registry.get("agent_workflow_use_case") is None:
+            from src.composition_root import bootstrap
+
+            bootstrap()
+        service = get_resolver().resolve("api_contract_service")
+        report = _run(service.check_compatibility(str(_MAIN_SPEC_PATH), str(tmp_path), window=2))
+        assert [item.version for item in report.baselines] == ["0.0.9"]
+        assert report.baselines[0].breaking_count >= 1
+        assert report.baselines[0].is_compatible is False
+        assert report.is_compatible is False
 
 
 def _run(coro: Any) -> Any:
