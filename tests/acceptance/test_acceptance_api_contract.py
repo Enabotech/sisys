@@ -129,6 +129,7 @@ _MODIFIED_SRC: tuple[str, ...] = (
     "src/domain/exceptions/__init__.py",
     "src/infrastructure/storage/postgresql/models/__init__.py",
     "src/infrastructure/storage/postgresql/models/outbox.py",
+    "src/infrastructure/storage/postgresql/models/memory.py",
     "src/infrastructure/storage/postgresql/repository/role_repository.py",
     "src/interfaces/sap/types.py",
     "src/interfaces/sap/message.py",
@@ -167,6 +168,7 @@ _MODIFIED_SRC: tuple[str, ...] = (
     "Makefile",
     "scripts/tools/validate_schemas.py",
     "scripts/check_coverage_gates.py",
+    "stubs/jsonschema/__init__.pyi",
 )
 
 _MODIFIED_DOCS: tuple[str, ...] = (
@@ -258,6 +260,7 @@ _CORE_AST_SYMBOLS: tuple[tuple[str, str], ...] = (
     ("src/application/ports/api_contract.py", "class ApiContractServicePort"),
     ("src/application/services/api_contract_service.py", "class ApiContractService"),
     ("src/infrastructure/config/api_contract.py", "def build_api_contract_service"),
+    ("src/infrastructure/storage/postgresql/models/memory.py", "class MemoryMetadataModel"),
     ("src/interfaces/api/openapi_schema.py", "def build_openapi_schema"),
     ("src/interfaces/api/request_id.py", "def sanitize_request_id"),
     ("src/interfaces/cli/controllers/contract_controller.py", "def run_check"),
@@ -2137,7 +2140,7 @@ def _file_list_equal() -> None:
         parsed = _parse_file_list_section(heading_prefix)
         assert parsed == list(expected), (heading_prefix, set(parsed) ^ set(expected))
     assert len(_CREATED_SRC_AND_MIGRATION) == 18
-    assert len(_MODIFIED_SRC) == 46
+    assert len(_MODIFIED_SRC) == 48
     assert len(_MODIFIED_DOCS) == 5
     assert len(_CREATED_TESTS) == 26
     assert len(_MODIFIED_TESTS) == 32

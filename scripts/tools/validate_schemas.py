@@ -81,13 +81,17 @@ def _check_spec(service: Any, spec: Path, *, enforce_domain_error: bool) -> bool
 
 
 def _check_event_registry(expected: int) -> bool:
-    """校验领域事件包级注册数等于期望值。"""
+    """校验领域事件包级注册数等于期望值（仅统计 ``src/domain/events`` 包内定义的事件类，排除进程内合成样本）。"""
     from src.domain.events import DomainEvent
 
-    registered = len(DomainEvent._registry)
-    print(f"📦 领域事件注册: {registered} 个（期望 {expected}）")
-    if registered != expected:
-        missing = sorted(expected_events() - set(DomainEvent._registry))
+    registered = {
+        event_type: cls
+        for event_type, cls in DomainEvent._registry.items()
+        if getattr(cls, "__module__", "").startswith("src.domain.events")
+    }
+    print(f"📦 领域事件注册: {len(registered)} 个（期望 {expected}）")
+    if len(registered) != expected:
+        missing = sorted(expected_events() - set(registered))
         print(f"  ❌ 注册数不符；缺失: {missing or '-'}")
         return False
     print("  ✅ 通过")

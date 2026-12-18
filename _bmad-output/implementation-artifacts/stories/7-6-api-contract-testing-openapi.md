@@ -1,6 +1,6 @@
 # Story 7.6: API 契约测试（OpenAPI 3.1）
 
-**Status:** `in-progress`
+**Status:** `review`
 
 > **Note:** 本 Story 严格遵循 **SDD 规范驱动 + TDD 测试驱动** 融合模式。
 > 每个 Task 必须独立完成完整的 TDD 红→绿→变异→重构循环，禁止将测试编写与代码实现分离。
@@ -1140,17 +1140,17 @@
 | 🟢 绿 | 编写 `tests/acceptance/test_acceptance_api_contract.py` 的 BDD 步骤实现（以 `_parse_file_list_section()` 正则解析 File List 五节 ↔ 冻结常量元组双向相等 + 磁盘非空 + 关键修改 AST 符号核验；不写入持久化 `git diff` 断言） |
 | 🔄 重构 | 收敛场景命名、统一断言表达、保持步骤函数可维护性 |
 
-- [ ] Subtask 14.1: 场景 1 — 验证 `src` 完成清单的逐项确认（新增源码/迁移/配置、修改既有源码、修改既有文档三节与冻结常量双向相等、磁盘非空且核心修改点经 AST 符号核验在位）
-- [ ] Subtask 14.2: 场景 2 — 验证 `tests/unit`、`tests/integration`、`tests/contracts`、`tests/acceptance` 完成清单的逐项确认（新增测试与修改既有测试两节双向相等且磁盘非空）
-- [ ] Subtask 14.3: 运行开发结束验收测试并确认通过（含 `test_feature_scenarios_all_bound()`、子进程 `--collect-only` 非零收集校验[排除 `.feature` 与辅助模块 `_openapi_reconcile.py` / `_schemathesis_runtime.py`] 及两辅助模块可导入性校验）
-- [ ] Subtask 14.4: 运行 `pytest`、`ruff check --no-cache`、`ruff format --check`、`mypy --no-incremental src/ tests/`、`lint-imports`、三条异常红线与抑制注释「新增行零命中」grep、Bandit / `detect-secrets` 及一次性收尾 `git diff --name-only <dev-base-sha>..HEAD` 手工核对（`<dev-base-sha>` 为 Dev Story 启动前的文档终稿收敛提交；零改动项从 File List 移除）
-- [ ] Subtask 14.5: 全量测试就绪后终判 `scripts/check_coverage_gates.py` `src/interfaces` 档位（Task 11.7 摸底终判：≥85% 增设并补单测，<85% 保持不增设并同步实测值至 `deferred-work.md`），结果落档至本 Story，Story 可进入 `review`
+- [x] Subtask 14.1: 场景 1 — 验证 `src` 完成清单的逐项确认（新增源码/迁移/配置、修改既有源码、修改既有文档三节与冻结常量双向相等、磁盘非空且核心修改点经 AST 符号核验在位）
+- [x] Subtask 14.2: 场景 2 — 验证 `tests/unit`、`tests/integration`、`tests/contracts`、`tests/acceptance` 完成清单的逐项确认（新增测试与修改既有测试两节双向相等且磁盘非空）
+- [x] Subtask 14.3: 运行开发结束验收测试并确认通过（含 `test_feature_scenarios_all_bound()`、子进程 `--collect-only` 非零收集校验[排除 `.feature` 与辅助模块 `_openapi_reconcile.py` / `_schemathesis_runtime.py`] 及两辅助模块可导入性校验）
+- [x] Subtask 14.4: 运行 `pytest`、`ruff check --no-cache`、`ruff format --check`、`mypy --no-incremental src/ tests/`、`lint-imports`、三条异常红线与抑制注释「新增行零命中」grep、Bandit / `detect-secrets` 及一次性收尾 `git diff --name-only <dev-base-sha>..HEAD` 手工核对（`<dev-base-sha>` 为 Dev Story 启动前的文档终稿收敛提交；零改动项从 File List 移除）
+- [x] Subtask 14.5: 全量测试就绪后终判 `scripts/check_coverage_gates.py` `src/interfaces` 档位（Task 11.7 摸底终判：≥85% 增设并补单测，<85% 保持不增设并同步实测值至 `deferred-work.md`），结果落档至本 Story，Story 可进入 `review`
 
 **完成标准/Definition of Done:**
-- [ ] `src` 完成清单已逐项验证确认
-- [ ] `tests/unit`、`tests/integration`、`tests/contracts`、`tests/acceptance` 完成清单已逐项验证确认
-- [ ] 开发结束验收测试通过
-- [ ] Story 可进入 `review`（经 `code-review` 收敛后转 `done`）
+- [x] `src` 完成清单已逐项验证确认
+- [x] `tests/unit`、`tests/integration`、`tests/contracts`、`tests/acceptance` 完成清单已逐项验证确认
+- [x] 开发结束验收测试通过
+- [x] Story 可进入 `review`（经 `code-review` 收敛后转 `done`）
 
 ---
 
@@ -1548,6 +1548,8 @@
 - [x] **Dev Story Task 6 补充（2026-12-18，用户裁定「不使用 subtests」）**：Schemathesis `from_pytest_fixture` + `@schema.parametrize()` 懒加载路径经 `schemathesis/lazy.py` → `pytest_subtests.SubTests` 把每个操作报成子测试（124 subtests），与项目「无 subtests 先例与规划」相悖。改为收集期按冻结 `operationId` 元组 `@pytest.mark.parametrize`（匿名层 70 / 认证层 54，零 `create_app()` 副作用不变），每例在 Hypothesis 内按确定性 profile 生成（`_schemathesis_runtime.run_examples`，失败自动收缩）；两文件合跑 156 passed（54s），输出零 subtests
 - [x] **Dev Story Task 12（2026-12-18）**：新建 `tests/integration/test_integration_api_contract.py`（禁 `unittest.mock`，服务不可达 / 无 `CREATEDB` 动态 skip，`xdist_group("api-contract-integration")`）：`TestAlembicFullChainIntegration` 复用 Task 10 临时库工厂与 `_alembic_version` / `_migration_tables` 在真实 PostgreSQL 执行 `022 → 空 → 022` 全链往返（`memory_*` 三表随链建删）；`TestAuthenticatedContractUnderRealServices` 以 `contract_runtime(with_temp_database=True)` 对 54 非排除 + 2 慢操作逐操作 `run_examples`（`logout` 一次性专用令牌），必然 2xx 基线 14 受保护操作每例 2xx；**50 路并发**（5 只读端点 × 10，各用例独立 `fresh_peer()` 经 `_WrappedASGI(peer_header=...)` 按请求头注入对端 IP、`PersistentASGITransport.client` 单 portal 线程安全 `ThreadPoolExecutor(50)` 并发）100% 200 零 5xx、50 对端 IP 互异，耗时 < 60s × P（实测 ~1.3s）；`TestContractSuiteBudget` 子进程 `pytest <两运行态文件> -o addopts= -p no:cacheprovider -n 0` 退出 0、零跳过且墙钟 < 300s × P（实测 ~78s）。`_schemathesis_runtime` 同步：`no_lifespan_asgi(..., peer_header=)`、`contract_runtime(..., peer_header=)`、`PersistentASGITransport.client`。**CLI 对齐故事口径（实施修正）**：`compat` 选项名改为 `--spec` / `--baselines`（原 `--current` / `--baselines-dir`）；路径守卫与窗口校验移入 `real_runner`（`--dry-run` / `--mock` 零磁盘 IO 且先于窗口校验，与故事「dry-run 零 resolve 且先于 window 校验」一致），单测同步新增 `test_dry_run_precedes_path_and_window_validation`。**验收 33 场景全绿零跳过**（Task 0 骨架的 12 处缺陷逐项修正）：S-06/S-08/S-09 补「真实应用已通过契约运行态夹具构造」Given；429 探针由豁免的健康检查改登录端点（`TINY_RATE_LIMITS` 真实键名，骨架键名 `*_LIMIT/PER_SEC` 为错误名）；网关 500 探针改为「准入判定抛非领域异常」（`api_gateway_wiring()` 仅替换 `get_service` 为抛错替身）——真实装配下 `/api/v1/probe-500` 未在路由表登记，网关 fail-closed 返 503 而非 500；匿名层慢操作 `getSystemDashboard` 并入逐操作执行（合并 72）；原生 Negative 仅保留 11 操作（骨架的排除式把 `archivePlan` 等 16 项有状态操作与 11 项待实现白名单一并放入 → `POST /archive/archive` 大载荷触发 PG 字符编码 500）；漏网判定改 `schema_violations`（与契约层同口径）；S-11 计时改为子进程自测（原读取契约模块 `_SUITE_TIMINGS` 在 xdist 默认 `load` 调度下跨 worker 恒缺失 → 永久跳过）；S-28 破坏性副本改为 `CreateRoleRequest.required = []`（移除 4xx 响应按引擎归级 `RESPONSE_ERROR_STATUS_REMOVED` 非破坏性）；S-23 可靠通道事件无 `redis_channel` 键；S-25 CLI 子进程守卫移除 `yaml`（存量 `tool` 命令组经领域值对象级联加载，非本 Story 引入）；S-29 类型漂移按实测 9 表 13 列；S-30 非法 `X-Request-ID` 改含空格形态（CR/LF 在 HTTP 客户端层即被拒绝不可达）；S-31 Makefile 通配路径经 glob 核验；注入 15 类破坏性变更补 `mutate_current is not None` 守卫；`_non_exempt_gateway` 比较键统一为字符串状态码。稳定性（12.4）：集成 + 验收连续 2 轮全绿（集成 4 passed 112–123s / 验收 34 passed 86s），余 3 轮见下条续记
 - [x] **Dev Story Task 13（2026-12-18）**：扩展 `tests/unit/architecture/test_arch_api_contract.py`（复用 `test_arch_accessibility.py` 的模块感知全量 import 解析 `_iter_full_imports` 与 DFS 判环器 `_find_cycle`，跨测试模块导入先例同该文件对 `test_arch_rest_api` 的复用）：验证器 A `TestHexagonalLayerBoundaries`（15 个新增模块：domain 5 文件零第三方 + 禁外层 + 全文禁 pydantic/sqlalchemy 字串；application 2 文件禁 infrastructure/interfaces/composition_root/entrypoints；R3 适配器 4 文件禁 interfaces/composition_root/entrypoints；interfaces 4 文件禁 infrastructure/composition_root/entrypoints——函数体内延迟导入与相对导入一并覆盖）；`TestCycleDetectionAndValidatorSelfCheck`（顶层 import DFS 判环 + 正负内存样本自检：延迟导入 / `from src import infrastructure` / 四级相对导入绕过必红、顶层解析对函数体导入不计、环样本必红）；验证器 B `TestCliLightweightWiring`（CLI 两模块顶层零 13 类重模块导入、控制器全文零 typer、`sanitize_request_id` 在 `src/` 内 AST 恰一处 `def`）；`TestWiringChecklistBidirectional`（解析故事 5 列接线清单：编号恰 `W-01`~`W-14`、承载两两互异、每行 `::def` / `::class` 经 AST 定义核验在位、`::class` 承载至少 2 个测试方法防挂名）；W-09 承载类按清单命名 `TestRequestIdSanitization`。架构目录 1440 passed（本文件 49 例）；变异 M49（删 `W-08` 清单行）/ M50（重命名 W-08 承载类）/ M51（commands 顶层 `import yaml`）/ M52（application 端口 ↔ 服务制造环）4 项全部杀死且字节级还原
+- [x] **Dev Story Task 12 续记（2026-12-18，12.4 稳定性 5 轮）**：集成 `test_integration_api_contract.py` 与验收 `test_acceptance_api_contract.py` 连续 5 轮全绿零跳过——集成 4 passed（111–123s）/ 验收 34 passed（85–87s）；第 5 轮验收含 File List 双向对账更新（见 Task 14）
+- [x] **Dev Story Task 14（2026-12-18）**：AC-9 收尾场景 S-32/S-33（File List 五节 ↔ 验收冻结常量双向相等、磁盘非空、核心修改点 AST 符号核验、`test_feature_scenarios_all_bound` 与子进程 `--collect-only` 非零收集）随验收 34/34 全绿。**一次性收尾 `git diff --name-only bc5e50e5..HEAD` 手工核对**：132 个变更文件中冻结清单零「零改动项」（127 项全部有差），补入 2 个漏登项 `src/infrastructure/storage/postgresql/models/memory.py`（具名唯一键）与 `stubs/jsonschema/__init__.pyi`（存根增补）——故事 File List「待修改既有源码、配置与工具脚本」46 → 48 项，验收冻结常量与节计数同步；`scripts/check_coverage_gates.py` 条目口径由「未增设时收尾移出」改为「已增设」。**全量门禁**：`ruff check --no-cache` / `ruff format --check`（2084 文件）/ `mypy --no-incremental src/ tests/`（2071 文件零问题）/ `lint-imports` 5/5 / Bandit（`-ll`）零问题 / `detect-secrets` 零命中 / 新增行抑制注释与裸 `ValueError`·`HTTPException`·内置异常继承 grep 零命中 / 提交信息零 AI 署名。**14.5 档位终判**：`tests/unit` 全量 + `coverage` → domain 97% / application 93% / infrastructure 88% / interfaces 96% / overall 92%，五档门禁全绿（`src/interfaces` 85% 档位维持增设）；本 Story 新增接口文件 openapi_schema 93% / request_id 100% / contract_commands 100% / contract_controller 97%（均 ≥85%）；CLI 启动 P95 254ms（Task 11）。**实施修正**：`validate_schemas.py` 事件注册计数仅统计 `src/domain/events` 包内定义的事件类（存量 5 个单测模块在模块级定义合成 `DomainEvent` 子类污染注册表，全量单测同进程下原计数 54 → 误报）；单测全量 14580 passed。`deferred-work.md`：本 Story 承接的 8 项留项（`7-2-DF7` / `7-2-DF15②` / `7-2-DF28` / `7-3-OD-5` / `7-3-DF30` / `7-4-DF4` / `7-5-DF1` / `7-5-DF2`）补「已清偿」注记，`7-4-OD-25` / `7-5-OD-6` / `7-6-OD-6` 随档位增设转「已清偿」；Story Status `in-progress` → `review`（v1.7.0），`sprint-status.yaml` 同步
 
 ### 文件清单 File List
 
@@ -1580,7 +1582,7 @@
 - `src/interfaces/cli/controllers/contract_controller.py` - CLI 契约治理轻量控制器（零 `typer` 导入）
 - `src/interfaces/cli/commands/contract_commands.py` - CLI `sisys contract` 命令组（`typer.Exit` 退出码）
 
-**待修改既有源码、配置与工具脚本/To Be Modified Source, Config & Tooling (Dev Story 实施 — 46 项):**
+**待修改既有源码、配置与工具脚本/To Be Modified Source, Config & Tooling (Dev Story 实施 — 48 项):**
 - `src/composition_root.py` - 注册 3 个契约治理端口
 - `src/domain/events/__init__.py` - 补 4 个事件模块导入与 `__all__` 导出
 - `src/domain/events/base.py` - `_deserialize_value` 精确分派 `Union`/`UnionType` 与 `list`/`tuple`/`Sequence`/`dict`
@@ -1589,6 +1591,7 @@
 - `src/domain/exceptions/__init__.py` - 导出新异常
 - `src/infrastructure/storage/postgresql/models/__init__.py` - 导入并导出 `BrandTemplateModel` 与 `MemoryGroupMemberModel`；删除重复条目
 - `src/infrastructure/storage/postgresql/models/outbox.py` - 补两个索引声明
+- `src/infrastructure/storage/postgresql/models/memory.py` - `name` 唯一键改为具名 `UniqueConstraint("name", name="uq_memory_metadata_name")`（与迁移 022 同名，零新表漂移）
 - `src/infrastructure/storage/postgresql/repository/role_repository.py` - `_save_permissions` 对 `permissions` 做 `dict.fromkeys()` 保序幂等去重
 - `src/interfaces/sap/types.py` - 协议版本常量、`validate_supported_versions` 与 `check_protocol_version`
 - `src/interfaces/sap/message.py` - `protocol_version` 字段
@@ -1626,7 +1629,8 @@
 - `.pre-commit-config.yaml` - 三项 `pre-push` 钩子路径、去 `types: [python]`、`pytest-bdd` 补 `-o addopts= --strict-markers` 与语义修复
 - `Makefile` - `validate-schemas` / `validate-openapi` / `validate-contracts` / `test-bdd`（去 `--bdd-verbose`）修复与 `test-contracts` 新增（含 `.PHONY` 与 `help:`）
 - `scripts/tools/validate_schemas.py` - 重写为串联 R2 端口与事件注册的真实校验
-- `scripts/check_coverage_gates.py` - `src/interfaces` 档位（Task 11.7 摸底 / Task 14.5 终判，未增设时收尾移出）
+- `scripts/check_coverage_gates.py` - `src/interfaces` 档位（Task 11.7 摸底实测 96% → 已增设 `("src/interfaces", 85, "接口适配")`，唯一真源 `COVERAGE_GATES`）
+- `stubs/jsonschema/__init__.pyi` - PEP 561 存根增补 `Draft202012Validator.validate` 与 `ValidationError.json_path`
 
 **待修改既有文档/To Be Modified Docs (Dev Story 实施 — 5 项):**
 - `docs/api/openapi.yaml` - 全量治理（纯净度 / 28 操作补齐 / schema 对齐 / `operationId` / 领域驱动错误响应 / `XRequestId` 描述 / 兼容策略段）
@@ -1856,7 +1860,7 @@
 - [x] 用户裁定 D-1 ~ D-8 并落档（2026-12-14 全部采纳推荐方案，升版 v1.1.0）
 - [x] 运行文档审查（五轮收敛完成：Round 1–4 修订提交 + Round 5 独立终审清偿，零 P0/P1 残留，v1.6.0；收敛声明见「文档审查修复」节）
 - [x] Story created with `ready-for-dev` status
-- [ ] 运行 `dev-story` 开始实施
+- [x] 运行 `dev-story` 开始实施（2026-12-17 启动，2026-12-18 Task 0–14 全部完成，Status → `review`）
 - [ ] 运行 `code-review` 进行代码审查
 - [ ] 运行 `/bmad:tea:automate` 生成测试（可选）
 
@@ -1937,8 +1941,9 @@
 
 **故事版本/Story Version:** v1.6.1
 **创建日期/Created:** 2026-12-14
-**最后更新/Last Updated:** 2026-12-17
+**最后更新/Last Updated:** 2026-12-18
 **更新说明/Description:**
+- v1.7.0: Dev Story 实施落档（2026-12-18，Task 0–14 全部完成：90 个 Subtask 闭合；静态规范治理 71/83/126 与基线 `openapi-v0.1.0.yaml` 冻结、集中式 OpenAPI 生成器与双向零漂移门禁 40/40、Schemathesis 匿名层 70 + 认证层 54 独立测试节点（按 `operationId` 参数化，无 subtests）、30 类兼容性引擎与 15 类破坏性变异、SAP `protocol_version` 第 16 字段与 463 拒绝面、领域事件 53 全量注册与容器类型化还原、迁移 022 与 ORM↔迁移四维对账、`sisys contract` 九模块 CLI 与 SDD 工具链真实性修复（三 `pre-push` 钩子 / Makefile / `validate_schemas.py` / 接口层 ≥85% 覆盖率档位增设）、网关 500 兜底与 `X-Request-ID` 清洗唯一真源、真实服务集成（全链往返 / 认证层契约 / 50 路并发 / 套件耗时 <300s×P）连续 5 轮稳定、验收 33 场景零跳过、架构约束 1440 passed；实施修正：`compat` 选项名与守卫时序对齐故事口径、ORM 类型漂移实测 9 表 13 列、`event_outbox` 两索引由迁移 001 建出仅补 ORM 声明；Status → `review`）
 - v1.6.1: 落档 2026-12-17 用户对六类「审查新增」改动的确认追认（用户裁定标题与注记、Round 5 追认记录、收敛声明、完成清单与两份台账同步）
 - v1.6.0: 文档审查 Round 5 独立终审收敛（R5-01 ~ R5-03：审查新增「零行为变更」措辞勘正为请求校验收紧分述口径；装饰器级探针定谳无显式 `responses=` 操作 63 个、`ErrorResponse` 引用 36 处与无 `content` 现存 48 处三项计数勘误；记录级同步六项；落档五轮收敛声明——60 行修复、零 P0/P1 残留）
 - v1.5.0: 文档审查 Round 4 实施可行性与锚点回归修订（R4-01 ~ R4-11：Task 5 `ErrorResponse` 删除时点后移与 5.3 七步内部顺序；红线/抑制注释自查改「新增行零命中」口径并登记 `7-6-DF6`；`poetry lock` 命令勘正；Schemathesis API 落点四条；对账器签名树字段白名单与 `sub()` 判定次序、L7 扫描口径、推导法三方对账等式；零参不可构造事件 14 个勘正；约 550 项锚点核对后的 10 项失实/漂移全量勘正；12.1/12.3 跨目录复用与子进程机制、S-09/S-11/S-14/S-28/S-30 场景补充；Task 0 承载符号名绑定与中间提交策略；`sprint-status.yaml` 同步）

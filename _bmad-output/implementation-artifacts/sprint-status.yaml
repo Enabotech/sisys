@@ -28,7 +28,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-03-11
-last_updated: 2026-12-17  # Story 7-6 API 契约测试（OpenAPI 3.1）启动 dev-story 实施（dev-base-sha=bc5e50e5），Status: ready-for-dev → in-progress
+last_updated: 2026-12-18  # Story 7-6 API 契约测试（OpenAPI 3.1）dev-story 完成（Task 0–14 / 90 Subtask 闭合，v1.7.0），Status: in-progress → review
 project: sisys
 project_key: NOKEY
 tracking_system: file-system
@@ -198,7 +198,7 @@ development_status:
   7-3-api-gateway-unified-entry: done  # API Gateway 统一入口（2026-12-08 代码审查五轮收敛：42 条修复落码；AC-12 实机验收已通过）
   7-4-health-dashboard: done  # 健康度仪表盘（2026-12-12 代码审查五轮收敛后用户裁定 D1 维持 / D2 追认，Status=done：76 项修复落码、CI 7/7 绿、dev 镜像 cb2b5273）
   7-5-accessibility-design-wcag: done  # 无障碍设计（WCAG 2.1 AA，合并覆盖 FR-UI-17/FR-IF-06/NFR-ACC-01，2026-12-14 五轮代码审查收敛 v1.11.1：80 项清偿、CI 7/7 绿 `4ba2c479`，用户确认 done）
-  7-6-api-contract-testing-openapi: in-progress  # API 契约测试（OpenAPI 3.1，2026-12-14 创建故事文件并落档用户裁定 v1.1.0：9 AC / Task 0~14 共 90 Subtask；八项立项裁定 D-1~D-8 全部采纳推荐方案；2026-12-17 文档审查五轮收敛 v1.6.1（零 P0/P1 残留，审查新增六类已经用户追认）；2026-12-17 启动 dev-story 实施，dev-base-sha=bc5e50e5）
+  7-6-api-contract-testing-openapi: review  # API 契约测试（OpenAPI 3.1，2026-12-18 dev-story 完成 Task 0–14 / 90 Subtask：静态规范治理与基线冻结、集中式 OpenAPI 生成器与零漂移门禁、Schemathesis 运行态契约、兼容性引擎与门禁、SAP 协议版本、事件 53 注册、迁移 022 与 ORM↔迁移对账、sisys contract CLI 与工具链修复、网关 500 兜底与 X-Request-ID 清洗、真实服务集成 5 轮稳定、验收 33 场景零跳过、架构约束 1440 passed；待 code-review 收敛后转 done；2026-12-14 创建故事文件并落档用户裁定 v1.1.0：9 AC / Task 0~14 共 90 Subtask；八项立项裁定 D-1~D-8 全部采纳推荐方案；2026-12-17 文档审查五轮收敛 v1.6.1（零 P0/P1 残留，审查新增六类已经用户追认）；2026-12-17 启动 dev-story 实施，dev-base-sha=bc5e50e5）
   7-7-api-e2e-testing: backlog
   7-8-skeleton-screen-loading: backlog
   epic-7-retrospective: optional
@@ -438,7 +438,7 @@ development_status:
 #     - Optional: 19
 #
 # Next Steps:
-#   1. In Progress Epic 7 Story: 7-6-api-contract-testing-openapi（in-progress，2026-12-17 启动 dev-story 实施，dev-base-sha=bc5e50e5）
+#   1. Review Epic 7 Story: 7-6-api-contract-testing-openapi（review，2026-12-18 dev-story 完成 Task 0–14 / 90 Subtask，dev-base-sha=bc5e50e5；下一步 code-review 收敛后转 done）
 #   2. Option: Complete Epic 0 Iteration 1 remaining stories (0-17 / 0-18 / 0-30)
 #   3. Option: uspto/GCP 数据源 Key——锚位改锚待定夺（Epic 7 零专利数据源消费，见 epic-6-retro-2026-11-09.md 行动项 3）
 # =============================================================================
