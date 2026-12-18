@@ -161,6 +161,7 @@ from src.domain.exceptions import (
     ValidityPeriodConflictError,
     VersionError,
 )
+from src.interfaces.api.request_id import sanitize_request_id
 
 logger = logging.getLogger(__name__)
 
@@ -378,17 +379,6 @@ def _get_http_status(exc: DomainError) -> int:
 #: 领域异常码的纯数字形态——占位码 1XX / 2XX / 3XX 不匹配；根类占位码 EXCEPTION_000 能匹配，
 #: 它靠下方「只取类自身定义的码、不遍历根类」的规则排除（跨层未覆写 code 的子类同样不取继承来的码）
 _SERVER_ERROR_CODE_PATTERN = re.compile(r"EXCEPTION_\d+")
-_VALID_REQUEST_ID_RE = re.compile(r"[\x21-\x7e]{1,128}")
-
-
-def _sanitize_request_id(raw: Any) -> str:
-    """按 RFC 9110 可见 ASCII 白名单校验请求追踪 ID（禁 .strip() 吞控制符，非法统一回退 unknown）。"""
-    if raw is None:
-        return "unknown"
-    raw_str = str(raw)
-    if _VALID_REQUEST_ID_RE.fullmatch(raw_str) is None:
-        return "unknown"
-    return raw_str
 
 
 def get_server_error_codes() -> frozenset[str]:
@@ -461,7 +451,7 @@ def build_domain_error_response(
                 "message": str(cause),
             }
 
-    safe_request_id = _sanitize_request_id(request_id)
+    safe_request_id = sanitize_request_id(request_id) or "unknown"
     status_code = _get_http_status(exc)
     headers: dict[str, str] = {
         "X-Error-Code": str(getattr(exc, "code", "EXCEPTION_999") or "EXCEPTION_999"),
@@ -527,9 +517,9 @@ class ExceptionHandlers:
 
     @staticmethod
     def _extract_request_id(request: Request) -> str:
-        """提取并校验请求追踪 ID（复用共享 RFC 9110 可见 ASCII 白名单）。"""
+        """提取并校验请求追踪 ID（共用 ``request_id.sanitize_request_id``，非法回退 ``unknown``）。"""
         raw = getattr(getattr(request, "state", None), "request_id", None)
-        return _sanitize_request_id(raw)
+        return sanitize_request_id(raw) or "unknown"
 
     async def _handle_exception(self, request: Request, exc: Exception) -> JSONResponse:
         """处理领域基类异常，自动映射到 HTTP 状态码

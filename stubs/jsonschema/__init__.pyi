@@ -6,6 +6,7 @@
 - Story 7-3 网关契约测试：Draft202012Validator 实例化（带 registry 解析 OpenAPI 文档内 $ref）
   + iter_errors() / is_valid()
 - Story 7-6 嵌入微服务契约测试：Draft202012Validator.validate()（带 registry 的文档内 $ref 解析）
+- Story 7-6 运行态契约：ValidationError.json_path（原生 Negative 漏网分类器的违规定位）
 """
 
 from typing import Any, Iterable
@@ -78,6 +79,8 @@ class ValidationError(Exception):
     Attributes:
         message: 错误描述
         path: JSON Pointer 形式的路径列表(逐层)
+        absolute_path: JSON Pointer 形式的绝对路径列表(逐层)
+        json_path: 以 ``$`` 起始的 JSON Pointer 字符串（Story 7-6 负向漏网分类器的违规定位）
         validator: 触发错误的校验器名称(如 "type", "required")
         instance: 触发错误的实际值
         schema: 触发错误的 schema 子树
@@ -86,6 +89,7 @@ class ValidationError(Exception):
     message: str
     path: list[Any]
     absolute_path: list[Any]
+    json_path: str
     validator: str
     instance: Any
     schema: dict[str, Any]

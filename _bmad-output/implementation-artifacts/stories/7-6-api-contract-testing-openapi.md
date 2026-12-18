@@ -895,8 +895,8 @@
 | 🟡 变异 | 去掉中间件清洗 / 把正则放宽为 `.*` / 删除网关 500 体的 `context` 或 `X-Request-ID` → 逐项红 → 还原绿 |
 | 🔄 重构 | 同步 `docs/api/openapi.yaml` 的 `components.headers.XRequestId` 描述为「清洗后回显」语义（**OD-9**），运行 `ruff` + `mypy` |
 
-- [ ] Subtask 6.1: 🔴 红 — 改写网关 500 兜底存量反断言并编写 `X-Request-ID` 清洗测试
-- [ ] Subtask 6.2: 🟢 绿 + 🟡 变异 + 🔄 重构 — 实现共享清洗函数、双中间件清洗与网关 500 兜底补全
+- [x] Subtask 6.1: 🔴 红 — 改写网关 500 兜底存量反断言并编写 `X-Request-ID` 清洗测试
+- [x] Subtask 6.2: 🟢 绿 + 🟡 变异 + 🔄 重构 — 实现共享清洗函数、双中间件清洗与网关 500 兜底补全
 
 #### TDD 循环 B：Schemathesis 匿名层（全部 72 已实现操作）
 
@@ -907,8 +907,8 @@
 | 🟡 变异 | 在内存副本规范中：把 `GET /system/health` 的 200 响应字段类型改错 → `response_schema_conformance` 红；给某操作移除 401 声明 → `status_code_conformance` 红；临时让探针路由返回未声明 503 → `not_a_server_error` 红；还原绿 |
 | 🔄 重构 | 固化探活/隔离夹具为模块内 `Shared Fixtures`，落档耗时实测 |
 
-- [ ] Subtask 6.3: 🔴 红 — 编写 Schemathesis 匿名层测试并运行确认失败
-- [ ] Subtask 6.4: 🟢 绿 — 匿名层转绿（逐项处置契约不符）
+- [x] Subtask 6.3: 🔴 红 — 编写 Schemathesis 匿名层测试并运行确认失败
+- [x] Subtask 6.4: 🟢 绿 — 匿名层转绿（逐项处置契约不符）
 
 #### TDD 循环 C：Schemathesis 认证 Positive/Negative 层与行为一致性层
 
@@ -919,14 +919,14 @@
 | 🟡 变异 | 把排除集中某 LLM/外部依赖操作移回 → 运行期 5xx/503 暴露 → 红（还原）；去掉 `headers=` 令牌注入（0/14 命中）或将令牌降权非 admin（11/14 命中）→ 双守卫必然 2xx 基线必红 → 还原绿 |
 | 🔄 重构 | 确定性与耗时复核（连续 5 次一致、全量套件 < 5 分钟、临时库与连接池零残留），以固定种子重跑 11 个原生 Negative 端点 ≥1000 例变异体并落档零漏网基线，运行 `ruff` + `mypy` |
 
-- [ ] Subtask 6.5: 🔴 红 → 🟢 绿 — 编写认证 Positive/Negative 层与行为一致性测试并转绿
-- [ ] Subtask 6.6: 🟡 变异 — 检出力实证（规范篡改 / 未声明状态码 / 未声明 5xx / 排除集与成功率守卫）
-- [ ] Subtask 6.7: 🔄 重构 — 固化确定性配置、临时库隔离与耗时预算实测
+- [x] Subtask 6.5: 🔴 红 → 🟢 绿 — 编写认证 Positive/Negative 层与行为一致性测试并转绿
+- [x] Subtask 6.6: 🟡 变异 — 检出力实证（规范篡改 / 未声明状态码 / 未声明 5xx / 排除集与成功率守卫）
+- [x] Subtask 6.7: 🔄 重构 — 固化确定性配置、临时库隔离与耗时预算实测
 
 **完成标准/Definition of Done:**
-- [ ] 匿名层、认证 Positive/Negative 层与行为一致性七类响应体全绿
-- [ ] 网关 500 兜底与 `X-Request-ID` 四处接线一致性单测全绿，`W-08` / `W-09` 承载到位
-- [ ] 全量 Schemathesis 套件墙钟耗时 < 5 分钟（乘 `SISYS_TEST_PARALLELISM`），连续 5 次结果一致，临时库零残留
+- [x] 匿名层、认证 Positive/Negative 层与行为一致性七类响应体全绿
+- [x] 网关 500 兜底与 `X-Request-ID` 四处接线一致性单测全绿，`W-08` / `W-09` 承载到位
+- [x] 全量 Schemathesis 套件墙钟耗时 < 5 分钟（乘 `SISYS_TEST_PARALLELISM`），连续 5 次结果一致，临时库零残留
 
 ---
 
@@ -1539,6 +1539,7 @@
 - [x] **Dev Story Task 2+3（2026-12-17）**：R3 `src/infrastructure/contracts/`（`YamlOpenApiSpecLoader` 递归结构拷贝解除锚点共享——实测 `copy.deepcopy` 的 memo 语义会保留 YAML 别名同一性，故事「deepcopy 解除锚点」口径据此修正；`OpenApiSpecValidatorAdapter` 两阶段容错 + 悬空 `$ref`（`referencing.PointerToNowhere`）报告态兜底）、`src/infrastructure/config/api_contract.py` 三工厂、组合根注册三端口（W-01/W-02/W-03 转绿）、R2 `src/application/ports/api_contract.py` + `services/api_contract_service.py`；`openapi-spec-validator` 迁入主依赖组（lock 仅 5 包 `groups` 变化）；`stubs/jsonschema/__init__.pyi` 增补 `Draft202012Validator.validate`
 - [x] **Dev Story Task 4（2026-12-18）**：`docs/api/openapi.yaml` 以运行时为结构真源、静态手写描述保留的一次性治理脚本重生成（71 路径 / 83 操作 / 126 schema；41 处 `nullable` 清零、3 条双前缀、畸形模板修正、`/security/integrity/verify` 误引修正、嵌入微服务拆分至 `docs/api/openapi-embedding.yaml`、死契约删除、11 项 `x-implemented: false` 白名单、单一 `Bearer` + 5 透传 `security: []`、27 个零契约操作补齐（含 3 个 multipart 规范名）、全部 83 个 operationId 冻结、错误响应以 `x-response-templates` 六锚点逐操作别名挂载（6 锚点 / 491 别名）、`ErrorResponse` 退役、静态先行形态（角色模型 DB 列宽上限 / `older_than_days` / `depth` / INT4 / `offset` / 7 处 `format: uuid` / `ToolVersionResponse.status` 四态 / 3 个可选请求体 `anyOf [$ref, null]` / `LogoutRequest` 组件））；12 个既有契约测试同步（`document_version` 删 6 个死契约测试、`embedding` 重组为 `TestEmbeddingContract`[W-07]）；AC-1 门禁 54/54 全绿、R2 `check_spec` 双规范零问题、6 类磁盘变异全部检出且字节级还原
 - [x] **Dev Story Task 5（2026-12-18）**：运行时 Schema 真实化——集中式生成器 `src/interfaces/api/openapi_schema.py`（元信息 / 单一 `Bearer` / 透传 5 操作 `security: []` / 按 `build_default_route_table()` 注入网关错误响应 / 精准剥离自动 422 / 注入 `DomainErrorResponse`+`DomainErrorDetail` 并提升 `$defs` / 碰撞与 `Body_*` 重命名 / `separate_input_output_schemas=False`）经 `api_app.py` 的 `schema_cache` 挂接；`shared_models.py` 以 `DomainErrorResponse`/`DomainErrorDetail`（`cause` 经 `json_schema_extra` 改写为两分支 `oneOf`）退役 `ErrorResponse`；全部 72 运行时操作显式 `operation_id` 与按冻结表 `S(op)` 的 `responses=`（36 处 `ErrorResponse` 引用迁移）；`auth.py` 保留单工厂 + 逐装饰器 `tags` + `_parse_role_id` + 字段上限 + `StrictBool`；边界加固（`older_than_days` / `version` INT4 / `offset` / `depth` / `format: uuid` ×7 / `_safe_suffix` / `dict.fromkeys` / `ToolVersionResponse.status` 四态）；3 检索路由去 `nonlocal`；`monitoring.py` 与嵌入服务声明同步。7 个既有单测文件红补 23 个边界/反闭包用例（7 文件 172 passed）；15 项磁盘变异全部杀死且字节级还原（7 项零漂移门禁靶向：`operationId` / getRole 404 / login 423 / 网关 403 / `context` 改可选 / `format: uuid` / `depth`；8 项单测靶向：UUID 守卫 / `StrictBool` / `older_than_days` / `version` / `offset` / 去重 / 安全扩展名 / 闭包缓存）；零漂移门禁 40/40、conformance 54/54、16 个既有 `test_api_contract_*.py` 全绿（`accessibility` 四维同步补 OpenAPI 3.1 `type: [T, "null"]` 等价归一），`test_port_contract_api_contract.py` 仅 Task 11 CLI 用例红（预期）、`test_api_contract_compatibility.py` 仅 Task 7 基线用例红（预期）；`openapi_schema.py` 覆盖率 93%、`create_app()` 双实例 `openapi()` 逐字节相等、`lint-imports` 5/5；接口层/架构/存储层单测 3800 passed、认证集成 66 passed
+- [x] **Dev Story Task 6（2026-12-18）**：循环 A——新建 `src/interfaces/api/request_id.py::sanitize_request_id`（`None → None`；非 `None` 标量 `str()`；`[\x21-\x7e]{1,128}` 全匹配否则 `None`），`exception_handlers.py`（`_extract_request_id` / `build_domain_error_response` 回退 `unknown`，删除私有 `_sanitize_request_id` / `_VALID_REQUEST_ID_RE`）、`exception_context.py`（非法回退 UUID）、`api_gateway.py::dispatch`（回退 `unknown`）三处共用；网关 500 兜底体补 `"context": {}` 与 `X-Request-ID` 头（W-08 / W-09 / OD-9，规范 `XRequestId` 描述已在 Task 4 先行）；`TestGatewayRejectionRendering`（7 例）与 `tests/unit/interfaces/api/test_request_id.py`（`TestSanitizeFunction` / `TestExceptionContextMiddleware` / `TestSharedWiring` AST 守卫，共 25 例）；`test_internal_error_logs_a_quoted_request_id` 的 ID 改为通过清洗的可见 ASCII（含双引号与反斜杠，仍断言日志加引号转义）。循环 B——匿名层 72 操作：15 个带路径参数操作的随机路径段被网关路径规范性校验先于认证以 400（`EXCEPTION_502 stage=path_validation`，声明内、实现合理）拒绝，测试口径改为「400 path_validation | 401」并新增确定性守卫「67 受保护操作以合法路径匿名调用恒 401 + `DomainErrorResponse` 校验」；`GATEWAY_METRICS_ALLOWED_NETWORKS` 改经 `contract_runtime(metrics_networks=...)` 注入（原手工 `setenv` 被夹具覆写）；检出力补真实规范内存篡改 ×2（`SystemHealthResponse.status` 改 integer → `response_schema_conformance`；删 `getRole` 401 → `status_code_conformance`）。循环 C——认证层 56 操作：共享传输层两处对齐 HTTP/requests 语义（`None` 查询参数不进 URL；可空查询参数的 JSON 化字面量 `"null"` 还原为省略——Schemathesis `jsonify_python_specific_types` 误伤 FastAPI `date-time` 解析）；原生 Negative 275 例实证「真实漏网 0、契约合法的生成器误判 95 例（`additionalProperties` 未约束对象的额外属性变异体等）」，新增 `schema_violations` 分类器（body + query + path + header 对静态契约）+ 自检，断言口径为「契约非法输入零 2xx」；角色路由 403 探针由 `GET /roles`（网关 `admin-roles` 规则仅限制 POST/PUT/DELETE，`list_roles` 任意认证用户可读——与处理器一致，非缺陷）改为 `GET /audit/logs`；411/413 改 `data=`（`starlette_testclient` 无 `content=`），413 用真实键 `GATEWAY_MAX_BODY_BYTES=16`；行为一致性补齐 400 / 401 / 403 ×3（role_routing + injection + metrics 来源网络）/ 411 / 413 / 429 / 500 九类真实响应体过 `DomainErrorResponse`。变异：M16–M21（去中间件清洗 / 正则放宽 `.*` / 删 `context` / 删 `X-Request-ID` / 去 dispatch 清洗 / 私有实现回退）与 M22–M24（排除集移回外部依赖操作 / 去令牌注入 / 令牌降权）9 项全部杀死且字节级还原；`stubs/jsonschema` 增补 `ValidationError.json_path`。实测：匿名层 27s、认证层 47s，两文件合跑连续 5 次 34 passed + 124 subtests、墙钟 50–56s（< 5 分钟）、临时库零残留（`pg_database` 零 `sisys_contract_*`）
 
 ### 文件清单 File List
 

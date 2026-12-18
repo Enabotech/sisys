@@ -43,6 +43,7 @@ from src.domain.ports.api_security_service import APISecurityServicePort, TokenA
 from src.domain.value_objects.gateway_decision import GatewayDecision
 from src.domain.value_objects.gateway_request import GatewayRequest, normalize_client_address
 from src.interfaces.api.auth_context import publish_auth_result, reset_auth_context
+from src.interfaces.api.request_id import sanitize_request_id
 
 logger = logging.getLogger(__name__)
 
@@ -366,7 +367,7 @@ class ApiGatewayMiddleware(BaseHTTPMiddleware):
         Returns:
             下游响应（补响应头）或拒绝响应
         """
-        request_id = getattr(request.state, "request_id", None) or "unknown"
+        request_id = sanitize_request_id(getattr(request.state, "request_id", None)) or "unknown"
         decision: GatewayDecision | None = None
         gateway_request: GatewayRequest | None = None
         try:
@@ -388,7 +389,11 @@ class ApiGatewayMiddleware(BaseHTTPMiddleware):
         return self._get_metrics() if self._get_metrics is not None else None
 
     def _reject(self, request: Request, request_id: str, exc: Exception, gateway_request: GatewayRequest | None) -> Response:
-        """渲染拒绝响应：领域异常经共享构造函数（计数一次），非领域异常为 500 兜底形态（自构并直接计数）."""
+        """渲染拒绝响应：领域异常经共享构造函数（计数一次），非领域异常为 500 兜底形态（自构并直接计数）.
+
+        500 兜底体与路由级 ``DomainErrorResponse`` 同形（``code`` / ``message`` / ``context`` + ``request_id``），
+        响应头补 ``X-Request-ID``（与响应体一致）；``request_id`` 已在 ``dispatch`` 经共享清洗。
+        """
         stage = _stage_of(exc)
         if isinstance(exc, DomainError):
             response = self._render_error(exc, request_id, metrics=self._metrics())
@@ -396,8 +401,11 @@ class ApiGatewayMiddleware(BaseHTTPMiddleware):
             metrics = self._metrics()
             response = JSONResponse(
                 status_code=500,
-                content={"error": {"code": "EXCEPTION_999", "message": "Internal server error"}, "request_id": request_id},
-                headers={"X-Error-Code": "EXCEPTION_999"},
+                content={
+                    "error": {"code": "EXCEPTION_999", "message": "Internal server error", "context": {}},
+                    "request_id": request_id,
+                },
+                headers={"X-Error-Code": "EXCEPTION_999", "X-Request-ID": request_id},
             )
             logger.exception("Gateway unexpected error (request_id=%s)", _quoted(request_id, _LOG_REQUEST_ID_LIMIT))
             if metrics is not None:

@@ -278,11 +278,36 @@ class PersistentASGITransport(RequestsTransport):
         cookies: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> Any:
+        if case.query:
+            case.query = _without_null_query_params(case)
         if base_url is None:
             base_url = case.get_full_base_url()
         return super().send(
             case, session=self._client, base_url=base_url, headers=headers, params=params, cookies=cookies, **kwargs
         )
+
+
+def _is_nullable_query_parameter(operation: Any, name: str) -> bool:
+    """查询参数声明是否可空（OpenAPI 3.1 ``type`` 数组含 ``"null"``）."""
+    parameter = operation.get_parameter(name, "query")
+    schema = (getattr(parameter, "definition", None) or {}).get("schema") or {}
+    declared = schema.get("type")
+    declared_types = declared if isinstance(declared, list) else [declared]
+    return "null" in declared_types
+
+
+def _without_null_query_params(case: Any) -> dict[str, Any]:
+    """可空查询参数的 ``None`` 还原为「省略」（HTTP 查询串无 null 字面量）.
+
+    Schemathesis 对 query 参数做 JSON 化（``None → "null"``、httpx 则把 ``None`` 序列化为空串），
+    FastAPI 会把 ``"null"`` 当作字符串解析——可空 ``date-time`` 参数因此被拒 400。
+    """
+    operation = case.operation
+    return {
+        key: value
+        for key, value in case.query.items()
+        if value is not None and not (value == "null" and _is_nullable_query_parameter(operation, key))
+    }
 
 
 _RATE_LIMIT_TIERS = ("IP", "AUTH", "USER", "USER_UPLOAD")
@@ -682,6 +707,73 @@ def domain_error_validator(spec: Mapping[str, Any]) -> Any:
     return jsonschema.Draft202012Validator(root)
 
 
+def _deref(spec: Mapping[str, Any], node: Any) -> Any:
+    """解析节点自身的 ``$ref``（``#/components/...``）；非引用原样返回。"""
+    if isinstance(node, dict) and "$ref" in node:
+        target: Any = spec
+        for part in str(node["$ref"])[2:].split("/"):
+            target = target[part.replace("~1", "/").replace("~0", "~")]
+        return target
+    return node
+
+
+def _validate_against(spec: Mapping[str, Any], schema: Mapping[str, Any], value: Any) -> list[str]:
+    """以静态 ``components`` 为引用根校验单个值，返回违规消息列表。"""
+    import jsonschema
+
+    validator = jsonschema.Draft202012Validator({**schema, "components": spec["components"]})
+    return [f"{error.json_path}: {error.message}" for error in validator.iter_errors(value)]
+
+
+def _multipart_view(body: Any) -> Any:
+    """multipart 用例体中的 ``bytes`` 部件按 ``format: binary`` 语义映射为字符串以便 schema 校验。"""
+    if isinstance(body, dict):
+        return {key: value.decode("latin-1") if isinstance(value, bytes) else value for key, value in body.items()}
+    return body
+
+
+def schema_violations(spec: Mapping[str, Any], operation: Any, case: Any) -> list[str]:
+    """判定用例的请求数据是否违反静态契约（body + query + path + header），返回违规消息列表。
+
+    Schemathesis 原生 Negative 在 ``additionalProperties`` 未约束（``true``）的对象上仍会生成「额外属性」变异体，
+    这类用例按契约实为合法输入（服务端 2xx 正确）；真实漏网定义为「契约非法输入被 2xx 接受」，据此区分。
+    """
+    from schemathesis.transports import NOT_SET
+
+    raw = operation.definition.raw
+    path_item = spec["paths"][operation.path]
+    declared: dict[str, dict[str, Mapping[str, Any]]] = {"query": {}, "path": {}, "header": {}, "cookie": {}}
+    required: dict[str, set[str]] = {"query": set(), "path": set(), "header": set(), "cookie": set()}
+    for parameter in [*path_item.get("parameters", []), *raw.get("parameters", [])]:
+        parameter = _deref(spec, parameter)
+        location, name = parameter["in"], parameter["name"]
+        declared[location][name] = parameter.get("schema") or {}
+        if parameter.get("required"):
+            required[location].add(name)
+
+    violations: list[str] = []
+    containers = {"query": case.query, "path": case.path_parameters, "header": case.headers or {}, "cookie": case.cookies or {}}
+    for location, values in containers.items():
+        values = values or {}
+        for name in required[location] - set(values):
+            violations.append(f"{location} 参数 {name} 缺失（必填）")
+        for name, schema in declared[location].items():
+            if name in values:
+                violations.extend(
+                    f"{location} 参数 {name}: {message}" for message in _validate_against(spec, schema, values[name])
+                )
+
+    if case.body is not NOT_SET:
+        request_body = _deref(spec, raw.get("requestBody") or {})
+        content = request_body.get("content") or {}
+        media_type = case.media_type or next(iter(content), None)
+        body_schema = (content.get(media_type) or {}).get("schema")
+        if body_schema is not None:
+            body = _multipart_view(case.body) if media_type != "application/json" else case.body
+            violations.extend(f"body: {message}" for message in _validate_against(spec, body_schema, body))
+    return violations
+
+
 _CAMEL_PATTERN = re.compile(r"^[a-z][a-zA-Z0-9]*$")
 
 
@@ -738,6 +830,7 @@ __all__ = [
     "postgres_env",
     "restore_resolver",
     "schema_operation_ids",
+    "schema_violations",
     "service_reachable",
     "stash_resolver",
 ]

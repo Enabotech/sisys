@@ -857,11 +857,13 @@ class TestRejectionRendering:
         assert harness.render_calls[0][1] == "req-abc-123"
 
 
-class TestInternalError:
-    """网关服务抛非领域异常 → 500 兜底形态."""
+class TestGatewayRejectionRendering:
+    """W-08：网关 500 兜底一致性——体含 ``error.context = {}`` 与清洗后 ``request_id``，响应头含 ``X-Error-Code`` 与
+    ``X-Request-ID``，日志保留 ``_quoted(request_id)``（清偿 7-5-DF1 / 7-5-DF2 / 7-3-DF30）."""
 
     async def test_non_domain_exception_renders_500_shape(self) -> None:
-        """500 + EXCEPTION_999（体与 X-Error-Code 同路由级形态、另补 request_id）、ERROR 日志、直接计数."""
+        """500 + EXCEPTION_999（体与 X-Error-Code 同路由级形态：code/message/context，另补 request_id）、
+        X-Request-ID 头、ERROR 日志、直接计数."""
         harness = _rejecting(RuntimeError("boom"))
         metrics = mock.Mock(spec=ExceptionMetricsPort)
         harness.get_metrics = lambda: metrics
@@ -869,15 +871,60 @@ class TestInternalError:
             response = await harness.request()
         assert response.status_code == 500
         assert response.json() == {
-            "error": {"code": "EXCEPTION_999", "message": "Internal server error"},
+            "error": {"code": "EXCEPTION_999", "message": "Internal server error", "context": {}},
             "request_id": "unknown",
         }
         assert response.headers["X-Error-Code"] == "EXCEPTION_999"
+        assert response.headers["X-Request-ID"] == "unknown"
         logger.exception.assert_called_once()
         assert harness.render_calls == []
         metrics.record_exception.assert_called_once_with("RuntimeError", None)
         for name, value in _SECURITY_HEADERS.items():
             assert response.headers[name] == value
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [("req-abc-123", "req-abc-123"), ("x" * 128, "x" * 128), ("bad id", "unknown"), ("x" * 129, "unknown")],
+        ids=["legal", "legal-max-length", "whitespace", "over-length"],
+    )
+    async def test_500_fallback_echoes_sanitized_request_id_in_header_and_body(self, raw: str, expected: str) -> None:
+        """state 带合法 request_id → 原样回显；非法值 → 网关回退 unknown；响应头与响应体恒一致."""
+        harness = _rejecting(RuntimeError("boom"))
+        app = harness.app()
+
+        @app.middleware("http")
+        async def set_request_id(request: Request, call_next: Any) -> Any:
+            request.state.request_id = raw
+            return await call_next(request)
+
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app, client=(_UNTRUSTED_PEER, 40000)), base_url="http://testserver"
+        ) as client:
+            response = await client.get(_PROBE_PATH)
+
+        assert response.status_code == 500
+        assert response.json()["request_id"] == expected
+        assert response.headers["X-Request-ID"] == expected
+
+    async def test_domain_rejection_echoes_request_id_in_header_and_body(self) -> None:
+        """领域拒绝经共享构造函数渲染：X-Request-ID 头与体一致（与 500 兜底同形态）."""
+        harness = _rejecting(_rejections()["path_validation"][0])
+        app = harness.app()
+
+        @app.middleware("http")
+        async def set_request_id(request: Request, call_next: Any) -> Any:
+            request.state.request_id = "bad id"
+            return await call_next(request)
+
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app, client=(_UNTRUSTED_PEER, 40000)), base_url="http://testserver"
+        ) as client:
+            response = await client.get(_PROBE_PATH)
+
+        assert response.status_code == 400
+        assert response.json()["request_id"] == "unknown"
+        assert response.headers["X-Request-ID"] == "unknown"
+        assert harness.render_calls[0][1] == "unknown"
 
     async def test_internal_error_has_neither_retry_after_nor_rate_headers(self) -> None:
         """500 兜底出口不带 Retry-After 与 X-RateLimit-*（该组头只出现在放行响应与 429 上）."""
@@ -1002,12 +1049,14 @@ class TestRejectionLogging:
         assert len(formatted) < 400
 
     async def test_internal_error_logs_a_quoted_request_id(self, caplog: pytest.LogCaptureFixture) -> None:
-        """500 兜底分支走 logger.exception（非领域异常不进拒绝日志的格式化函数）：请求 ID 同样加引号."""
+        """500 兜底分支走 logger.exception（非领域异常不进拒绝日志的格式化函数）：请求 ID 同样加引号.
+
+        ID 为通过共享清洗的可见 ASCII（含双引号与反斜杠）——日志里仍须加引号并转义，防止伪造字段边界。"""
         from starlette.middleware.base import BaseHTTPMiddleware
 
         class _RequestId(BaseHTTPMiddleware):
             async def dispatch(self, request: Request, call_next: Any) -> Any:
-                request.state.request_id = "x code=FAKE method=POST"
+                request.state.request_id = 'x"code=FAKE\\method=POST'
                 return await call_next(request)
 
         harness = _Harness()
@@ -1021,7 +1070,7 @@ class TestRejectionLogging:
                 response = await client.get(_PROBE_PATH)
         assert response.status_code == 500
         messages = [record.getMessage() for record in caplog.records]
-        assert messages == ['Gateway unexpected error (request_id="x code=FAKE method=POST")'], messages
+        assert messages == ['Gateway unexpected error (request_id="x\\"code=FAKE\\\\method=POST")'], messages
 
     async def test_injection_rejection_logs_rule_and_escaped_evidence(self, caplog: pytest.LogCaptureFixture) -> None:
         """注入拒绝：日志带特征级 rule 与加引号、转义控制字符的证据片段；证据不进响应体."""

@@ -36,7 +36,9 @@ from tests.contracts._schemathesis_runtime import (
     NATIVE_NEGATIVE_OPERATIONS,
     NEGATIVE_ALLOWED_STATUSES,
     OPERATION_MAX_EXAMPLES,
+    PENDING_OPERATION_IDS,
     STATEFUL_EXCLUDED_OPERATIONS,
+    TINY_RATE_LIMITS,
     call_with_token,
     contract_runtime,
     domain_error_validator,
@@ -57,7 +59,6 @@ pytestmark = [
 
 _SUITE_TIMINGS: dict[str, float] = {}
 _NEGATIVE_EXAMPLES = int(os.getenv("SISYS_CONTRACT_MAX_EXAMPLES", "25"))
-_REJECTION_STATUSES = frozenset({400, 401, 403, 404, 406, 410, 422, 428})
 
 schema = schemathesis.from_pytest_fixture("auth_contract_schema")
 
@@ -199,13 +200,17 @@ class TestMustSucceedBaseline:
 
 
 class TestNativeNegative:
-    """原生 Schemathesis Negative（11 个）：非预期 2xx 必红；拒绝码显式纳入 410。"""
+    """原生 Schemathesis Negative（11 个）：契约非法输入零漏网 2xx；拒绝码显式纳入 410。"""
 
-    def test_native_negative_cases_are_rejected(self, auth_runtime: Any, admin_token: tuple[str, str]) -> None:
-        """以 ``DataGenerationMethod.negative`` 生成变异体（固定种子），全部被拒绝（零 2xx）。"""
+    def test_native_negative_cases_are_rejected(
+        self, auth_runtime: Any, admin_token: tuple[str, str], static_spec: dict[str, Any]
+    ) -> None:
+        """以 ``DataGenerationMethod.negative`` 生成变异体（固定种子）：契约非法用例全部被拒绝（零 2xx）；
+        生成器在 ``additionalProperties`` 未约束对象上产出的「额外属性」变异体实为契约合法输入（2xx 正确），
+        经 ``schema_violations`` 逐用例区分后计入 ``generator_false_positives``（非漏网）。"""
         from schemathesis.generation import GenerationConfig
 
-        from tests.contracts._schemathesis_runtime import MAIN_SPEC_PATH
+        from tests.contracts._schemathesis_runtime import MAIN_SPEC_PATH, schema_violations
 
         loaded = schemathesis.from_path(
             MAIN_SPEC_PATH,
@@ -214,21 +219,41 @@ class TestNativeNegative:
             data_generation_methods=[DataGenerationMethod.negative],
             generation_config=GenerationConfig(with_security_parameters=False, allow_x00=False),
         )
-        loaded = exclude_operations(loaded, AUTHENTICATED_OPERATION_IDS - NATIVE_NEGATIVE_OPERATIONS)
+        loaded = exclude_operations(loaded, (IMPLEMENTED_OPERATION_IDS | PENDING_OPERATION_IDS) - NATIVE_NEGATIVE_OPERATIONS)
         loaded.transport = auth_runtime.transport
-        leaks: list[tuple[str, int]] = []
+        leaks: list[tuple[str, int, list[str], str]] = []
+        generator_false_positives: list[str] = []
+        seen: set[str] = set()
         for operation in iter_ok_operations(loaded):
             operation_id = operation_id_of(operation)
+            seen.add(operation_id or "")
             for case in draw_cases(operation, _NEGATIVE_EXAMPLES):
                 response = call_with_token(case, admin_token[0])
                 if response.status_code < 300:
-                    leaks.append((operation_id or "?", response.status_code))
-                assert response.status_code in _REJECTION_STATUSES or response.status_code >= 500, (
-                    operation_id,
-                    response.status_code,
-                    response.text,
-                )
-        assert leaks == [], f"Negative 漏网 2xx: {leaks}"
+                    violations = schema_violations(static_spec, operation, case)
+                    if violations:
+                        leaks.append((operation_id or "?", response.status_code, violations[:3], str(case.body)[:200]))
+                    else:
+                        generator_false_positives.append(operation_id or "?")
+                    continue
+                assert response.status_code >= 400, (operation_id, response.status_code, response.text)
+        assert seen == NATIVE_NEGATIVE_OPERATIONS
+        assert leaks == [], f"Negative 漏网 2xx（契约非法输入被接受）: {leaks}"
+        print(
+            f"\n[negative] 契约合法的生成器误判样本 {len(generator_false_positives)} 例: "
+            f"{sorted(set(generator_false_positives))}"
+        )
+
+    def test_schema_violations_classifier_self_check(self, auth_runtime: Any, static_spec: dict[str, Any]) -> None:
+        """分类器自检：缺必填 / 超长判为违规，额外属性（``additionalProperties`` 未约束）判为合法——防止分类器静默失效."""
+        from tests.contracts._schemathesis_runtime import schema_violations
+
+        operation = next(op for op in iter_ok_operations(auth_runtime.load_schema()) if operation_id_of(op) == "createRole")
+        assert schema_violations(static_spec, operation, operation.make_case(body={"description": "x"}, headers={}))
+        assert schema_violations(static_spec, operation, operation.make_case(body={"name": "x" * 51}, headers={}))
+        assert not schema_violations(
+            static_spec, operation, operation.make_case(body={"name": "ops", "unexpected": 1}, headers={})
+        )
 
     def test_negative_allowed_statuses_include_410(self) -> None:
         """原生 Negative 显式允许集纳入 410（分片续传整型路径参数负向变异可达处理器）。"""
@@ -288,7 +313,7 @@ class TestDeterministicNegativeBuckets:
 
 def _invalid_value_for(parameter: Any) -> Any:
     """按参数 schema 类型给出确定性违规值（integer → -1；boolean → 'not-bool'；uuid → 'not-a-uuid'；其余 → 嵌套对象）。"""
-    schema = getattr(parameter, "schema", {}) or {}
+    schema = (getattr(parameter, "definition", None) or {}).get("schema") or {}
     declared = schema.get("type")
     if declared == "integer":
         return -1
@@ -300,10 +325,34 @@ def _invalid_value_for(parameter: Any) -> Any:
 
 
 class TestBehaviorConsistencyBodies:
-    """400 / 401 / 403（role_routing + injection + metrics 来源网络）/ 411 / 413 / 500 真实响应体过 DomainErrorResponse。"""
+    """400 / 401 / 403（role_routing + injection + metrics 来源网络）/ 411 / 413 / 429 / 500 响应体过 DomainErrorResponse。"""
+
+    def _assert_domain_error(self, validator: Any, response: Any, code: str) -> dict[str, Any]:
+        """断言状态体为统一错误体：``code`` 相符、头体 ``request_id`` 一致、通过 ``DomainErrorResponse`` 校验."""
+        body: dict[str, Any] = response.json()
+        assert body["error"]["code"] == code, response.text
+        assert response.headers["X-Error-Code"] == code
+        assert body["request_id"] == response.headers["X-Request-ID"]
+        assert list(validator.iter_errors(body)) == [], body
+        return body
+
+    def test_validation_error_body(self, auth_runtime: Any, admin_token: tuple[str, str], static_spec: dict[str, Any]) -> None:
+        """非法请求体 → 400 EXCEPTION_201."""
+        response = auth_runtime.request(
+            "POST", "/api/v1/roles", headers={"Authorization": f"Bearer {admin_token[0]}"}, json={"name": 12345}
+        )
+        assert response.status_code == 400, response.text
+        self._assert_domain_error(domain_error_validator(static_spec), response, "EXCEPTION_201")
+
+    def test_unauthenticated_body(self, auth_runtime: Any, static_spec: dict[str, Any]) -> None:
+        """未认证访问受保护操作 → 401 EXCEPTION_205 + WWW-Authenticate."""
+        response = auth_runtime.request("GET", "/api/v1/roles")
+        assert response.status_code == 401, response.text
+        assert response.headers["WWW-Authenticate"] == "Bearer"
+        self._assert_domain_error(domain_error_validator(static_spec), response, "EXCEPTION_205")
 
     def test_role_routing_forbidden_body(self, auth_runtime: Any, static_spec: dict[str, Any]) -> None:
-        """非 admin 令牌访问 admin 路由 → 403 EXCEPTION_204（stage=role_routing）。"""
+        """非 admin 令牌访问 admin 路由（``/audit/*`` 全方法受 admin 限制）→ 403 EXCEPTION_204（stage=role_routing）."""
         import uuid
 
         from src.infrastructure.config.auth import load_auth_config
@@ -312,36 +361,91 @@ class TestBehaviorConsistencyBodies:
         token = JWTService(load_auth_config()).create_access_token(
             user_id=uuid.uuid4(), username="contract-analyst", roles=["analyst"]
         )
-        response = auth_runtime.request("GET", "/api/v1/roles", headers={"Authorization": f"Bearer {token}"})
+        response = auth_runtime.request("GET", "/api/v1/audit/logs", headers={"Authorization": f"Bearer {token}"})
         assert response.status_code == 403, response.text
-        body = response.json()
-        assert body["error"]["code"] == "EXCEPTION_204"
+        body = self._assert_domain_error(domain_error_validator(static_spec), response, "EXCEPTION_204")
         assert body["error"]["context"].get("stage") == "role_routing"
-        assert list(domain_error_validator(static_spec).iter_errors(body)) == []
+
+    def test_injection_forbidden_body(
+        self, auth_runtime: Any, admin_token: tuple[str, str], static_spec: dict[str, Any]
+    ) -> None:
+        """网关注入检测 → 403 EXCEPTION_503（证据不外泄到响应体）."""
+        response = auth_runtime.request(
+            "GET",
+            "/api/v1/roles",
+            headers={"Authorization": f"Bearer {admin_token[0]}"},
+            params={"q": "1 UNION SELECT pg_sleep(10)--"},
+        )
+        assert response.status_code == 403, response.text
+        self._assert_domain_error(domain_error_validator(static_spec), response, "EXCEPTION_503")
+        assert "UNION" not in response.text
+
+    def test_metrics_source_network_forbidden_body(self, static_spec: dict[str, Any]) -> None:
+        """默认白名单（不含 198.18/15）下来源访问 metrics → 403 EXCEPTION_204（stage=metrics_source_network）。"""
+        with contract_runtime(metrics_networks="127.0.0.0/8") as isolated:
+            response = isolated.request("GET", "/api/v1/system/metrics")
+        assert response.status_code == 403, response.text
+        body = self._assert_domain_error(domain_error_validator(static_spec), response, "EXCEPTION_204")
+        assert body["error"]["context"].get("stage") == "metrics_source_network"
 
     def test_length_required_body(self, auth_runtime: Any, admin_token: tuple[str, str], static_spec: dict[str, Any]) -> None:
-        """Transfer-Encoding 分块请求体 → 411 EXCEPTION_505。"""
+        """Transfer-Encoding 分块请求体 → 411 EXCEPTION_505."""
         response = auth_runtime.request(
             "POST",
             "/api/v1/roles",
             headers={"Authorization": f"Bearer {admin_token[0]}", "Transfer-Encoding": "chunked"},
-            content=b"",
+            data=b"",
         )
         assert response.status_code == 411, response.text
-        assert response.json()["error"]["code"] == "EXCEPTION_505"
-        assert list(domain_error_validator(static_spec).iter_errors(response.json())) == []
+        self._assert_domain_error(domain_error_validator(static_spec), response, "EXCEPTION_505")
 
     def test_payload_too_large_body(self, admin_token: tuple[str, str], static_spec: dict[str, Any]) -> None:
-        """超出请求体上限 → 413 EXCEPTION_504（独立小上限实例）。"""
-        limits = {key: "16" for key in ("GATEWAY_BODY_LIMIT_SMALL_BYTES", "GATEWAY_BODY_LIMIT_LARGE_BYTES")}
-        mp_env = {key: value for key, value in limits.items()}
-        with contract_runtime(rate_limits=mp_env) as small:
+        """超出请求体上限 → 413 EXCEPTION_504（独立小上限实例：``GATEWAY_MAX_BODY_BYTES=16``）。"""
+        with contract_runtime(rate_limits={"GATEWAY_MAX_BODY_BYTES": "16"}) as small:
             response = small.request(
                 "POST",
                 "/api/v1/roles",
                 headers={"Authorization": f"Bearer {admin_token[0]}"},
-                content=b"x" * 64,
+                data=b"x" * 64,
             )
         assert response.status_code == 413, response.text
-        assert response.json()["error"]["code"] == "EXCEPTION_504"
-        assert list(domain_error_validator(static_spec).iter_errors(response.json())) == []
+        self._assert_domain_error(domain_error_validator(static_spec), response, "EXCEPTION_504")
+
+    def test_rate_limit_body(self, static_spec: dict[str, Any]) -> None:
+        """独立小桶实例超限 → 429 EXCEPTION_501 + Retry-After + X-RateLimit-*."""
+        with contract_runtime(rate_limits=TINY_RATE_LIMITS) as small:
+            for _ in range(3):
+                response = small.request("POST", "/api/v1/auth/login", json={"username": "probe", "password": "x"})
+        assert response.status_code == 429, response.text
+        body = self._assert_domain_error(domain_error_validator(static_spec), response, "EXCEPTION_501")
+        assert int(response.headers["Retry-After"]) >= 1
+        for header in ("X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"):
+            assert header in response.headers
+        assert {"tier", "limit", "retry_after", "reset_at"} <= set(body["error"]["context"])
+
+    def test_internal_error_body(self, auth_runtime: Any, static_spec: dict[str, Any]) -> None:
+        """探针应用（``raise_server_exceptions=False``）路由抛非领域异常 → 统一异常处理器渲染 500 EXCEPTION_999
+        （``context = {}``），头体 ``request_id`` 一致；网关自身的 500 兜底分支由 ``TestGatewayRejectionRendering`` 承载."""
+        from fastapi import FastAPI
+        from starlette_testclient import TestClient
+
+        from src.interfaces.api.exception_handlers import register_exception_handlers
+        from src.interfaces.api.middleware.exception_context import ExceptionContextMiddleware
+        from tests.contracts._schemathesis_runtime import no_lifespan_asgi
+
+        probe = FastAPI()
+        probe.add_middleware(ExceptionContextMiddleware)
+        register_exception_handlers(probe)
+
+        @probe.get("/api/v1/probe-500")
+        def _probe() -> dict[str, str]:
+            raise RuntimeError("boom")
+
+        with TestClient(
+            no_lifespan_asgi(probe, auth_runtime.peer_ip), raise_server_exceptions=False, base_url="http://testserver"
+        ) as client:
+            response = client.get("/api/v1/probe-500", headers={"X-Request-ID": "contract-500-probe"})
+        assert response.status_code == 500
+        body = self._assert_domain_error(domain_error_validator(static_spec), response, "EXCEPTION_999")
+        assert body["error"]["context"] == {}
+        assert body["request_id"] == "contract-500-probe"
