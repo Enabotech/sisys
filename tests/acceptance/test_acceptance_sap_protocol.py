@@ -7,7 +7,7 @@
 
 14 场景三属性分档表（外部服务依赖 / 前置状态 / 断言面）:
 | 场景 | 外部服务依赖 | 前置状态（Given 装配） | 断言面（Then） |
-| AC-1.1 四类型单播+BROADCAST 全员送达 | 无 | 手工 bus + 替身黑板/守卫 + 三接收方 | 15 字段全等 + epics 十键 |
+| AC-1.1 四类型单播+BROADCAST 全员送达 | 无 | 手工 bus + 替身黑板/守卫 + 三接收方 | 16 字段全等 + epics 十键 |
 | AC-1.2 优先级出队 | 无 | 手工 bus + 单接收方 | URGENT>HIGH>NORMAL×3>LOW 插队+同级 FIFO |
 | AC-1.3 校验面+关闭态 | 无 | 手工 bus + 单接收方 | 461 reason 闭集 + close 动作清单 |
 | AC-2.1 关联送达 | 无 | 两方装配（响应方回发） | correlation 匹配 + 双重送达 |
@@ -16,7 +16,7 @@
 | AC-3.1 MVCC 真实 Redis | Redis（场景级 redis marker） | 真实 RedisPublicBlackboard | v2==v1+1 + get 读回 + 自清理 |
 | AC-3.2 L4 真实链 449 | Redis（场景级 redis marker） | 实例化 CEO + 真实 guard | 449 透传 + 零写入 |
 | AC-3.3 零写入+写失败 | 无（替身面不挂 redis） | 手工 bus + 两接收方 | 零 post + 投影锚 + 正交性 + 462 |
-| AC-4.1 序列化往返 | 无 | 15 字段满载实例 | 逐字段相等 + ValidationError 透传 |
+| AC-4.1 序列化往返 | 无 | 16 字段满载实例 | 逐字段相等 + ValidationError 透传 |
 | AC-4.2 组合根接线 | 无（bootstrap 注册表） | bootstrap | resolve 四件 + 注入链 + fail-fast |
 | AC-5.1 P95 双锚 | 无（进程内委托计时） | _PERF_CACHE 委托 | <0.2s/<0.05s + 正向锚 21 |
 | AC-5.2 并发 50 | 无 | 手工 bus + 单接收方 | 50/50 零丢失 + 队列清空 |
@@ -266,7 +266,7 @@ def _make_handler(received: list[Any]) -> Any:
     "AC-1.1 - 四种单播类型逐一送达与 BROADCAST 全员送达",
 )
 def test_ac_1_1_unicast_and_broadcast(context: dict[str, Any]) -> None:
-    """AC-1.1: 四种单播类型 15 字段全等 + BROADCAST 全员送达（分发面合一）。"""
+    """AC-1.1: 四种单播类型 16 字段全等 + BROADCAST 全员送达（分发面合一）。"""
 
 
 @scenario(
@@ -353,9 +353,9 @@ def when_send_broadcast(context: dict[str, Any]) -> None:
     context["sent_broadcast_message"] = message
 
 
-@then("每种类型消息 15 字段与发送实例全等且 epics 十键逐键一致")
+@then("每种类型消息 16 字段与发送实例全等且 epics 十键逐键一致")
 def then_unicast_delivered_fields(context: dict[str, Any]) -> None:
-    """投递保真面：15 字段 Pydantic 实例全等 + epics 十键逐键 + 行为输入键点名
+    """投递保真面：16 字段 Pydantic 实例全等 + epics 十键逐键 + 行为输入键点名
     （按 message_id 过滤——BDD 全 when 先于 then，BROADCAST 已同队到达，总数断言
     时序脆弱）。"""
     receiver_id = context["receiver_ids"][0]
@@ -366,7 +366,7 @@ def then_unicast_delivered_fields(context: dict[str, Any]) -> None:
     for sent in sent_messages:
         assert sent.message_id in got_by_id, f"单播消息 {sent.message_id} 未送达"
         got = got_by_id[sent.message_id]
-        assert got == sent, "15 字段 Pydantic 实例应全等（投递保真面）"
+        assert got == sent, "16 字段 Pydantic 实例应全等（投递保真面）"
     ten_keys = (
         "message_id",
         "conversation_id",
@@ -1448,7 +1448,7 @@ def then_462_fail_loud(context: dict[str, Any]) -> None:
     "AC-4.1 - JSON 序列化往返保真",
 )
 def test_ac_4_1_serialization_roundtrip(context: dict[str, Any]) -> None:
-    """AC-4.1: 15 字段满载实例 JSON 往返逐字段保真 + 坏 JSON ValidationError 透传。"""
+    """AC-4.1: 16 字段满载实例 JSON 往返逐字段保真 + 坏 JSON ValidationError 透传。"""
 
 
 @scenario(
@@ -1459,7 +1459,7 @@ def test_ac_4_2_port_wiring(context: dict[str, Any]) -> None:
     """AC-4.2: resolve 四件 + 注入链 + fail-fast ConfigurationError。"""
 
 
-@given("构造 15 字段全显式赋值的 SAPMessage 实例")
+@given("构造 16 字段全显式赋值的 SAPMessage 实例")
 def given_full_message(context: dict[str, Any]) -> None:
     """满载实例（UUID/datetime tz-aware/枚举/dict 嵌套全显式——最大体积形态）。"""
     from datetime import UTC, datetime
@@ -1484,6 +1484,7 @@ def given_full_message(context: dict[str, Any]) -> None:
         context={"嵌套": {"层级": 1}, "tags": ["a", "b"]},
         requires_response=True,
         timeout_seconds=120,
+        protocol_version="1.0",
     )
 
 
@@ -1500,7 +1501,7 @@ def when_roundtrip(context: dict[str, Any]) -> None:
 
 @then("往返实例与原实例逐字段相等")
 def then_roundtrip_equal(context: dict[str, Any]) -> None:
-    """15 字段逐值保真（UUID/datetime ISO 感知/枚举 str 值/dict 嵌套——NFR-INT-05 格式基线）。"""
+    """16 字段逐值保真（UUID/datetime ISO 感知/枚举 str 值/dict 嵌套——NFR-INT-05 格式基线）。"""
     original = context["full_message"]
     roundtrip = context["roundtrip_message"]
     assert roundtrip == original, "往返实例应 Pydantic 全等"
@@ -1643,7 +1644,7 @@ def then_delivery_p95(context: dict[str, Any]) -> None:
 
 @then("序列化 P95 小于 50ms（常量单源 SAP_SERIALIZATION_P95_LIMIT_SECONDS 等值断言）")
 def then_serialization_p95(context: dict[str, Any]) -> None:
-    """epics L1924 钦定（15 字段满载实例往返口径）。"""
+    """epics L1924 钦定（16 字段满载实例往返口径）。"""
     assert context["serialization_limit"] == 0.05, "SAP_SERIALIZATION_P95_LIMIT_SECONDS 应为 0.05（常量单源）"
     assert context["serialization_p95"] < context["serialization_limit"], (
         f"序列化 P95 应 < {context['serialization_limit']}s，实际 {context['serialization_p95']}s"

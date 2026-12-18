@@ -24,7 +24,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from src.domain.events.enums import IsolationLevel
-from src.interfaces.sap.types import MessagePriority, MessageType
+from src.interfaces.sap.types import SAP_PROTOCOL_VERSION, MessagePriority, MessageType
 
 
 def _utc_now() -> datetime:
@@ -33,13 +33,13 @@ def _utc_now() -> datetime:
 
 
 class SAPMessage(BaseModel):
-    """SAP 结构化消息（15 字段）
+    """SAP 结构化消息（16 字段）
 
-    必需字段 10（epics 验收点名）：message_id / conversation_id / sender_id /
+    核心字段 10（epics 验收点名）：message_id / conversation_id / sender_id /
     receiver_id / message_type / priority / content / correlation_id /
     isolation_level / blackboard_visible。
-    补充字段 5（设计文档）：timestamp / subject / context /
-    requires_response / timeout_seconds。
+    补充字段 6（设计文档 + Story 7-6）：timestamp / subject / context /
+    requires_response / timeout_seconds / protocol_version。
 
     约定：
     - receiver_id 广播时约定值 "broadcast"（message_type=broadcast 组合）
@@ -47,6 +47,8 @@ class SAPMessage(BaseModel):
       MVP 阶段可空默认 None）
     - conversation_id 与 PublicBlackboard 端口 str 键的换算（str(conv_id)）
       归 5.11 处理
+    - protocol_version 默认取 ``SAP_PROTOCOL_VERSION``（遗留 15 字段报文归一 "1.0"）；
+      对端版本的格式与兼容窗口校验由 ``bus.deserialize`` 模块级函数在模型校验后执行
 
     Attributes:
         message_id: 消息唯一标识（UUID）
@@ -64,6 +66,7 @@ class SAPMessage(BaseModel):
         context: 结构化上下文（默认空 dict）
         requires_response: 是否期待响应（默认 False）
         timeout_seconds: 响应超时秒数（默认 300）
+        protocol_version: 协议版本（``major.minor``，默认 "1.0"——Story 7-6 AC-5）
     """
 
     message_id: uuid.UUID
@@ -81,6 +84,7 @@ class SAPMessage(BaseModel):
     context: dict[str, Any] = Field(default_factory=dict)
     requires_response: bool = False
     timeout_seconds: int = 300
+    protocol_version: str = SAP_PROTOCOL_VERSION
 
 
 __all__ = ["SAPMessage"]

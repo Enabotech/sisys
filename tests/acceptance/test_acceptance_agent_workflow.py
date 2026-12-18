@@ -798,23 +798,24 @@ def then_failure_reason_last_verification(context: dict[str, Any]) -> None:
 
 @scenario(
     "test_acceptance_agent_workflow.feature",
-    "AC-4.1 - SAP 消息十五字段定义完整",
+    "AC-4.1 - SAP 消息十六字段定义完整",
 )
-def test_ac_4_1_sap_fifteen_fields(context: dict[str, Any]) -> None:
-    """AC-4.1: 15 字段存在性与类型 + 10 必需字段逐一点名（验收 tripwire）。"""
+def test_ac_4_1_sap_sixteen_fields(context: dict[str, Any]) -> None:
+    """AC-4.1: 16 字段存在性与类型 + 10 必需字段逐一点名（验收 tripwire；Story 7-6 增 protocol_version）。"""
 
 
-@then("SAPMessage 模型包含十五个字段且类型正确")
-def then_sap_message_fifteen_fields(context: dict[str, Any]) -> None:
-    """15 字段存在性与类型（验收 tripwire——AC-4×3 与 Task 2 单测断言面重复，
-    保留为静态绊线先例）。"""
+@then("SAPMessage 模型包含十六个字段且类型正确")
+def then_sap_message_sixteen_fields(context: dict[str, Any]) -> None:
+    """16 字段存在性与类型（验收 tripwire——AC-4×3 与 Task 2 单测断言面重复，
+    保留为静态绊线先例；Story 7-6 增 protocol_version 第 16 字段）。"""
     import datetime
     import uuid as uuid_module
 
     from src.interfaces.sap.message import SAPMessage
 
     field_names = set(SAPMessage.model_fields)
-    assert len(field_names) == 15, f"字段总数应为 15: {field_names}"
+    assert len(field_names) == 16, f"字段总数应为 16: {field_names}"
+    assert "protocol_version" in field_names, "Story 7-6 协议版本字段缺失"
 
     message = SAPMessage(
         message_id=uuid_module.uuid4(),

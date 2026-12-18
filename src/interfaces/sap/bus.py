@@ -30,7 +30,7 @@ from src.application.ports.public_blackboard import PublicBlackboard
 from src.domain.exceptions import SAPBlackboardWriteError, SAPBusStateError, SAPTimeoutError
 from src.domain.value_objects.isolation_access import AccessOperation, IsolationResource
 from src.interfaces.sap.message import SAPMessage
-from src.interfaces.sap.types import MessagePriority, MessageType
+from src.interfaces.sap.types import MessagePriority, MessageType, check_protocol_version
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +70,7 @@ class SAPBus(Protocol):
         通道（V1 契约知悉——需确定性投递语义的调用方应避免 close 并发窗口）。
 
         Args:
-            message: SAP 消息（15 字段 Pydantic 载体）
+            message: SAP 消息（16 字段 Pydantic 载体）
 
         Raises:
             SAPBusStateError: 461——未注册接收方/非 UUID 标识/BROADCAST 组合违规/总线已关闭
@@ -127,24 +127,27 @@ def serialize(message: SAPMessage) -> str:
         message: SAP 消息实例
 
     Returns:
-        JSON 字符串（15 字段——UUID/datetime ISO 感知/枚举 str 值/dict 嵌套）
+        JSON 字符串（16 字段——UUID/datetime ISO 感知/枚举 str 值/dict 嵌套/协议版本）
     """
     return message.model_dump_json()
 
 
 def deserialize(payload: str) -> SAPMessage:
-    """反序列化 JSON 字符串为 SAPMessage
+    """反序列化 JSON 字符串为 SAPMessage（模型校验后执行协议版本校验）
 
     Args:
         payload: JSON 字符串（wire format）
 
     Returns:
-        SAPMessage 实例
+        SAPMessage 实例（遗留 15 字段报文的 ``protocol_version`` 归一为默认 "1.0"）
 
     Raises:
-        pydantic.ValidationError: 坏 JSON/缺字段（Schema 层契约——原样透传不包装）
+        pydantic.ValidationError: 坏 JSON/缺字段/非字符串版本（Schema 层契约——原样透传不包装）
+        SAPProtocolVersionError: EXCEPTION_463——对端协议版本格式非法或不在兼容窗口内
     """
-    return SAPMessage.model_validate_json(payload)
+    message = SAPMessage.model_validate_json(payload)
+    check_protocol_version(message.protocol_version)
+    return message
 
 
 class InProcessSAPBus:

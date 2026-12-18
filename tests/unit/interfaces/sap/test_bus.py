@@ -170,14 +170,14 @@ async def _wait_delivery(received_lists: list[list[Any]], expected: int, timeout
 
 
 class TestUnicastDelivery:
-    """四种单播类型逐一送达（15 字段全等 + epics 十键 + 行为输入键）。"""
+    """四种单播类型逐一送达（16 字段全等 + epics 十键 + 行为输入键）。"""
 
     @pytest.mark.parametrize(
         "message_type",
         [MessageType.REQUEST, MessageType.RESPONSE, MessageType.NOTIFICATION, MessageType.DEBATE],
     )
     async def test_unicast_type_delivered_equal(self, message_type: MessageType) -> None:
-        """每种类型：handler 收到实例与发送实例 15 字段全等 + 十键逐键。"""
+        """每种类型：handler 收到实例与发送实例 16 字段全等 + 十键逐键。"""
         bus, _, _ = _make_bus()
         received: list[SAPMessage] = []
 
@@ -196,7 +196,7 @@ class TestUnicastDelivery:
         await bus.send(message)
         await _wait_delivery([received], 1)
         got = received[0]
-        assert got == message, "15 字段 Pydantic 实例应全等"
+        assert got == message, "16 字段 Pydantic 实例应全等"
         ten_keys = (
             "message_id",
             "conversation_id",
@@ -659,7 +659,7 @@ class TestSerialization:
     """JSON wire format 往返保真（NFR-INT-05 格式基线——Pydantic v2 薄封装）。"""
 
     def test_roundtrip_full_message(self) -> None:
-        """15 字段满载实例往返逐字段相等（UUID/datetime tz-aware/枚举 str/dict 嵌套）。"""
+        """16 字段满载实例往返逐字段相等（UUID/datetime tz-aware/枚举 str/dict 嵌套）。"""
         from datetime import UTC, datetime
 
         from src.domain.events.enums import IsolationLevel

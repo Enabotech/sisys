@@ -15,7 +15,7 @@
     并且 三个接收方以 UUID 标识订阅消息
     当 依次发送 REQUEST RESPONSE NOTIFICATION DEBATE 四种单播消息
     并且 三个接收方场景下发送 BROADCAST 消息
-    那么 每种类型消息 15 字段与发送实例全等且 epics 十键逐键一致
+    那么 每种类型消息 16 字段与发送实例全等且 epics 十键逐键一致
     并且 BROADCAST 全员送达同一 message_id
 
   场景: AC-1.2 - 四级优先级乱序插队与同级 FIFO 出队
@@ -88,7 +88,7 @@
   # === AC-4: 序列化契约与端口接线 ===
 
   场景: AC-4.1 - JSON 序列化往返保真
-    假如 构造 15 字段全显式赋值的 SAPMessage 实例
+    假如 构造 16 字段全显式赋值的 SAPMessage 实例
     当 serialize 后 deserialize 往返
     那么 往返实例与原实例逐字段相等
     并且 坏 JSON 反序列化抛 pydantic ValidationError 原样透传

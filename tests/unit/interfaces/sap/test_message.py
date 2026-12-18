@@ -1,7 +1,7 @@
 """SAP 消息 Schema 单元测试（Story 5-3 — FR-IF-03 SAP 消息契约定义）
 
 覆盖接口层 SAP（Structured Agent Protocol）消息 Pydantic 契约：
-- SAPMessage 15 字段存在性与类型（10 必需 + 5 补充——epics 验收点名 + 设计文档）
+- SAPMessage 16 字段存在性与类型（10 核心 + 6 补充——epics 验收点名 + 设计文档 + Story 7-6 protocol_version）
 - MessageType 五值 / MessagePriority 四值枚举集合
 - 四默认值（priority=NORMAL / isolation_level=L4_HARD / blackboard_visible=False /
   timeout_seconds=300）
@@ -53,25 +53,25 @@ def _make_message(**overrides):
 
 
 # ===================================================================
-# 15 字段存在性与类型（AC-4.1）
+# 16 字段存在性与类型（AC-4.1；Story 7-6 增 protocol_version 第 16 字段）
 # ===================================================================
 
 
-class TestFifteenFields:
-    """SAPMessage 模型 15 字段存在性与类型断言（10 必需逐一点名）。"""
+class TestSixteenFields:
+    """SAPMessage 模型 16 字段存在性与类型断言（10 核心逐一点名 + 6 无默认必填精确区分）。"""
 
-    def test_model_has_exactly_fifteen_fields(self) -> None:
-        """字段总数 15（多字段/少字段均红——Schema 演进绊线）。"""
+    def test_model_has_exactly_sixteen_fields(self) -> None:
+        """字段总数 16（多字段/少字段均红——Schema 演进绊线）。"""
         from src.interfaces.sap.message import SAPMessage
 
         fields = SAPMessage.model_fields
-        assert len(fields) == 15, f"字段总数应为 15，实际 {len(fields)}: {sorted(fields)}"
+        assert len(fields) == 16, f"字段总数应为 16，实际 {len(fields)}: {sorted(fields)}"
 
-    def test_ten_required_fields_named(self) -> None:
-        """epics 验收点名的 10 必需字段逐一点名存在。"""
+    def test_ten_core_fields_named(self) -> None:
+        """epics 验收点名的 10 核心字段逐一点名存在。"""
         from src.interfaces.sap.message import SAPMessage
 
-        required_ten = (
+        core_ten = (
             "message_id",
             "conversation_id",
             "sender_id",
@@ -83,16 +83,31 @@ class TestFifteenFields:
             "isolation_level",
             "blackboard_visible",
         )
-        for name in required_ten:
-            assert name in SAPMessage.model_fields, f"必需字段缺失: {name}"
+        for name in core_ten:
+            assert name in SAPMessage.model_fields, f"核心字段缺失: {name}"
 
-    def test_five_supplemental_fields_named(self) -> None:
-        """设计文档补充的 5 字段存在（timestamp/subject/context/requires_response/timeout_seconds）。"""
+    def test_six_required_fields_without_default(self) -> None:
+        """Pydantic 无默认必填恰 6 字段（核心 10 中的 priority/correlation_id/isolation_level/blackboard_visible 带默认）。"""
         from src.interfaces.sap.message import SAPMessage
 
-        supplemental_five = ("timestamp", "subject", "context", "requires_response", "timeout_seconds")
-        for name in supplemental_five:
+        required = {name for name, field in SAPMessage.model_fields.items() if field.is_required()}
+        assert required == {"message_id", "conversation_id", "sender_id", "receiver_id", "message_type", "content"}, required
+
+    def test_six_supplemental_fields_named(self) -> None:
+        """设计文档补充的 6 字段存在（含 Story 7-6 的 protocol_version）。"""
+        from src.interfaces.sap.message import SAPMessage
+
+        supplemental_six = ("timestamp", "subject", "context", "requires_response", "timeout_seconds", "protocol_version")
+        for name in supplemental_six:
             assert name in SAPMessage.model_fields, f"补充字段缺失: {name}"
+
+    def test_protocol_version_is_str_defaulting_to_1_0(self) -> None:
+        """``protocol_version`` 类型 ``str``、默认 ``"1.0"``（与 ``SAP_PROTOCOL_VERSION`` 单一真源一致）。"""
+        from src.interfaces.sap.message import SAPMessage
+        from src.interfaces.sap.types import SAP_PROTOCOL_VERSION
+
+        assert SAPMessage.model_fields["protocol_version"].annotation is str
+        assert _make_message().protocol_version == SAP_PROTOCOL_VERSION == "1.0"
 
     def test_field_types(self) -> None:
         """关键字段类型断言（UUID/str/enum/dict/bool/int/datetime）。"""

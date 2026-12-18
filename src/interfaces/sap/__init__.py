@@ -12,14 +12,25 @@ middleware.py（协议中间件——消息签名/审计）归 V2。
 
 from src.interfaces.sap.bus import InProcessSAPBus, SAPBus, deserialize, serialize
 from src.interfaces.sap.message import SAPMessage
-from src.interfaces.sap.types import MessagePriority, MessageType
+from src.interfaces.sap.types import (
+    SAP_PROTOCOL_VERSION,
+    SAP_SUPPORTED_PROTOCOL_VERSIONS,
+    MessagePriority,
+    MessageType,
+    check_protocol_version,
+    validate_supported_versions,
+)
 
 __all__ = [
     "InProcessSAPBus",
     "MessagePriority",
     "MessageType",
+    "SAP_PROTOCOL_VERSION",
+    "SAP_SUPPORTED_PROTOCOL_VERSIONS",
     "SAPBus",
     "SAPMessage",
+    "check_protocol_version",
     "deserialize",
     "serialize",
+    "validate_supported_versions",
 ]
