@@ -1,5 +1,7 @@
 """Shared pytest configuration."""
 
+from __future__ import annotations
+
 import os
 import sys
 
@@ -11,9 +13,10 @@ import sys
 # model cost map" 告警并阻塞数秒（litellm 判定值为 .lower()=="true"）。
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -21,6 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 # Import all fixtures from fixtures.py for shared access
 from tests.fixtures import *  # noqa: F403, F401
+from tests.fixtures import (
+    module_referenced_domain_events,
+    restore_test_domain_events,
+    stash_test_domain_events,
+)
 
 # Add project root to Python path so `src` can be imported
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,6 +43,42 @@ def _bootstrap_once() -> None:
 
     get_test_env()
     bootstrap()
+
+
+# =============================================================================
+# 领域事件注册表隔离（Story 7-6 W-11）
+# DomainEvent._registry 是进程级全局注册表：测试代码在模块级定义的事件类会在 pytest 收集期注册
+# （__init_subclass__ 自动注册 event_type(init=False) 或模块级 DomainEvent.register()），跨目录泄漏到
+# 同进程其它用例（如包级注册计数 53 的校验）。session 级夹具在会话开始暂存并弹出全部测试代码条目，
+# module 级夹具仅在本模块用例执行期间回填模块命名空间引用的条目，结束后弹出本模块执行期新增的全部
+# 测试条目（含函数体内定义）——任一模块执行期零跨模块测试事件泄漏。
+# =============================================================================
+
+if TYPE_CHECKING:
+    from src.domain.events.base import DomainEvent
+
+#: 会话开始时清出的测试事件注册项（供 module 级夹具按模块命名空间引用按需回填）
+_STASHED_TEST_EVENTS: dict[str, type[DomainEvent]] = {}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _stash_module_level_test_events() -> Iterator[None]:
+    """会话开始即弹出收集期注册的全部测试事件（跨模块不泄漏），会话结束原样还原。"""
+    _STASHED_TEST_EVENTS.update(stash_test_domain_events())
+    yield
+    restore_test_domain_events(_STASHED_TEST_EVENTS)
+    _STASHED_TEST_EVENTS.clear()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _module_referenced_test_events(request: pytest.FixtureRequest) -> Iterator[None]:
+    """本模块用例执行期间回填模块命名空间（定义或导入）引用的测试事件注册项，结束后弹出本模块新增的全部测试条目。"""
+    from src.domain.events import DomainEvent
+
+    referenced = module_referenced_domain_events(request.module, _STASHED_TEST_EVENTS)
+    DomainEvent._registry.update(referenced)
+    yield
+    stash_test_domain_events()
 
 
 # =============================================================================

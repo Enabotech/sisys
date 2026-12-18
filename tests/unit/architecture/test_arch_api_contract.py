@@ -183,6 +183,104 @@ paths:
         """``--expect-events`` 与包级注册数不符 → 非零退出（注册完整性绊线）。"""
         assert _load_tool().main(["--spec", str(_MAIN_SPEC), "--expect-events", "52"]) != 0
 
+    def test_foreign_test_event_does_not_break_package_check(self) -> None:
+        """注册表混入测试代码定义的事件（存量单测模块级定义形态）→ 包级集合相等仍成立，退出 0。"""
+        from dataclasses import field
+
+        from src.domain.events import DomainEvent
+
+        class _ForeignEvent(DomainEvent):
+            event_type: str = field(default="ScriptForeignEvent", init=False)
+
+        try:
+            assert "ScriptForeignEvent" in DomainEvent._registry
+            assert _load_tool().main(["--spec", str(_MAIN_SPEC)]) == 0
+        finally:
+            DomainEvent._registry.pop("ScriptForeignEvent", None)
+
+    def test_stale_package_event_entry_is_reported(self) -> None:
+        """包内定义之外的残留注册项（如已删除事件类的注册）→ 集合不等，非零退出并报告「多余注册」。"""
+        from dataclasses import field
+
+        from src.domain.events import DomainEvent
+
+        class _GhostEvent(DomainEvent):
+            event_type: str = field(default="GhostEvent", init=False)
+
+        _GhostEvent.__module__ = "src.domain.events.ghost_events"
+        try:
+            assert _load_tool().main(["--spec", str(_MAIN_SPEC)]) != 0
+        finally:
+            DomainEvent._registry.pop("GhostEvent", None)
+
+
+class TestDomainEventRegistryIsolation:
+    """W-11 配套：模块级测试事件不跨模块泄漏（session 暂存 + module 按需回填）与静态事件扫描的正确性。"""
+
+    def test_static_event_scan_matches_package_registry(self) -> None:
+        """脚本的 AST 扫描（含 ``field(default="X", init=False)`` 形态）恰为 53 且与包内注册键集合相等。"""
+        from src.domain.events import DomainEvent
+
+        defined = _load_tool().expected_events()
+        registered = {key for key, cls in DomainEvent._registry.items() if cls.__module__.startswith("src.domain.events")}
+        assert len(defined) == 53
+        assert defined == registered
+
+    def test_stash_pops_only_test_owned_entries_and_restore_roundtrips(self) -> None:
+        """暂存仅弹出 ``tests.*`` 定义/登记的条目（生产事件不动），还原后原样回位。"""
+        from dataclasses import field
+
+        from src.domain.events import DomainEvent
+        from tests.fixtures import restore_test_domain_events, stash_test_domain_events, test_owned_domain_events
+
+        class _IsolationProbe(DomainEvent):
+            event_type: str = field(default="ContractIsolationProbe", init=False)
+
+        try:
+            production_before = {key: cls for key, cls in DomainEvent._registry.items() if key != "ContractIsolationProbe"}
+            assert set(test_owned_domain_events()) == {"ContractIsolationProbe"}
+
+            stashed = stash_test_domain_events()
+
+            assert stashed == {"ContractIsolationProbe": _IsolationProbe}
+            assert "ContractIsolationProbe" not in DomainEvent._registry
+            assert {key: cls for key, cls in DomainEvent._registry.items()} == production_before
+            restore_test_domain_events(stashed)
+            assert DomainEvent._registry["ContractIsolationProbe"] is _IsolationProbe
+        finally:
+            DomainEvent._registry.pop("ContractIsolationProbe", None)
+
+    def test_module_referenced_domain_events_selects_namespace_classes(self) -> None:
+        """模块命名空间引用（定义或导入）的条目被回填，未被引用的条目不回填。"""
+        from dataclasses import field
+        from types import SimpleNamespace
+
+        from src.domain.events import DomainEvent
+        from tests.fixtures import module_referenced_domain_events
+
+        class _ReferencedEvent(DomainEvent):
+            event_type: str = field(default="ContractReferencedEvent", init=False)
+
+        class _UnreferencedEvent(DomainEvent):
+            event_type: str = field(default="ContractUnreferencedEvent", init=False)
+
+        stashed = {"ContractReferencedEvent": _ReferencedEvent, "ContractUnreferencedEvent": _UnreferencedEvent}
+        try:
+            consumer = SimpleNamespace(ImportedEvent=_ReferencedEvent)
+            assert module_referenced_domain_events(consumer, stashed) == {"ContractReferencedEvent": _ReferencedEvent}
+            assert module_referenced_domain_events(SimpleNamespace(), stashed) == {}
+            assert module_referenced_domain_events(None, stashed) == {}
+        finally:
+            DomainEvent._registry.pop("ContractReferencedEvent", None)
+            DomainEvent._registry.pop("ContractUnreferencedEvent", None)
+
+    def test_no_module_level_test_events_registered_outside_their_modules(self) -> None:
+        """全量单测同进程下（收集期已导入全部模块级测试事件类）：会话级隔离夹具保证任一非归属模块
+        执行期注册表零 ``tests.*`` 条目——本模块不引用任何模块级测试事件，断言恒成立；单独运行时为空集。"""
+        from tests.fixtures import test_owned_domain_events
+
+        assert test_owned_domain_events() == {}
+
 
 class TestCoverageGatesInterfacesTier:
     """7-4-OD-25 / 7-5-OD-6 清偿：``scripts/check_coverage_gates.py`` 增设接口层 ≥85% 档位（摸底实测 96%）。"""

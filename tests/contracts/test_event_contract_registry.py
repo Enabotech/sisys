@@ -57,10 +57,22 @@ def test_package_import_registers_all_events() -> None:
         assert DomainEvent._registry[event_type].__name__ == event_type
 
 
+def _declared_event_type(statement: ast.AnnAssign) -> str | None:
+    """读取 ``event_type`` 声明的字面量（``"X"`` 或 ``field(default="X", init=False)`` 两种形态）。"""
+    value = statement.value
+    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+        return value.value
+    if isinstance(value, ast.Call):
+        for keyword in value.keywords:
+            if keyword.arg == "default" and isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str):
+                return keyword.value.value
+    return None
+
+
 def _all_event_classes() -> set[str]:
-    """静态扫描全部 ``DomainEvent`` 子类的 ``event_type`` 默认值。"""
+    """静态扫描 ``src/domain/events/`` 下全部直接继承 ``DomainEvent`` 的类声明的 ``event_type`` 字面量集合。"""
     names: set[str] = set()
-    for py_file in _EVENTS_DIR.glob("*.py"):
+    for py_file in sorted(_EVENTS_DIR.glob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef):
@@ -74,8 +86,9 @@ def _all_event_classes() -> set[str]:
                     and isinstance(statement.target, ast.Name)
                     and statement.target.id == "event_type"
                 ):
-                    if isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str):
-                        names.add(statement.value.value)
+                    literal = _declared_event_type(statement)
+                    if literal is not None:
+                        names.add(literal)
     return names
 
 

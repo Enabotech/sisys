@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import asyncio
 import sys
 from pathlib import Path
@@ -27,6 +28,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+_EVENTS_PACKAGE = "src.domain.events"
+_EVENTS_DIR = _REPO_ROOT / "src" / "domain" / "events"
 _DEFAULT_STRICT_SPEC = _REPO_ROOT / "docs" / "api" / "openapi.yaml"
 _DEFAULT_LENIENT_SPEC = _REPO_ROOT / "docs" / "api" / "openapi-embedding.yaml"
 _DEFAULT_EXPECT_EVENTS = 53
@@ -81,42 +84,57 @@ def _check_spec(service: Any, spec: Path, *, enforce_domain_error: bool) -> bool
 
 
 def _check_event_registry(expected: int) -> bool:
-    """校验领域事件包级注册数等于期望值（仅统计 ``src/domain/events`` 包内定义的事件类，排除进程内合成样本）。"""
+    """校验领域事件包级注册：包内注册键集合 == 包内 ``DomainEvent`` 子类声明的 ``event_type`` 集合且计数等于期望值。
+
+    仅统计 ``src/domain/events`` 包内定义的事件类——测试代码在进程内定义/登记的合成事件不参与
+    （注册表是进程级全局的，模块级测试事件类会在收集期注册）。
+    """
     from src.domain.events import DomainEvent
 
+    defined = expected_events()
     registered = {
-        event_type: cls
+        event_type
         for event_type, cls in DomainEvent._registry.items()
-        if getattr(cls, "__module__", "").startswith("src.domain.events")
+        if getattr(cls, "__module__", "").startswith(_EVENTS_PACKAGE)
     }
-    print(f"📦 领域事件注册: {len(registered)} 个（期望 {expected}）")
-    if len(registered) != expected:
-        missing = sorted(expected_events() - set(registered))
-        print(f"  ❌ 注册数不符；缺失: {missing or '-'}")
+    ok = registered == defined and len(defined) == expected
+    print(f"📦 领域事件注册: 包内注册 {len(registered)} / 包内定义 {len(defined)}（期望 {expected}）")
+    if not ok:
+        print(f"  ❌ 未注册: {sorted(defined - registered) or '-'}；多余注册: {sorted(registered - defined) or '-'}")
         return False
     print("  ✅ 通过")
     return True
 
 
-def expected_events() -> set[str]:
-    """静态扫描 ``src/domain/events/`` 下全部 ``DomainEvent`` 子类的 ``event_type`` 默认值。"""
-    import ast
+def _declared_event_type(statement: ast.AnnAssign) -> str | None:
+    """读取 ``event_type`` 声明的字面量（``"X"`` 或 ``field(default="X", init=False)`` 两种形态）。"""
+    value = statement.value
+    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+        return value.value
+    if isinstance(value, ast.Call):
+        for keyword in value.keywords:
+            if keyword.arg == "default" and isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str):
+                return keyword.value.value
+    return None
 
+
+def expected_events() -> set[str]:
+    """静态扫描 ``src/domain/events/`` 下全部直接继承 ``DomainEvent`` 的类声明的 ``event_type`` 字面量集合。"""
     names: set[str] = set()
-    for py_file in (_REPO_ROOT / "src" / "domain" / "events").glob("*.py"):
+    for py_file in sorted(_EVENTS_DIR.glob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
-            if not isinstance(node, ast.ClassDef):
+            if not isinstance(node, ast.ClassDef) or not any(ast.unparse(base) == "DomainEvent" for base in node.bases):
                 continue
             for statement in node.body:
                 if (
                     isinstance(statement, ast.AnnAssign)
                     and isinstance(statement.target, ast.Name)
                     and statement.target.id == "event_type"
-                    and isinstance(statement.value, ast.Constant)
-                    and isinstance(statement.value.value, str)
                 ):
-                    names.add(statement.value.value)
+                    literal = _declared_event_type(statement)
+                    if literal is not None:
+                        names.add(literal)
     return names
 
 

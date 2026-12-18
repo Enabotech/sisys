@@ -241,6 +241,9 @@ _MODIFIED_TESTS: tuple[str, ...] = (
     "tests/unit/architecture/test_sqlalchemy_architecture.py",
     "tests/unit/domain/exceptions/test_sap_exceptions.py",
     "tests/unit/domain/exceptions/test_code_ranges.py",
+    "tests/conftest.py",
+    "tests/fixtures.py",
+    "tests/unit/infrastructure/messaging/test_event_outbox_adapter.py",
 )
 
 _FILE_LIST_HEADINGS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -2143,7 +2146,7 @@ def _file_list_equal() -> None:
     assert len(_MODIFIED_SRC) == 48
     assert len(_MODIFIED_DOCS) == 5
     assert len(_CREATED_TESTS) == 26
-    assert len(_MODIFIED_TESTS) == 32
+    assert len(_MODIFIED_TESTS) == 35
 
 
 @then("全部交付文件磁盘存在且非空")

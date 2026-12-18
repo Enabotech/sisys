@@ -8,11 +8,13 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import urllib.parse
 import uuid
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Generator, Mapping
 from contextlib import asynccontextmanager
-from typing import TypeVar
+from pathlib import Path
+from typing import TYPE_CHECKING, TypeVar
 
 import aiohttp
 import pytest
@@ -25,6 +27,9 @@ from tests.isolation import (
     generate_test_tenant,
     tenant_context,
 )
+
+if TYPE_CHECKING:
+    from src.domain.events.base import DomainEvent
 
 # =============================================================================
 # Session 级 fixture - 环境配置
@@ -397,3 +402,63 @@ def resolver() -> Resolver:
 def resolve_port(resolver: Resolver, port_name: str, interface: type[T]) -> T:
     """解析端口并返回正确类型（用于 fixture 返回类型推导）"""
     return resolver.resolve(port_name, interface)
+
+
+# =============================================================================
+# 领域事件注册表隔离 - Story 7-6（W-11）
+# 用途：``DomainEvent._registry`` 是进程级全局注册表，测试代码定义的事件类会在 pytest 收集期（模块级）
+#       或用例执行期（函数体内）注册（``__init_subclass__`` 自动注册 ``event_type(init=False)`` 或
+#       ``DomainEvent.register()``），跨模块泄漏到同进程其它用例（如包级注册计数 53 的校验）。
+#       由 ``tests/conftest.py`` 的 session 级 autouse 夹具在会话开始暂存并弹出全部测试条目，
+#       module 级夹具按模块命名空间引用按需回填、模块结束弹出本模块执行期新增的全部测试条目。
+# =============================================================================
+
+_TEST_EVENT_MODULE_PREFIX = "tests."
+_TESTS_ROOT = Path(__file__).resolve().parent
+
+
+def _is_test_module(module_name: str) -> bool:
+    """模块是否为测试代码：优先按模块文件是否位于 ``tests/`` 目录判定（pytest 缺省 ``prepend`` 导入模式下，
+    无 ``__init__.py`` 的目录以基名导入，``__module__`` 不含 ``tests.`` 前缀），无文件信息时回退前缀判定。"""
+    module = sys.modules.get(module_name)
+    module_file = getattr(module, "__file__", None)
+    if module_file:
+        try:
+            return Path(module_file).resolve().is_relative_to(_TESTS_ROOT)
+        except (OSError, ValueError):
+            return False
+    return module_name.startswith(_TEST_EVENT_MODULE_PREFIX)
+
+
+def test_owned_domain_events() -> dict[str, type[DomainEvent]]:
+    """当前注册表中由测试代码定义/登记的事件条目（按类所在模块判定）。"""
+    from src.domain.events import DomainEvent
+
+    return {
+        event_type: cls for event_type, cls in DomainEvent._registry.items() if _is_test_module(getattr(cls, "__module__", ""))
+    }
+
+
+def stash_test_domain_events() -> dict[str, type[DomainEvent]]:
+    """弹出全部测试代码定义/登记的事件注册项并返回（会话开始时清出收集期注册的条目）。"""
+    from src.domain.events import DomainEvent
+
+    stashed = test_owned_domain_events()
+    for event_type in stashed:
+        DomainEvent._registry.pop(event_type, None)
+    return stashed
+
+
+def restore_test_domain_events(stashed: Mapping[str, type[DomainEvent]]) -> None:
+    """还原暂存的事件注册项。"""
+    from src.domain.events import DomainEvent
+
+    DomainEvent._registry.update(stashed)
+
+
+def module_referenced_domain_events(
+    module_namespace: object, stashed: Mapping[str, type[DomainEvent]]
+) -> dict[str, type[DomainEvent]]:
+    """暂存条目中被模块命名空间（定义或导入）引用的部分——该模块用例执行期间须保持注册。"""
+    referenced = vars(module_namespace).values() if module_namespace is not None else ()
+    return {event_type: cls for event_type, cls in stashed.items() if any(obj is cls for obj in referenced)}

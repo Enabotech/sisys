@@ -144,10 +144,14 @@ class TestEventRegistry:
         assert cls is AgentDecided
 
     def test_registry_contains_all_subclasses(self) -> None:
-        """注册表应包含所有通过 __init_subclass__ 注册的子类"""
-        # 所有通过 __init_subclass__ 注册的事件类型应存在于注册表
+        """注册表应包含所有通过 __init_subclass__ 注册的生产事件子类
+
+        测试代码定义的子类按注册表隔离纪律（tests/conftest.py 会话/模块级夹具）仅在其所属模块
+        用例执行期间注册，不参与本断言。
+        """
         for subclass in DomainEvent.__subclasses__():
-            # 检查子类是否有 event_type field defined with init=False
+            if not subclass.__module__.startswith("src."):
+                continue
             if hasattr(subclass, "__dataclass_fields__"):
                 et_field = subclass.__dataclass_fields__.get("event_type")
                 if et_field is not None and not et_field.init:
