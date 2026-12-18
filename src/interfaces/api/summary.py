@@ -17,11 +17,11 @@ from src.domain.ports.auth_service import AuthServicePort
 from src.domain.ports.resolver import get_resolver
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 logger = logging.getLogger(__name__)
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
-
 
 # ===================================================================
 # 请求/响应 Schema
@@ -72,7 +72,6 @@ class SummaryResponse(BaseModel):
 # 认证依赖
 # ===================================================================
 
-
 # ===================================================================
 # 路由工厂
 # ===================================================================
@@ -98,36 +97,34 @@ def create_summary_router(
     router = APIRouter(prefix="/api/v1/search", tags=["search"])
 
     # 延迟获取服务实例，避免模块导入时 DI 容器未初始化
-    _summary_service: Any = summary_service
-    _auth_service: AuthServicePort | None = auth_service
-    _layered_retrieval: Any = layered_retrieval
 
     def _get_summary_service() -> Any:
-        nonlocal _summary_service
-        if _summary_service is None:
-            _summary_service = get_resolver().resolve("summary_generation_service")
-        return _summary_service
+        return summary_service if summary_service is not None else get_resolver().resolve("summary_generation_service")
 
     def _get_layered_retrieval() -> Any:
-        nonlocal _layered_retrieval
-        if _layered_retrieval is None:
-            _layered_retrieval = get_resolver().resolve("layered_retrieval_service")
-        return _layered_retrieval
+        return layered_retrieval if layered_retrieval is not None else get_resolver().resolve("layered_retrieval_service")
 
     async def _get_current_user(
         token: str | None = Depends(oauth2_scheme),
     ) -> TokenPayload:
         """验证 Bearer token（经共享认证依赖），未认证请求直接拒绝"""
-        nonlocal _auth_service
-        if _auth_service is None:
-            _auth_service = get_resolver().resolve("auth_service")
-        payload: TokenPayload = await get_current_user_dependency(_auth_service)(token)
+        service = auth_service if auth_service is not None else get_resolver().resolve("auth_service")
+        payload: TokenPayload = await get_current_user_dependency(service)(token)
         return payload
 
     # 允许测试覆盖认证依赖
     current_user_dep = get_current_user_override or _get_current_user
 
-    @router.post("/summary", response_model=SummaryResponse, summary="生成契约化结构化摘要")
+    @router.post(
+        "/summary",
+        response_model=SummaryResponse,
+        summary="生成契约化结构化摘要",
+        operation_id="generateSummary",
+        responses={
+            422: {"model": DomainErrorResponse, "description": "业务规则校验拒绝"},
+            500: {"model": DomainErrorResponse, "description": "服务器内部错误（可预期的外部依赖失败）"},
+        },
+    )
     async def generate_summary(
         request: SummaryRequest,
         current_user: TokenPayload = Depends(current_user_dep),
@@ -195,7 +192,6 @@ def create_summary_router(
 
 # 模块级默认实例
 summary_router = create_summary_router()
-
 
 __all__ = [
     "SummaryRequest",

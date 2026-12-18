@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI
 
@@ -18,6 +19,7 @@ from src.interfaces.api.exception_handlers import register_exception_handlers
 from src.interfaces.api.middleware.api_gateway import ApiGatewayMiddleware
 from src.interfaces.api.middleware.exception_context import ExceptionContextMiddleware
 from src.interfaces.api.middleware.session import SessionMiddleware
+from src.interfaces.api.openapi_schema import build_openapi_schema
 
 logger = logging.getLogger(__name__)
 
@@ -170,4 +172,14 @@ def create_app() -> FastAPI:
     app.include_router(create_plans_router())
     app.include_router(create_checkpoints_router())
     app.include_router(create_archive_query_router())
+    # 运行时 OpenAPI 集中生成器挂接（Story 7-6——保持 FastAPI setup() 对 /openapi.json 的惰性调用契约与缓存语义；
+    # 文档开关 GATEWAY_DOCS_ENABLED=false 时四条文档路由仍不注册，既有开关语义不变）
+    schema_cache: dict[str, dict[str, Any]] = {}
+
+    def _openapi(**kwargs: Any) -> dict[str, Any]:
+        if not schema_cache:
+            schema_cache["document"] = build_openapi_schema(app)
+        return schema_cache["document"]
+
+    setattr(app, "openapi", _openapi)
     return app

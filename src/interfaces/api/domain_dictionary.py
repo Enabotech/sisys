@@ -7,15 +7,16 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable
+from typing import Annotated, Any, Callable
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Path, status
 from fastapi.security import OAuth2PasswordBearer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from src.domain.ports.auth_service import AuthServicePort
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ class DictionaryEntryCreate(BaseModel):
     term: str = Field(..., min_length=1, max_length=200)
     entity_type: str = Field(..., min_length=1, max_length=50)
     category: str = Field(default="general", max_length=50)
-    active: bool = True
+    active: StrictBool = True
 
 
 class DictionaryEntryUpdate(BaseModel):
@@ -55,8 +56,8 @@ class DictionaryEntryUpdate(BaseModel):
 
     entity_type: str = Field(..., min_length=1, max_length=50)
     category: str = Field(default="general", max_length=50)
-    active: bool = True
-    version: int = Field(default=1, ge=1)
+    active: StrictBool = True
+    version: int = Field(default=1, ge=1, le=2_147_483_646)
 
 
 class DictionaryEntryResponse(BaseModel):
@@ -182,6 +183,7 @@ def create_document_dictionary_router(
         "/entries",
         response_model=DictionaryListResponse,
         summary="列出词条",
+        operation_id="listDictionaryEntries",
     )
     async def list_entries(
         category: str | None = None,
@@ -237,6 +239,8 @@ def create_document_dictionary_router(
         response_model=DictionaryEntryResponse,
         status_code=status.HTTP_201_CREATED,
         summary="添加词条",
+        operation_id="addDictionaryEntry",
+        responses={409: {"model": DomainErrorResponse, "description": "状态冲突"}},
     )
     async def add_entry(
         payload: DictionaryEntryCreate,
@@ -268,6 +272,11 @@ def create_document_dictionary_router(
         "/entries/{term}",
         response_model=DictionaryEntryResponse,
         summary="修改词条",
+        operation_id="updateDictionaryEntry",
+        responses={
+            404: {"model": DomainErrorResponse, "description": "资源不存在"},
+            409: {"model": DomainErrorResponse, "description": "状态冲突"},
+        },
     )
     async def update_entry(
         term: str,
@@ -303,6 +312,8 @@ def create_document_dictionary_router(
         status_code=status.HTTP_204_NO_CONTENT,
         response_model=None,
         summary="删除词条",
+        operation_id="deleteDictionaryEntry",
+        responses={404: {"model": DomainErrorResponse, "description": "资源不存在"}},
     )
     async def delete_entry(
         term: str,
@@ -322,6 +333,7 @@ def create_document_dictionary_router(
         "/refresh",
         response_model=NotificationResponse,
         summary="触发热更新",
+        operation_id="refreshDictionary",
     )
     async def refresh_dictionary(
         current_user: TokenPayload = Depends(get_current_user),
@@ -344,6 +356,7 @@ def create_document_dictionary_router(
         response_model=DictionarySnapshotResponse,
         status_code=status.HTTP_201_CREATED,
         summary="创建快照",
+        operation_id="createDictionarySnapshot",
     )
     async def create_snapshot(
         current_user: TokenPayload = Depends(get_current_user),
@@ -365,9 +378,11 @@ def create_document_dictionary_router(
         "/rollback/{version}",
         response_model=NotificationResponse,
         summary="回滚至指定版本",
+        operation_id="rollbackDictionary",
+        responses={404: {"model": DomainErrorResponse, "description": "资源不存在"}},
     )
     async def rollback(
-        version: int,
+        version: Annotated[int, Path(ge=1, le=2_147_483_647)],
         current_user: TokenPayload = Depends(get_current_user),
     ) -> NotificationResponse:
         """回滚至指定版本
@@ -388,6 +403,7 @@ def create_document_dictionary_router(
         "/snapshots",
         response_model=list[DictionarySnapshotResponse],
         summary="列出快照",
+        operation_id="listDictionarySnapshots",
     )
     async def list_snapshots(
         current_user: TokenPayload = Depends(get_current_user),

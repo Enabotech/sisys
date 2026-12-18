@@ -82,6 +82,7 @@ def create_archive_query_router(
         "/query",
         response_model=BlmChainTraceResponse,
         summary="查询 BLM 链路追溯",
+        operation_id="queryBlmChainTrace",
     )
     async def query_blm_chain_trace(
         plan_id: UUID,

@@ -841,8 +841,8 @@
 | 🟡 变异 | 恢复自动 `HTTPValidationError` 422 / 误删显式业务 422 / 漏注入非豁免 403 或 429 / 把 `Bearer` 换回 `OAuth2PasswordBearer` / 把 `POST /auth/logout` 保留 `security` / 在 `_patch_domain_error_detail_schema` 硬编码 `$ref` / 漏 `pop("default")` 或保留 Pydantic 原生 `additionalProperties` 第二分支 → 单测红 → 还原绿 |
 | 🔄 重构 | 策略表驱动，运行 `ruff` + `mypy` + `lint-imports` |
 
-- [ ] Subtask 5.1: 🔴 红 — 确认零漂移门禁红清单并编写生成器单测
-- [ ] Subtask 5.2: 🟢 绿 — 实现集中式 OpenAPI 生成器与共享错误模型并在 `create_app` 挂接
+- [x] Subtask 5.1: 🔴 红 — 确认零漂移门禁红清单并编写生成器单测
+- [x] Subtask 5.2: 🟢 绿 — 实现集中式 OpenAPI 生成器与共享错误模型并在 `create_app` 挂接
 
 #### TDD 循环 B：全路由 `operation_id` / `responses=`、`auth.py` 逐装饰器 `tags`、边界加固与零漂移转绿
 
@@ -853,15 +853,15 @@
 | 🟡 变异 | 改坏一个 `operation_id` / 删除一个路由的 `responses` 404 / 把某响应模型字段改为可选 / 还原 `_parse_role_id` 为裸 `UUID()` / 还原 `older_than_days` 为无上限 `int` → 零漂移门禁与单测逐项红 → 还原绿 |
 | 🔄 重构 | 共享归一化对账器 `_openapi_reconcile.py` 按「归一化真源表」收敛（忽略 `title`/`description`/`example(s)` 与响应属性 `default`；比对参数 `default`、`required` 集合、有序 `enum` 与 `format`；等价归一 `anyOf[T, null]` 与 `type: [T, "null"]`、解包单元素 `allOf`、`additionalProperties` 三值格与 schema 对象递归、`204` 签名 `None`、请求体结构签名树；`visiting` 栈判环），零漂移门禁与全部 `test_api_contract_*.py` 全绿；实测落档 400/401/403 行为一致性 |
 
-- [ ] Subtask 5.3: 🟢 绿 — 全路由 `operation_id` 与按冻结表 `S(op)` 新增操作专属 `responses=`、`auth.py` 逐装饰器 `tags`（不拆 router）与 `_parse_role_id`、`tools.py` 四态 `Literal`、边界加固（含 `StrictBool` ×4 / 7 处 `format: uuid` / `depth`）及 3 检索路由去 `nonlocal` 缓存、`monitoring.py` 与嵌入服务声明同步
-- [ ] Subtask 5.4: 🟢 绿 — `test_health_dashboard_routes.py` 与 7 项边界单测转绿，并复核 `test_app.py` / `test_integration_auth_api_endpoints.py` / `test_arch_api_gateway.py` 零回归
-- [ ] Subtask 5.5: 🟡 变异 — 运行时声明与 UUID 守卫突变实证（`operationId` / 字段 / 错误码 / 400 守卫）
-- [ ] Subtask 5.6: 🔄 重构 — 零漂移门禁与全量 `test_api_contract_*.py` 转绿并落档行为一致性实测
+- [x] Subtask 5.3: 🟢 绿 — 全路由 `operation_id` 与按冻结表 `S(op)` 新增操作专属 `responses=`、`auth.py` 逐装饰器 `tags`（不拆 router）与 `_parse_role_id`、`tools.py` 四态 `Literal`、边界加固（含 `StrictBool` ×4 / 7 处 `format: uuid` / `depth`）及 3 检索路由去 `nonlocal` 缓存、`monitoring.py` 与嵌入服务声明同步
+- [x] Subtask 5.4: 🟢 绿 — `test_health_dashboard_routes.py` 与 7 项边界单测转绿，并复核 `test_app.py` / `test_integration_auth_api_endpoints.py` / `test_arch_api_gateway.py` 零回归
+- [x] Subtask 5.5: 🟡 变异 — 运行时声明与 UUID 守卫突变实证（`operationId` / 字段 / 错误码 / 400 守卫）
+- [x] Subtask 5.6: 🔄 重构 — 零漂移门禁与全量 `test_api_contract_*.py` 转绿并落档行为一致性实测
 
 **完成标准/Definition of Done:**
-- [ ] `tests/contracts/test_api_contract_openapi_runtime_drift.py` 全绿（双向零漂移）
-- [ ] `tests/unit/interfaces/api/test_openapi_schema.py` 全绿，`src/interfaces/api/openapi_schema.py` 覆盖率 ≥90%
-- [ ] `create_app()` 多次调用幂等、`lint-imports` 5/5
+- [x] `tests/contracts/test_api_contract_openapi_runtime_drift.py` 全绿（双向零漂移）
+- [x] `tests/unit/interfaces/api/test_openapi_schema.py` 全绿，`src/interfaces/api/openapi_schema.py` 覆盖率 ≥90%
+- [x] `create_app()` 多次调用幂等、`lint-imports` 5/5
 
 ---
 
@@ -1538,6 +1538,7 @@
 - [x] **Dev Story Task 1（2026-12-17）**：`src/domain/value_objects/api_contract.py`（30 类 `ApiChangeKind` + 7 值对象 + 12 常量 + `parse_api_version`）、`src/domain/services/openapi_compatibility.py`（30 类归级引擎：请求逆变 / 响应协变 / 安全布尔蕴含 / `additionalProperties` 三值格 / 非空联合语言包含 / 双侧 `$ref` 判环 / 深度 64 / 报告 1000）、`src/domain/services/openapi_spec_linter.py`（L1–L8 + `pending_operations`）、`src/domain/exceptions/sap_exceptions.py::SAPProtocolVersionError`（463，四项清单齐备）、`src/domain/ports/openapi_spec_{loader,validator}.py`；单测 311 用例全绿、10 个突变体击杀、新增领域文件分支覆盖率 96%~100%；实施补正：`login` / `refreshToken` 的 401 纳入 `S(op)`（32 个非空项）；`⊤(true)` 子类型语义与 σ 空核心方向经白盒用例勘正
 - [x] **Dev Story Task 2+3（2026-12-17）**：R3 `src/infrastructure/contracts/`（`YamlOpenApiSpecLoader` 递归结构拷贝解除锚点共享——实测 `copy.deepcopy` 的 memo 语义会保留 YAML 别名同一性，故事「deepcopy 解除锚点」口径据此修正；`OpenApiSpecValidatorAdapter` 两阶段容错 + 悬空 `$ref`（`referencing.PointerToNowhere`）报告态兜底）、`src/infrastructure/config/api_contract.py` 三工厂、组合根注册三端口（W-01/W-02/W-03 转绿）、R2 `src/application/ports/api_contract.py` + `services/api_contract_service.py`；`openapi-spec-validator` 迁入主依赖组（lock 仅 5 包 `groups` 变化）；`stubs/jsonschema/__init__.pyi` 增补 `Draft202012Validator.validate`
 - [x] **Dev Story Task 4（2026-12-18）**：`docs/api/openapi.yaml` 以运行时为结构真源、静态手写描述保留的一次性治理脚本重生成（71 路径 / 83 操作 / 126 schema；41 处 `nullable` 清零、3 条双前缀、畸形模板修正、`/security/integrity/verify` 误引修正、嵌入微服务拆分至 `docs/api/openapi-embedding.yaml`、死契约删除、11 项 `x-implemented: false` 白名单、单一 `Bearer` + 5 透传 `security: []`、27 个零契约操作补齐（含 3 个 multipart 规范名）、全部 83 个 operationId 冻结、错误响应以 `x-response-templates` 六锚点逐操作别名挂载（6 锚点 / 491 别名）、`ErrorResponse` 退役、静态先行形态（角色模型 DB 列宽上限 / `older_than_days` / `depth` / INT4 / `offset` / 7 处 `format: uuid` / `ToolVersionResponse.status` 四态 / 3 个可选请求体 `anyOf [$ref, null]` / `LogoutRequest` 组件））；12 个既有契约测试同步（`document_version` 删 6 个死契约测试、`embedding` 重组为 `TestEmbeddingContract`[W-07]）；AC-1 门禁 54/54 全绿、R2 `check_spec` 双规范零问题、6 类磁盘变异全部检出且字节级还原
+- [x] **Dev Story Task 5（2026-12-18）**：运行时 Schema 真实化——集中式生成器 `src/interfaces/api/openapi_schema.py`（元信息 / 单一 `Bearer` / 透传 5 操作 `security: []` / 按 `build_default_route_table()` 注入网关错误响应 / 精准剥离自动 422 / 注入 `DomainErrorResponse`+`DomainErrorDetail` 并提升 `$defs` / 碰撞与 `Body_*` 重命名 / `separate_input_output_schemas=False`）经 `api_app.py` 的 `schema_cache` 挂接；`shared_models.py` 以 `DomainErrorResponse`/`DomainErrorDetail`（`cause` 经 `json_schema_extra` 改写为两分支 `oneOf`）退役 `ErrorResponse`；全部 72 运行时操作显式 `operation_id` 与按冻结表 `S(op)` 的 `responses=`（36 处 `ErrorResponse` 引用迁移）；`auth.py` 保留单工厂 + 逐装饰器 `tags` + `_parse_role_id` + 字段上限 + `StrictBool`；边界加固（`older_than_days` / `version` INT4 / `offset` / `depth` / `format: uuid` ×7 / `_safe_suffix` / `dict.fromkeys` / `ToolVersionResponse.status` 四态）；3 检索路由去 `nonlocal`；`monitoring.py` 与嵌入服务声明同步。7 个既有单测文件红补 23 个边界/反闭包用例（7 文件 172 passed）；15 项磁盘变异全部杀死且字节级还原（7 项零漂移门禁靶向：`operationId` / getRole 404 / login 423 / 网关 403 / `context` 改可选 / `format: uuid` / `depth`；8 项单测靶向：UUID 守卫 / `StrictBool` / `older_than_days` / `version` / `offset` / 去重 / 安全扩展名 / 闭包缓存）；零漂移门禁 40/40、conformance 54/54、16 个既有 `test_api_contract_*.py` 全绿（`accessibility` 四维同步补 OpenAPI 3.1 `type: [T, "null"]` 等价归一），`test_port_contract_api_contract.py` 仅 Task 11 CLI 用例红（预期）、`test_api_contract_compatibility.py` 仅 Task 7 基线用例红（预期）；`openapi_schema.py` 覆盖率 93%、`create_app()` 双实例 `openapi()` 逐字节相等、`lint-imports` 5/5；接口层/架构/存储层单测 3800 passed、认证集成 66 passed
 
 ### 文件清单 File List
 

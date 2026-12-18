@@ -691,27 +691,18 @@ paths:
       security:
       - Bearer: []
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                older_than_days:
-                  type: integer
-                  default: 30
-                  description: 归档多久之前的日志（天）
+              $ref: '#/components/schemas/AuditArchiveRequest'
       responses:
         '200':
           description: 归档完成
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  archived_count:
-                    type: integer
-                    description: 已归档的日志数量
+                $ref: '#/components/schemas/AuditArchiveResponse'
         '400': *sisys_bad_request
         '401': *sisys_unauthorized
         '403': *sisys_forbidden
@@ -880,7 +871,7 @@ paths:
       security:
       - Bearer: []
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
@@ -3625,12 +3616,14 @@ components:
           minimum: 1
           maximum: 36500
           default: 30
+          description: 归档多久之前的日志（天）
       type: object
       description: 归档请求.
     AuditArchiveResponse:
       properties:
         archived_count:
           type: integer
+          description: 已归档的日志数量
       type: object
       required:
       - archived_count
@@ -4399,6 +4392,7 @@ components:
       properties:
         name:
           type: string
+          minLength: 1
           maxLength: 50
         description:
           type: string
@@ -4408,7 +4402,6 @@ components:
           type: array
           maxItems: 100
           items: *id007
-          default: []
         is_system_reserved:
           type: boolean
           default: false
@@ -6496,6 +6489,7 @@ components:
           type:
           - string
           - 'null'
+          minLength: 1
           maxLength: 50
         description:
           type:

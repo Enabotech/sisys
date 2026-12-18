@@ -25,6 +25,7 @@ from src.application.skills.skill_manifest import get_tool_id
 from src.domain.exceptions import ToolNotFoundError
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency, oauth2_scheme
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 # REST 面固定租户标识（ExecutionContext.tenant_id 必须 UUID——CLI 先例同款文档化缺省）
 REST_DEFAULT_TENANT_UUID = "00000000-0000-0000-0000-000000000101"
@@ -172,6 +173,15 @@ def create_tool_execution_router(
         "/{slug}/execute",
         response_model=ToolResultResponse,
         summary="执行战略工具",
+        operation_id="executeTool",
+        responses={
+            404: {"model": DomainErrorResponse, "description": "资源不存在"},
+            422: {"model": DomainErrorResponse, "description": "业务规则校验拒绝"},
+            500: {"model": DomainErrorResponse, "description": "服务器内部错误（可预期的外部依赖失败）"},
+            502: {"model": DomainErrorResponse, "description": "上游依赖返回无效响应"},
+            503: {"model": DomainErrorResponse, "description": "外部依赖不可用"},
+            504: {"model": DomainErrorResponse, "description": "上游依赖超时"},
+        },
     )
     async def execute_tool(
         slug: str,
@@ -211,6 +221,8 @@ def create_tool_execution_router(
         "/{slug}/schema",
         response_model=ToolSchemaResponse,
         summary="查询工具 Schema",
+        operation_id="getToolSchema",
+        responses={404: {"model": DomainErrorResponse, "description": "资源不存在"}},
     )
     async def get_tool_schema(
         slug: str,

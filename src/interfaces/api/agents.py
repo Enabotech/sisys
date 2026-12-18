@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency, oauth2_scheme
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 
 class AgentRunRequest(BaseModel):
@@ -92,6 +93,12 @@ def create_agents_router(
         "/{agent_id}/run",
         response_model=AgentRunResponse,
         summary="运行 Agent 工作流",
+        operation_id="runAgent",
+        responses={
+            404: {"model": DomainErrorResponse, "description": "资源不存在"},
+            422: {"model": DomainErrorResponse, "description": "业务规则校验拒绝"},
+            500: {"model": DomainErrorResponse, "description": "服务器内部错误（可预期的外部依赖失败）"},
+        },
     )
     async def run_agent(
         agent_id: UUID,

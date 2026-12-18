@@ -22,6 +22,7 @@ from src.domain.ports.archive_repository import ArchiveQuery, ValidityStatus
 from src.domain.ports.auth_service import AuthServicePort
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 logger = logging.getLogger(__name__)
 
@@ -197,6 +198,7 @@ def create_archive_router(
         "/entries",
         response_model=list[ArchiveResponse],
         summary="列出档案",
+        operation_id="listArchiveEntries",
     )
     async def list_entries(
         archive_type: str | None = Query(default=None, description="档案类型过滤"),
@@ -206,7 +208,7 @@ def create_archive_router(
         valid_until: str | None = Query(default=None, description="按失效时间过滤（ISO 8601）"),
         validity_status: str | None = Query(default=None, description="有效期状态过滤（valid/expired）"),
         staleness_status: str | None = Query(default=None, description="陈旧状态过滤（stale/fresh）"),
-        offset: int = Query(default=0, ge=0, description="分页偏移"),
+        offset: int = Query(default=0, ge=0, le=1_000_000, description="分页偏移"),
         limit: int = Query(default=20, ge=1, le=1000, description="每页条数"),
         current_user: TokenPayload = Depends(get_current_user),
     ) -> list[ArchiveResponse]:
@@ -270,6 +272,11 @@ def create_archive_router(
         "/entries/{archive_id}",
         response_model=ArchiveResponse,
         summary="更新档案有效期",
+        operation_id="updateArchiveValidity",
+        responses={
+            404: {"model": DomainErrorResponse, "description": "资源不存在"},
+            409: {"model": DomainErrorResponse, "description": "状态冲突"},
+        },
     )
     async def update_validity(
         archive_id: str,
@@ -310,6 +317,7 @@ def create_archive_router(
         "/staleness-checks",
         response_model=StalenessCheckResponse,
         summary="手动触发陈旧标记检查",
+        operation_id="runArchiveStalenessCheck",
     )
     async def run_staleness_check(
         current_user: TokenPayload = Depends(get_current_user),
@@ -331,6 +339,8 @@ def create_archive_router(
         "/entries/{archive_id}",
         response_model=ArchiveResponse,
         summary="获取档案详情",
+        operation_id="getArchiveEntry",
+        responses={404: {"model": DomainErrorResponse, "description": "资源不存在"}},
     )
     async def get_entry(
         archive_id: str,
@@ -362,6 +372,7 @@ def create_archive_router(
         response_model=ArchiveResponse,
         status_code=status.HTTP_201_CREATED,
         summary="手动触发归档",
+        operation_id="archivePlan",
     )
     async def archive_plan(
         payload: ArchiveRequest,
@@ -410,6 +421,7 @@ def create_archive_router(
         "/plans/{plan_id}",
         response_model=list[ArchiveResponse],
         summary="按规划 ID 查询档案",
+        operation_id="listArchiveEntriesByPlan",
     )
     async def list_by_plan(
         plan_id: str,

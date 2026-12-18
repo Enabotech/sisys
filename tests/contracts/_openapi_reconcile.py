@@ -171,18 +171,21 @@ def normalize_schema(
         if isinstance(branches, list) and keyword == "allOf" and len(branches) == 1:
             return normalize_schema(branches[0], document, visiting=visiting, include_default=include_default)
         if isinstance(branches, list) and keyword in ("anyOf", "oneOf"):
+            siblings = {key: value for key, value in schema.items() if key != keyword}
             non_null = [branch for branch in branches if not _is_null_branch(branch)]
             if len(branches) - len(non_null) == 1 and len(non_null) == 1:
                 return _with_nullable(
-                    normalize_schema(non_null[0], document, visiting=visiting, include_default=include_default), True
+                    normalize_schema({**non_null[0], **siblings}, document, visiting=visiting, include_default=include_default),
+                    True,
                 )
             if len(non_null) == 0:
-                return {"type": "null"}
+                return {"type": "null", **siblings}
             return {
+                **siblings,
                 keyword: [
                     normalize_schema(branch, document, visiting=visiting, include_default=include_default)
                     for branch in branches
-                ]
+                ],
             }
     result: dict[str, Any] = {}
     if "type" in schema:
@@ -347,11 +350,22 @@ def diff_specs(static_doc: Mapping[str, Any], runtime_doc: Mapping[str, Any]) ->
         diffs.append(f"servers[0].url path: expected {API_PREFIX}, got {base_path!r}")
     static_ops = operation_map(static_doc, base_path=base_path, exclude_pending=True)
     runtime_ops = operation_map(runtime_doc)
-    static_path_items = {path: item for path, item in _iter_path_items(static_doc, base_path)}
+    pending_paths = {
+        path
+        for _, path, operation in iter_operations(static_doc, base_path=base_path)
+        if operation.get("x-implemented") is False
+    }
+    static_path_items = {
+        path: item
+        for path, item in _iter_path_items(static_doc, base_path)
+        if any(isinstance(item.get(m), Mapping) and item[m].get("x-implemented") is not False for m in HTTP_METHODS)
+    }
     runtime_path_items = {path: item for path, item in _iter_path_items(runtime_doc, "")}
 
     for path in sorted(set(static_path_items) | set(runtime_path_items)):
         if path not in static_path_items:
+            if path in pending_paths:
+                continue
             diffs.append(f"path {path}: only in runtime")
             continue
         if path not in runtime_path_items:

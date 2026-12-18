@@ -285,14 +285,26 @@ class PersistentASGITransport(RequestsTransport):
         )
 
 
-def apply_contract_environment(mp: Any) -> None:
-    """注入契约测试环境变量（JWT 密钥、4 档 8 个限流放宽、指标白名单网络、嵌入地址）。"""
+_RATE_LIMIT_TIERS = ("IP", "AUTH", "USER", "USER_UPLOAD")
+WIDENED_RATE_LIMITS: dict[str, str] = {
+    f"GATEWAY_RATE_LIMIT_{tier}_{metric}": "1000000"
+    for tier in _RATE_LIMIT_TIERS
+    for metric in ("REQUESTS_PER_MINUTE", "BURST")
+}
+TINY_RATE_LIMITS: dict[str, str] = {
+    f"GATEWAY_RATE_LIMIT_{tier}_{metric}": "1" for tier in _RATE_LIMIT_TIERS for metric in ("REQUESTS_PER_MINUTE", "BURST")
+}
+
+
+def apply_contract_environment(
+    mp: Any, *, metrics_networks: str | None = None, rate_limits: dict[str, str] | None = None
+) -> None:
+    """注入契约测试环境变量（JWT 密钥、4 档 8 个限流、指标白名单网络、嵌入地址）。"""
     if len(os.environ.get("JWT_SECRET_KEY", "")) < 32:
         mp.setenv("JWT_SECRET_KEY", _TEST_JWT_SECRET)
-    for tier in ("IP", "USER", "TIER", "GLOBAL"):
-        mp.setenv(f"GATEWAY_RATE_LIMIT_{tier}_LIMIT", "1000000")
-        mp.setenv(f"GATEWAY_RATE_LIMIT_{tier}_PER_SEC", "1000000")
-    mp.setenv("GATEWAY_METRICS_ALLOWED_NETWORKS", f"127.0.0.0/8,{_PEER_NETWORK}")
+    for key, value in (rate_limits or WIDENED_RATE_LIMITS).items():
+        mp.setenv(key, value)
+    mp.setenv("GATEWAY_METRICS_ALLOWED_NETWORKS", metrics_networks or f"127.0.0.0/8,{_PEER_NETWORK}")
     mp.setenv("EMBEDDING_API_URL", _UNREACHABLE_EMBEDDING_URL)
 
 
@@ -590,7 +602,10 @@ class ContractRuntime:
 
 @contextmanager
 def contract_runtime(
-    *, with_temp_database: bool = False, rate_limits: dict[str, str] | None = None
+    *,
+    with_temp_database: bool = False,
+    rate_limits: dict[str, str] | None = None,
+    metrics_networks: str | None = None,
 ) -> Iterator[ContractRuntime]:
     """契约运行态夹具：环境注入 → [临时库 + alembic] → Resolver 快照 → 真实应用 → 持久传输 → 7 步逆序 teardown。"""
     import pytest
@@ -602,7 +617,7 @@ def contract_runtime(
     transport: PersistentASGITransport | None = None
     errors: list[Exception] = []
     try:
-        apply_contract_environment(mp)
+        apply_contract_environment(mp, metrics_networks=metrics_networks, rate_limits=rate_limits)
         for key, value in (rate_limits or {}).items():
             mp.setenv(key, value)
         if with_temp_database:

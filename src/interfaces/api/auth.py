@@ -6,19 +6,20 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Annotated, Callable
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Path, status
 from fastapi.security import OAuth2PasswordBearer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from src.application.use_cases.role_management import RoleService
-from src.domain.exceptions import NotFoundError, PermissionDeniedError
+from src.domain.exceptions import NotFoundError, PermissionDeniedError, ValidationError
 from src.domain.ports.auth_service import AuthenticationError, AuthServicePort
 from src.domain.ports.permission_service import PermissionServicePort
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth_context import get_published_auth_result
-from src.interfaces.api.shared_models import ErrorResponse
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 
 # Request/Response Models
@@ -97,10 +98,10 @@ class CreateRoleRequest(BaseModel):
         is_system_reserved: 兼容字段——服务端恒置 False（系统保留角色不可删除且该位不可撤销，不可经 API 创建）
     """
 
-    name: str = Field(..., min_length=1, max_length=100)
-    description: str = Field(default="")
-    permissions: list[str] = Field(default_factory=list)
-    is_system_reserved: bool = False
+    name: str = Field(..., min_length=1, max_length=50)
+    description: str = Field(default="", max_length=200)
+    permissions: list[Annotated[str, Field(min_length=1, max_length=50)]] = Field(default_factory=list, max_length=100)
+    is_system_reserved: StrictBool = False
 
 
 class UpdateRoleRequest(BaseModel):
@@ -113,10 +114,10 @@ class UpdateRoleRequest(BaseModel):
         is_active: 是否激活（可选）
     """
 
-    name: str | None = Field(default=None, min_length=1, max_length=100)
-    description: str | None = None
-    permissions: list[str] | None = None
-    is_active: bool | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=50)
+    description: str | None = Field(default=None, max_length=200)
+    permissions: list[Annotated[str, Field(min_length=1, max_length=50)]] | None = Field(default=None, max_length=100)
+    is_active: StrictBool | None = None
 
 
 class RoleResponse(BaseModel):
@@ -152,7 +153,7 @@ class AssignPermissionRequest(BaseModel):
     """
 
     role_id: str
-    permissions: list[str]
+    permissions: list[Annotated[str, Field(min_length=1, max_length=50)]] = Field(max_length=100)
 
 
 # OAuth2 scheme
@@ -210,6 +211,30 @@ def get_current_user_dependency(
     return get_current_user
 
 
+_RoleIdPath = Annotated[str, Path(json_schema_extra={"format": "uuid"})]
+
+
+def _parse_role_id(role_id: str) -> UUID:
+    """把路径参数 ``role_id`` 解析为 UUID，非法形态转为 ``ValidationError(201)``（400）。
+
+    Args:
+        role_id: 路径参数原始字符串
+
+    Returns:
+        解析后的 UUID
+
+    Raises:
+        ValidationError: EXCEPTION_201——非 UUID 形态
+    """
+    try:
+        return UUID(role_id)
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise ValidationError(
+            message="role_id 须为 UUID",
+            context={"field": "role_id", "reason": f"invalid uuid: {role_id!r}"},
+        ) from exc
+
+
 def create_auth_router(
     auth_service: AuthServicePort,
     role_service: RoleService,
@@ -227,7 +252,7 @@ def create_auth_router(
     Returns:
         APIRouter
     """
-    router = APIRouter(prefix="/api/v1", tags=["authentication"])
+    router = APIRouter(prefix="/api/v1")
 
     # Create get_current_user dependency with injected auth_service
     # Use override if provided (for testing), otherwise use real implementation
@@ -238,9 +263,10 @@ def create_auth_router(
         "/auth/login",
         response_model=TokenResponse,
         responses={
-            401: {"model": ErrorResponse, "description": "Invalid credentials"},
-            423: {"model": ErrorResponse, "description": "Account locked"},
+            401: {"model": DomainErrorResponse, "description": "Invalid credentials"},
         },
+        operation_id="login",
+        tags=["authentication"],
     )
     async def login(request: LoginRequest) -> TokenResponse:
         """用户登录
@@ -252,7 +278,7 @@ def create_auth_router(
             Token 响应（access_token, refresh_token, token_type, expires_in, user）
 
         Raises:
-            AuthenticationError: 无效凭证（由统一异常处理器映射为 401/423）
+            AuthenticationError: 无效凭证（由统一异常处理器映射为 401）
         """
         tokens = await auth_service.authenticate(
             request.username,
@@ -276,8 +302,10 @@ def create_auth_router(
         "/auth/refresh",
         response_model=TokenResponse,
         responses={
-            401: {"model": ErrorResponse, "description": "Invalid refresh token"},
+            401: {"model": DomainErrorResponse, "description": "Invalid refresh token"},
         },
+        operation_id="refreshToken",
+        tags=["authentication"],
     )
     async def refresh_token(request: RefreshTokenRequest) -> TokenResponse:
         """刷新访问令牌
@@ -308,6 +336,8 @@ def create_auth_router(
         "/auth/logout",
         status_code=status.HTTP_204_NO_CONTENT,
         response_model=None,
+        operation_id="logout",
+        tags=["authentication"],
     )
     async def logout(
         request: LogoutRequest | None = None,
@@ -329,8 +359,10 @@ def create_auth_router(
         "/auth/me",
         response_model=UserResponse,
         responses={
-            401: {"model": ErrorResponse, "description": "Not authenticated"},
+            401: {"model": DomainErrorResponse, "description": "Not authenticated"},
         },
+        operation_id="getCurrentUser",
+        tags=["authentication"],
     )
     async def get_me(current_user: TokenPayload = Depends(get_current_user)) -> UserResponse:
         """获取当前用户信息
@@ -353,8 +385,10 @@ def create_auth_router(
         response_model=RoleResponse,
         status_code=status.HTTP_201_CREATED,
         responses={
-            409: {"model": ErrorResponse, "description": "Role already exists"},
+            409: {"model": DomainErrorResponse, "description": "Role already exists"},
         },
+        operation_id="createRole",
+        tags=["roles"],
     )
     async def create_role(
         request: CreateRoleRequest,
@@ -394,7 +428,12 @@ def create_auth_router(
             updated_at=role.updated_at.isoformat() if role.updated_at else None,
         )
 
-    @router.get("/roles", response_model=list[RoleResponse])
+    @router.get(
+        "/roles",
+        response_model=list[RoleResponse],
+        operation_id="listRoles",
+        tags=["roles"],
+    )
     async def list_roles(
         current_user: TokenPayload = Depends(get_current_user),
     ) -> list[RoleResponse]:
@@ -425,11 +464,13 @@ def create_auth_router(
         "/roles/{role_id}",
         response_model=RoleResponse,
         responses={
-            404: {"model": ErrorResponse, "description": "Role not found"},
+            404: {"model": DomainErrorResponse, "description": "Role not found"},
         },
+        operation_id="getRole",
+        tags=["roles"],
     )
     async def get_role(
-        role_id: str,
+        role_id: _RoleIdPath,
         current_user: TokenPayload = Depends(get_current_user),
     ) -> RoleResponse:
         """获取角色详情
@@ -444,9 +485,7 @@ def create_auth_router(
         Raises:
             NotFoundError: 角色不存在
         """
-        from uuid import UUID
-
-        role = await role_service.get_role(UUID(role_id))
+        role = await role_service.get_role(_parse_role_id(role_id))
         if not role:
             raise NotFoundError(
                 f"Role '{role_id}' not found",
@@ -467,12 +506,14 @@ def create_auth_router(
         "/roles/{role_id}",
         response_model=RoleResponse,
         responses={
-            404: {"model": ErrorResponse, "description": "Role not found"},
-            409: {"model": ErrorResponse, "description": "Role name conflict"},
+            404: {"model": DomainErrorResponse, "description": "Role not found"},
+            409: {"model": DomainErrorResponse, "description": "Role name conflict"},
         },
+        operation_id="updateRole",
+        tags=["roles"],
     )
     async def update_role(
-        role_id: str,
+        role_id: _RoleIdPath,
         request: UpdateRoleRequest,
         current_user: TokenPayload = Depends(get_current_user),
     ) -> RoleResponse:
@@ -493,10 +534,8 @@ def create_auth_router(
         """
         if not current_user.has_any_role("admin"):
             raise PermissionDeniedError("Admin role required")
-        from uuid import UUID
-
         role = await role_service.update_role(
-            UUID(role_id),
+            _parse_role_id(role_id),
             name=request.name,
             description=request.description,
             permissions=request.permissions,
@@ -518,12 +557,15 @@ def create_auth_router(
         status_code=status.HTTP_204_NO_CONTENT,
         response_model=None,
         responses={
-            404: {"model": ErrorResponse, "description": "Role not found"},
-            403: {"model": ErrorResponse, "description": "Cannot delete system role"},
+            404: {"model": DomainErrorResponse, "description": "Role not found"},
+            409: {"model": DomainErrorResponse, "description": "角色存在关联用户，无法删除"},
+            422: {"model": DomainErrorResponse, "description": "系统保留角色不可删除"},
         },
+        operation_id="deleteRole",
+        tags=["roles"],
     )
     async def delete_role(
-        role_id: str,
+        role_id: _RoleIdPath,
         current_user: TokenPayload = Depends(get_current_user),
     ) -> None:
         """删除角色（软删除）
@@ -540,20 +582,20 @@ def create_auth_router(
         """
         if not current_user.has_any_role("admin"):
             raise PermissionDeniedError("Admin role required")
-        from uuid import UUID
-
-        await role_service.delete_role(UUID(role_id))
+        await role_service.delete_role(_parse_role_id(role_id))
 
     # Permission endpoints
     @router.post(
         "/roles/{role_id}/permissions",
         response_model=RoleResponse,
         responses={
-            404: {"model": ErrorResponse, "description": "Role not found"},
+            404: {"model": DomainErrorResponse, "description": "Role not found"},
         },
+        operation_id="assignRolePermissions",
+        tags=["roles"],
     )
     async def assign_permissions(
-        role_id: str,
+        role_id: _RoleIdPath,
         request: AssignPermissionRequest,
         current_user: TokenPayload = Depends(get_current_user),
     ) -> RoleResponse:
@@ -573,9 +615,7 @@ def create_auth_router(
         """
         if not current_user.has_any_role("admin"):
             raise PermissionDeniedError("Admin role required")
-        from uuid import UUID
-
-        role = await role_service.get_role(UUID(role_id))
+        role = await role_service.get_role(_parse_role_id(role_id))
         if not role:
             raise NotFoundError(
                 f"Role '{role_id}' not found",
@@ -589,7 +629,7 @@ def create_auth_router(
                 current_perms.append(perm)
 
         updated_role = await role_service.update_role(
-            UUID(role_id),
+            _parse_role_id(role_id),
             permissions=current_perms,
         )
         return RoleResponse(
@@ -607,11 +647,13 @@ def create_auth_router(
         "/roles/{role_id}/permissions/{permission}",
         response_model=RoleResponse,
         responses={
-            404: {"model": ErrorResponse, "description": "Role not found"},
+            404: {"model": DomainErrorResponse, "description": "Role not found"},
         },
+        operation_id="revokeRolePermission",
+        tags=["roles"],
     )
     async def revoke_permission(
-        role_id: str,
+        role_id: _RoleIdPath,
         permission: str,
         current_user: TokenPayload = Depends(get_current_user),
     ) -> RoleResponse:
@@ -631,9 +673,7 @@ def create_auth_router(
         """
         if not current_user.has_any_role("admin"):
             raise PermissionDeniedError("Admin role required")
-        from uuid import UUID
-
-        role = await role_service.get_role(UUID(role_id))
+        role = await role_service.get_role(_parse_role_id(role_id))
         if not role:
             raise NotFoundError(
                 f"Role '{role_id}' not found",
@@ -644,7 +684,7 @@ def create_auth_router(
         current_perms = [p for p in role.permissions if p != permission]
 
         updated_role = await role_service.update_role(
-            UUID(role_id),
+            _parse_role_id(role_id),
             permissions=current_perms,
         )
         return RoleResponse(

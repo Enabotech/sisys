@@ -45,6 +45,7 @@ _HEALTH_RESPONSE = SystemHealthResponse(status="ok", version=_resolve_package_ve
     response_model=SystemHealthResponse,
     summary="系统存活探测",
     description="轻量存活探测（不连真实存储）——设计豁免认证（AC-3 三态口径①）",
+    operation_id="getSystemHealth",
 )
 async def get_system_health() -> SystemHealthResponse:
     """返回存活状态与版本号（轻量零存储 IO）."""

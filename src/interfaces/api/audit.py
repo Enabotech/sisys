@@ -7,15 +7,16 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Path, Query
+from pydantic import BaseModel, Field, StrictInt
 
 from src.domain.exceptions import NotFoundError, PermissionDeniedError, ValidationError
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency, oauth2_scheme
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 # =============================================================================
 # Request/Response Models
@@ -110,7 +111,7 @@ class ArchiveStatusResponse(BaseModel):
 class ArchiveRequest(BaseModel):
     """归档请求."""
 
-    older_than_days: int = Field(default=30, ge=1)
+    older_than_days: StrictInt = Field(default=30, ge=1, le=36500)
 
 
 class ArchiveResponse(BaseModel):
@@ -169,7 +170,11 @@ def create_audit_router(
 
     router = APIRouter(prefix="/api/v1/audit", tags=["audit"])
 
-    @router.get("/logs", response_model=AuditLogListResponse)
+    @router.get(
+        "/logs",
+        response_model=AuditLogListResponse,
+        operation_id="searchAuditLogs",
+    )
     async def search_audit_logs(
         start_time: datetime | None = None,
         end_time: datetime | None = None,
@@ -225,8 +230,16 @@ def create_audit_router(
             limit=result.limit,
         )
 
-    @router.get("/logs/{log_id}", response_model=AuditLogResponse)
-    async def get_audit_log(log_id: str, current_user: TokenPayload = Depends(get_current_user)):
+    @router.get(
+        "/logs/{log_id}",
+        response_model=AuditLogResponse,
+        operation_id="getAuditLog",
+        responses={404: {"model": DomainErrorResponse, "description": "资源不存在"}},
+    )
+    async def get_audit_log(
+        log_id: Annotated[str, Path(json_schema_extra={"format": "uuid"})],
+        current_user: TokenPayload = Depends(get_current_user),
+    ):
         """获取审计日志详情."""
         _require_admin(current_user)
         audit_repository = get_audit_repository()
@@ -254,7 +267,11 @@ def create_audit_router(
             correlation_id=result.get("correlation_id"),
         )
 
-    @router.post("/verify", response_model=IntegrityVerifyResponse)
+    @router.post(
+        "/verify",
+        response_model=IntegrityVerifyResponse,
+        operation_id="verifyAuditIntegrity",
+    )
     async def verify_integrity(request: IntegrityVerifyRequest, current_user: TokenPayload = Depends(get_current_user)):
         """批量验证日志完整性.
 
@@ -286,8 +303,16 @@ def create_audit_router(
             ],
         )
 
-    @router.get("/archive/status", response_model=ArchiveStatusResponse)
-    async def get_archive_status(log_id: str, current_user: TokenPayload = Depends(get_current_user)):
+    @router.get(
+        "/archive/status",
+        response_model=ArchiveStatusResponse,
+        operation_id="getAuditArchiveStatus",
+        responses={404: {"model": DomainErrorResponse, "description": "资源不存在"}},
+    )
+    async def get_archive_status(
+        log_id: Annotated[str, Query(json_schema_extra={"format": "uuid"})],
+        current_user: TokenPayload = Depends(get_current_user),
+    ):
         """查询归档状态."""
         _require_admin(current_user)
         audit_repository = get_audit_repository()
@@ -307,7 +332,11 @@ def create_audit_router(
             retention_days=result.get("retention_days", 2555),
         )
 
-    @router.post("/archive", response_model=ArchiveResponse)
+    @router.post(
+        "/archive",
+        response_model=ArchiveResponse,
+        operation_id="archiveAuditLogs",
+    )
     async def archive_logs(request: ArchiveRequest, current_user: TokenPayload = Depends(get_current_user)):
         """手动归档审计日志.
 

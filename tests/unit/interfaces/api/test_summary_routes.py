@@ -5,13 +5,19 @@
 
 from __future__ import annotations
 
+import importlib
 import uuid
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from src.domain.ports.auth_service import AuthenticationError, AuthServicePort
+from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.exception_handlers import register_exception_handlers
 from src.interfaces.api.middleware.exception_context import ExceptionContextMiddleware
 
@@ -312,3 +318,111 @@ class TestResponseFormat:
         )
         data = response.json()
         assert data["confidence_score"] == 0.75
+
+
+def _token(username: str) -> TokenPayload:
+    """构造指定用户名的认证载荷（经 ``verify_token`` 返回）."""
+    return TokenPayload(
+        user_id=uuid.uuid4(),
+        username=username,
+        roles=("admin",),
+        exp=datetime(2099, 1, 1, tzinfo=UTC),
+    )
+
+
+def _resolver_services(auth_service: AuthServicePort) -> dict[str, Any]:
+    """3 个检索路由经 resolver 取用的全部端口替身（``auth_service`` 可在请求间替换）."""
+    summary_service = AsyncMock()
+    summary_service.generate_summary.return_value = _MockSummaryResult(_make_summary_dict())
+    layered_retrieval = AsyncMock()
+    layered_retrieval.search_top_down.return_value = []
+    evaluation = SimpleNamespace(
+        evaluate=AsyncMock(
+            return_value=SimpleNamespace(
+                overall_score=0.9,
+                context_relevance=0.9,
+                completeness=0.9,
+                timeliness=0.9,
+                context_relevance_reason="",
+                completeness_reason="",
+                timeliness_reason="",
+                should_block=False,
+                block_reason=None,
+            )
+        )
+    )
+    trace_service = AsyncMock()
+    trace_service.trace.return_value = {
+        "claim": "测试结论",
+        "citations": [],
+        "citation_count": 0,
+        "highest_confidence": 0.0,
+        "has_bbox_support": False,
+    }
+    return {
+        "auth_service": auth_service,
+        "summary_generation_service": summary_service,
+        "layered_retrieval_service": layered_retrieval,
+        "relevance_evaluation_service": evaluation,
+        "traceability_service": trace_service,
+    }
+
+
+class TestAuthServiceResolvedPerRequest:
+    """3 个检索路由（summary / evaluate / trace）的认证依赖每次请求现取 ``auth_service``.
+
+    去除 ``nonlocal`` 永久闭包缓存（Story 7-6）：原首个解析结果被固化在闭包内，测试间替换 resolver 里的
+    ``auth_service`` 后不感知（跨测试脏事件循环 / 永久 401）。
+    """
+
+    @pytest.mark.parametrize(
+        ("module_name", "factory_name", "path", "payload"),
+        [
+            (
+                "summary",
+                "create_summary_router",
+                "/api/v1/search/summary",
+                {"query_text": "测试查询", "perspective": "financial"},
+            ),
+            ("relevance_evaluation", "create_evaluate_router", "/api/v1/search/evaluate", {"query_text": "测试查询"}),
+            ("traceability", "create_trace_router", "/api/v1/search/trace", {"claim": "测试结论"}),
+        ],
+        ids=["summary", "evaluate", "trace"],
+    )
+    def test_replaced_auth_service_takes_effect_on_next_request(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        module_name: str,
+        factory_name: str,
+        path: str,
+        payload: dict[str, Any],
+    ) -> None:
+        """首个请求由 A 认证（200）；替换为拒绝令牌的 B 后下一请求立即 401（A 仅被调用一次）."""
+        interface_module = importlib.import_module(f"src.interfaces.api.{module_name}")
+        first = AsyncMock(spec=AuthServicePort)
+        first.verify_token.return_value = _token("first-user")
+        second = AsyncMock(spec=AuthServicePort)
+        second.verify_token.side_effect = AuthenticationError(message="Token revoked")
+        services = _resolver_services(first)
+
+        class _Resolver:
+            def resolve(self, name: str) -> Any:
+                return services[name]
+
+        monkeypatch.setattr(interface_module, "get_resolver", lambda: _Resolver())
+        app = FastAPI()
+        app.add_middleware(ExceptionContextMiddleware)
+        register_exception_handlers(app)
+        app.include_router(getattr(interface_module, factory_name)())
+        client = TestClient(app)
+        headers = {"Authorization": "Bearer access-token"}
+
+        first_response = client.post(path, json=payload, headers=headers)
+        services["auth_service"] = second
+        second_response = client.post(path, json=payload, headers=headers)
+
+        assert first_response.status_code == 200, first_response.text
+        assert second_response.status_code == 401, second_response.text
+        assert second_response.json()["error"]["code"] == "EXCEPTION_205"
+        first.verify_token.assert_awaited_once()
+        second.verify_token.assert_awaited_once()

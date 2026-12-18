@@ -369,8 +369,8 @@ class TestResponseModelAndRouteShape:
         assert model.components.items[1].latency_ms is None
         assert model.tokens.by_model[0].model == "m"
 
-    def test_route_declares_the_auth_dependency_without_explicit_operation_id(self) -> None:
-        """路由挂认证依赖（参数名 current_user）且不显式声明 operation_id（运行时取路由函数名）."""
+    def test_route_declares_the_auth_dependency_with_frozen_operation_id(self) -> None:
+        """路由挂认证依赖（参数名 current_user）且显式声明小驼峰 operation_id（Story 7-6 契约冻结）."""
         app = FastAPI()
         app.include_router(
             create_health_dashboard_router(
@@ -381,7 +381,7 @@ class TestResponseModelAndRouteShape:
 
         assert route.methods == {"GET"}
         assert [dependency.name for dependency in route.dependant.dependencies] == ["current_user"]
-        assert route.operation_id is None
+        assert route.operation_id == "getSystemDashboard"
         assert route.endpoint.__name__ == "get_system_dashboard"
 
     def test_use_case_defaults_to_lazy_resolve(self, monkeypatch: pytest.MonkeyPatch) -> None:

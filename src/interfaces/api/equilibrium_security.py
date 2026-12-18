@@ -22,7 +22,7 @@ from src.domain.ports.intrusion_detection_service import IntrusionDetectionServi
 from src.domain.value_objects.backup_result import BackupType
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency
-from src.interfaces.api.shared_models import ErrorResponse
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
 
@@ -200,8 +200,8 @@ def create_security_router(
         "/intrusions",
         response_model=IntrusionEventListResponse,
         responses={
-            401: {"model": ErrorResponse, "description": "未授权"},
-            403: {"model": ErrorResponse, "description": "权限不足"},
+            401: {"model": DomainErrorResponse, "description": "未授权"},
+            403: {"model": DomainErrorResponse, "description": "权限不足"},
         },
     )
     async def list_intrusions(
@@ -258,9 +258,9 @@ def create_security_router(
         "/intrusions/{event_id}",
         response_model=IntrusionEventResponse,
         responses={
-            401: {"model": ErrorResponse, "description": "未授权"},
-            403: {"model": ErrorResponse, "description": "权限不足"},
-            404: {"model": ErrorResponse, "description": "事件不存在"},
+            401: {"model": DomainErrorResponse, "description": "未授权"},
+            403: {"model": DomainErrorResponse, "description": "权限不足"},
+            404: {"model": DomainErrorResponse, "description": "事件不存在"},
         },
     )
     async def get_intrusion(
@@ -291,8 +291,8 @@ def create_security_router(
         "/intrusions/block",
         response_model=BlockIPResponse,
         responses={
-            401: {"model": ErrorResponse, "description": "未授权"},
-            403: {"model": ErrorResponse, "description": "权限不足"},
+            401: {"model": DomainErrorResponse, "description": "未授权"},
+            403: {"model": DomainErrorResponse, "description": "权限不足"},
         },
     )
     async def block_ip(
@@ -325,8 +325,8 @@ def create_security_router(
         "/intrusions/stats",
         response_model=IntrusionStatsResponse,
         responses={
-            401: {"model": ErrorResponse, "description": "未授权"},
-            403: {"model": ErrorResponse, "description": "权限不足"},
+            401: {"model": DomainErrorResponse, "description": "未授权"},
+            403: {"model": DomainErrorResponse, "description": "权限不足"},
         },
     )
     async def get_intrusion_stats(
@@ -359,8 +359,8 @@ def create_security_router(
         "/integrity/verify",
         response_model=IntegrityVerifyResponse,
         responses={
-            400: {"model": ErrorResponse, "description": "无效请求参数"},
-            401: {"model": ErrorResponse, "description": "未授权"},
+            400: {"model": DomainErrorResponse, "description": "无效请求参数"},
+            401: {"model": DomainErrorResponse, "description": "未授权"},
         },
     )
     async def verify_integrity(
@@ -402,8 +402,8 @@ def create_security_router(
         "/backups",
         response_model=BackupListResponse,
         responses={
-            401: {"model": ErrorResponse, "description": "未授权"},
-            403: {"model": ErrorResponse, "description": "权限不足"},
+            401: {"model": DomainErrorResponse, "description": "未授权"},
+            403: {"model": DomainErrorResponse, "description": "权限不足"},
         },
     )
     async def list_backups(
@@ -432,8 +432,8 @@ def create_security_router(
         "/backups",
         response_model=BackupResponse,
         responses={
-            401: {"model": ErrorResponse, "description": "未授权"},
-            403: {"model": ErrorResponse, "description": "权限不足"},
+            401: {"model": DomainErrorResponse, "description": "未授权"},
+            403: {"model": DomainErrorResponse, "description": "权限不足"},
         },
     )
     async def create_backup(
@@ -464,9 +464,9 @@ def create_security_router(
         "/backups/{backup_id}/restore",
         response_model=RestoreBackupResponse,
         responses={
-            401: {"model": ErrorResponse, "description": "未授权"},
-            403: {"model": ErrorResponse, "description": "权限不足"},
-            404: {"model": ErrorResponse, "description": "备份不存在"},
+            401: {"model": DomainErrorResponse, "description": "未授权"},
+            403: {"model": DomainErrorResponse, "description": "权限不足"},
+            404: {"model": DomainErrorResponse, "description": "备份不存在"},
         },
     )
     async def restore_backup(
@@ -496,8 +496,8 @@ def create_security_router(
         "/backups/status",
         response_model=BackupStatusResponse,
         responses={
-            401: {"model": ErrorResponse, "description": "未授权"},
-            403: {"model": ErrorResponse, "description": "权限不足"},
+            401: {"model": DomainErrorResponse, "description": "未授权"},
+            403: {"model": DomainErrorResponse, "description": "权限不足"},
         },
     )
     async def get_backup_status(
@@ -538,8 +538,8 @@ def create_security_router(
         "/compliance/report",
         response_model=ComplianceReportResponse,
         responses={
-            401: {"model": ErrorResponse, "description": "未授权"},
-            403: {"model": ErrorResponse, "description": "权限不足"},
+            401: {"model": DomainErrorResponse, "description": "未授权"},
+            403: {"model": DomainErrorResponse, "description": "权限不足"},
         },
     )
     async def get_compliance_report(

@@ -24,11 +24,11 @@ from src.domain.ports.auth_service import AuthServicePort
 from src.domain.ports.resolver import get_resolver
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 logger = logging.getLogger(__name__)
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
-
 
 # ===================================================================
 # 请求/响应 Schema
@@ -104,29 +104,28 @@ def create_trace_router(
     router = APIRouter(prefix="/api/v1/search", tags=["search"])
 
     # 延迟获取服务实例，避免模块导入时 DI 容器未初始化
-    _trace_service: Any = trace_service
-    _auth_service: AuthServicePort | None = auth_service
 
     def _get_trace_service() -> Any:
-        nonlocal _trace_service
-        if _trace_service is None:
-            _trace_service = get_resolver().resolve("traceability_service")
-        return _trace_service
+        return trace_service if trace_service is not None else get_resolver().resolve("traceability_service")
 
     async def _get_current_user(
         token: str | None = Depends(oauth2_scheme),
     ) -> TokenPayload:
         """验证 Bearer token（经共享认证依赖，统一异常体系 401）"""
-        nonlocal _auth_service
-        if _auth_service is None:
-            _auth_service = get_resolver().resolve("auth_service")
-        payload: TokenPayload = await get_current_user_dependency(_auth_service)(token)
+        service = auth_service if auth_service is not None else get_resolver().resolve("auth_service")
+        payload: TokenPayload = await get_current_user_dependency(service)(token)
         return payload
 
     # 允许测试覆盖认证依赖
     current_user_dep = get_current_user_override or _get_current_user
 
-    @router.post("/trace", response_model=TraceResponse, summary="高保真溯源")
+    @router.post(
+        "/trace",
+        response_model=TraceResponse,
+        summary="高保真溯源",
+        operation_id="traceClaim",
+        responses={500: {"model": DomainErrorResponse, "description": "服务器内部错误（可预期的外部依赖失败）"}},
+    )
     async def trace_claim(
         request: TraceRequest,
         current_user: TokenPayload = Depends(current_user_dep),
@@ -152,7 +151,13 @@ def create_trace_router(
             has_bbox_support=result["has_bbox_support"],
         )
 
-    @router.get("/trace/{document_id}", response_model=DocumentCitationsResponse, summary="按文档 ID 查询引文")
+    @router.get(
+        "/trace/{document_id}",
+        response_model=DocumentCitationsResponse,
+        summary="按文档 ID 查询引文",
+        operation_id="getDocumentCitations",
+        responses={404: {"model": DomainErrorResponse, "description": "资源不存在"}},
+    )
     async def get_citations_by_document(
         document_id: uuid.UUID,
         current_user: TokenPayload = Depends(current_user_dep),
@@ -177,7 +182,6 @@ def create_trace_router(
 
 # 模块级默认实例
 trace_router = create_trace_router()
-
 
 __all__ = [
     "TraceRequest",

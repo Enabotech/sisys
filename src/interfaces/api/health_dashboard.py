@@ -303,6 +303,7 @@ def create_health_dashboard_router(
             "未依赖该数据源的段照常返回，响应仍为 200。数据段读取受 2 秒预算约束——依赖挂起"
             "（冻结、网络黑洞）时同样按段降级，快照在预算内返回。响应不缓存（`Cache-Control: no-store`）。"
         ),
+        operation_id="getSystemDashboard",
     )
     async def get_system_dashboard(current_user: TokenPayload = Depends(get_current_user)) -> HealthDashboardResponse:
         """返回健康度仪表盘快照（admin 角色）."""

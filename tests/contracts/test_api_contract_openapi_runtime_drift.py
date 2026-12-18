@@ -16,6 +16,7 @@ import pytest
 
 from tests.contracts import _openapi_reconcile as reconcile
 from tests.contracts._schemathesis_runtime import (
+    TINY_RATE_LIMITS,
     contract_runtime,
     domain_error_validator,
     issue_admin_token,
@@ -29,17 +30,6 @@ from tests.contracts.test_api_contract_openapi_conformance import (
 )
 
 pytestmark = pytest.mark.xdist_group("api-contract-drift")
-
-_RATE_LIMITED_TINY = {
-    "GATEWAY_RATE_LIMIT_IP_LIMIT": "1",
-    "GATEWAY_RATE_LIMIT_IP_PER_SEC": "1",
-    "GATEWAY_RATE_LIMIT_USER_LIMIT": "1",
-    "GATEWAY_RATE_LIMIT_USER_PER_SEC": "1",
-    "GATEWAY_RATE_LIMIT_TIER_LIMIT": "1",
-    "GATEWAY_RATE_LIMIT_TIER_PER_SEC": "1",
-    "GATEWAY_RATE_LIMIT_GLOBAL_LIMIT": "1",
-    "GATEWAY_RATE_LIMIT_GLOBAL_PER_SEC": "1",
-}
 
 
 @pytest.fixture(scope="module")
@@ -158,8 +148,12 @@ def _mini_pair() -> tuple[dict[str, Any], dict[str, Any]]:
     runtime_doc = {
         "openapi": "3.1.0",
         "info": {"title": "sisys API", "version": "0.1.0"},
+        "servers": [{"url": "http://localhost:8000"}],
         "paths": {
             "/api/v1/roles/{role_id}": {
+                "parameters": [
+                    {"name": "role_id", "in": "path", "required": True, "schema": {"type": "string", "format": "uuid"}}
+                ],
                 "get": {
                     "operationId": "getRole",
                     "tags": ["roles"],
@@ -338,8 +332,24 @@ class TestRuntimeStaticZeroDrift:
             assert f"{base_path}{path_key}" not in route_paths
 
     def test_x_input_output_and_collision_names_absent(self, static_spec: dict[str, Any], runtime_spec: dict[str, Any]) -> None:
-        """碰撞类名（AuditArchive*/StrategicArchive*）经生成器映射为规范名，双侧 schema 名集合一致。"""
-        assert reconcile.schema_names(static_spec) == reconcile.schema_names(runtime_spec)
+        """碰撞类名（AuditArchive*/StrategicArchive*）经生成器映射为规范名；运行时 schema 全部存在于静态，
+        静态多出者仅为待实现操作（白名单）独占引用的 schema。"""
+        from tests.contracts.test_api_contract_openapi_conformance import _PENDING_OPERATION_IDS
+
+        static_names = reconcile.schema_names(static_spec)
+        assert reconcile.schema_names(runtime_spec) <= static_names
+        pending_only = static_names - reconcile.schema_names(runtime_spec)
+        referenced_by_pending: set[str] = set()
+        queue = [static_spec["paths"][key] for key in {key for _, key in _PENDING_OPERATION_IDS}]
+        while queue:
+            node = queue.pop()
+            for ref in reconcile.iter_refs(node):
+                if ref.startswith("#/components/schemas/"):
+                    name = ref.rsplit("/", 1)[-1]
+                    if name not in referenced_by_pending:
+                        referenced_by_pending.add(name)
+                        queue.append(static_spec["components"]["schemas"][name])
+        assert pending_only <= referenced_by_pending, sorted(pending_only - referenced_by_pending)
 
 
 def _assert_valid(validator: Any, instance: Any) -> None:
@@ -463,9 +473,10 @@ class TestReconcilerSelfCheck:
         assert reconcile.normalize_schema(static_doc["components"]["schemas"]["DomainErrorDetail"], static_doc) == (
             reconcile.normalize_schema(runtime_doc["components"]["schemas"]["DomainErrorDetail"], runtime_doc)
         )
-        assert reconcile.normalize_schema(static_doc["components"]["schemas"]["DomainErrorDetail"], static_doc)["properties"][
-            "cause"
-        ]["oneOf"][0] == {"$cycle": "#/components/schemas/DomainErrorDetail"}
+        entry = {"$ref": "#/components/schemas/DomainErrorDetail"}
+        assert reconcile.normalize_schema(entry, static_doc)["properties"]["cause"]["oneOf"][0] == {
+            "$cycle": "#/components/schemas/DomainErrorDetail"
+        }
 
     def test_additional_properties_three_valued_lattice(self) -> None:
         """additionalProperties 省略 ≡ true ≡ {}；false 保留；schema 对象递归不坍缩。"""
@@ -566,13 +577,8 @@ class TestRuntimeBehaviorConsistency:
 
     def test_metrics_from_non_whitelisted_network_returns_403(self, static_spec: dict[str, Any]) -> None:
         """默认白名单（不含 198.18/15）下来源访问 metrics → 403 + EXCEPTION_204（stage=metrics_source_network）。"""
-        mp = pytest.MonkeyPatch()
-        mp.setenv("GATEWAY_METRICS_ALLOWED_NETWORKS", "127.0.0.0/8")
-        try:
-            with contract_runtime() as isolated:
-                response = isolated.request("GET", f"{_API_PREFIX}/system/metrics")
-        finally:
-            mp.undo()
+        with contract_runtime(metrics_networks="127.0.0.0/8") as isolated:
+            response = isolated.request("GET", f"{_API_PREFIX}/system/metrics")
         assert response.status_code == 403, response.text
         body = response.json()
         assert body["error"]["code"] == "EXCEPTION_204"
@@ -587,9 +593,9 @@ class TestRuntimeBehaviorConsistency:
 
     def test_rate_limit_returns_429_501(self, static_spec: dict[str, Any]) -> None:
         """独立小桶实例超限 → 429 + EXCEPTION_501 + Retry-After + X-RateLimit-*。"""
-        with contract_runtime(rate_limits=_RATE_LIMITED_TINY) as small:
+        with contract_runtime(rate_limits=TINY_RATE_LIMITS) as small:
             for _ in range(3):
-                response = small.request("GET", f"{_API_PREFIX}/system/health")
+                response = small.request("POST", f"{_API_PREFIX}/auth/login", json={"username": "probe", "password": "x"})
         assert response.status_code == 429, response.text
         body = response.json()
         assert body["error"]["code"] == "EXCEPTION_501"
@@ -599,27 +605,31 @@ class TestRuntimeBehaviorConsistency:
         _assert_valid(domain_error_validator(static_spec), body)
 
     def test_500_probe_body_passes_domain_error_schema(self, runtime: Any, static_spec: dict[str, Any]) -> None:
-        """网关非领域异常 500 兜底体（EXCEPTION_999 + context + request_id）通过 DomainErrorResponse 校验。"""
+        """探针应用路由抛非领域异常 → 统一异常处理器渲染 500 ``EXCEPTION_999``（``context = {}``），响应体通过
+        ``DomainErrorResponse`` 校验且头体 ``request_id`` 一致（网关 500 兜底分支由
+        ``TestGatewayRejectionRendering`` 单测承载）。"""
         from fastapi import FastAPI
         from starlette_testclient import TestClient
 
-        from src.composition_root import api_gateway_wiring
-        from src.interfaces.api.middleware.api_gateway import ApiGatewayMiddleware
+        from src.interfaces.api.exception_handlers import register_exception_handlers
+        from src.interfaces.api.middleware.exception_context import ExceptionContextMiddleware
 
         probe = FastAPI()
-        probe.add_middleware(ApiGatewayMiddleware, **api_gateway_wiring())
+        probe.add_middleware(ExceptionContextMiddleware)
+        register_exception_handlers(probe)
 
         @probe.get("/api/v1/probe-500")
         def _probe() -> dict[str, str]:
             raise RuntimeError("boom")
 
-        client = TestClient(
+        with TestClient(
             no_lifespan_asgi(probe, runtime.peer_ip), raise_server_exceptions=False, base_url="http://testserver"
-        )
-        token, _ = issue_admin_token()
-        with client:
-            response = client.get("/api/v1/probe-500", headers={"Authorization": f"Bearer {token}"})
+        ) as client:
+            response = client.get("/api/v1/probe-500", headers={"X-Request-ID": "contract-500-probe"})
         assert response.status_code == 500
+        body = response.json()
+        assert body["error"]["code"] == "EXCEPTION_999"
+        assert body["error"]["context"] == {}
         assert response.headers["X-Error-Code"] == "EXCEPTION_999"
-        assert response.headers["X-Request-ID"]
-        _assert_valid(domain_error_validator(static_spec), response.json())
+        assert response.headers["X-Request-ID"] == body["request_id"] == "contract-500-probe"
+        _assert_valid(domain_error_validator(static_spec), body)

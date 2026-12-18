@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from src.domain.exceptions import NotFoundError
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency, oauth2_scheme
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 
 class DocumentParseResponse(BaseModel):
@@ -124,6 +125,8 @@ def create_documents_router(
         "/{document_id}/parse",
         response_model=DocumentParseResponse,
         summary="触发文档解析",
+        operation_id="parseDocument",
+        responses={404: {"model": DomainErrorResponse, "description": "资源不存在"}},
     )
     async def parse_document_endpoint(
         document_id: UUID,
@@ -156,6 +159,8 @@ def create_documents_router(
         "/{document_id}/versions",
         response_model=list[DocumentVersionSnapshotResponse],
         summary="查询文档版本历史",
+        operation_id="listDocumentVersions",
+        responses={404: {"model": DomainErrorResponse, "description": "资源不存在"}},
     )
     async def list_document_versions(
         document_id: UUID,

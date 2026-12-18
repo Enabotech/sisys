@@ -168,7 +168,18 @@ class HealthResponse(BaseModel):
     error: str | None = None
 
 
-@app.get("/health", response_model=HealthResponse)
+class EmbeddingHealthErrorResponse(BaseModel):
+    """``/health`` 503 响应（FastAPI 原生 ``{detail}`` 包装，诚实契约——Story 7-6 OD-10）。"""
+
+    detail: HealthResponse
+
+
+@app.get(
+    "/health",
+    response_model=HealthResponse,
+    operation_id="getEmbeddingHealth",
+    responses={503: {"model": EmbeddingHealthErrorResponse, "description": "模型未加载或初始化失败"}},
+)
 async def health() -> dict:
     """健康检查端点
 
@@ -199,7 +210,21 @@ async def health() -> dict:
     )
 
 
-@app.post("/v1/embeddings", response_model=EmbedResponse)
+@app.post(
+    "/v1/embeddings",
+    response_model=EmbedResponse,
+    operation_id="createEmbeddings",
+    responses={
+        503: {
+            "description": "模型未加载（`detail` 为字符串）",
+            "content": {
+                "application/json": {
+                    "schema": {"type": "object", "required": ["detail"], "properties": {"detail": {"type": "string"}}}
+                }
+            },
+        }
+    },
+)
 def embed(req: EmbedRequest) -> dict:
     """嵌入编码端点
 

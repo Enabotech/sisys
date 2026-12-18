@@ -182,6 +182,15 @@ def _resolve_schema(spec: dict[str, Any], node: Any) -> tuple[Any, bool]:
     return node, nullable
 
 
+def _effective_type(schema: dict[str, Any]) -> tuple[Any, bool]:
+    """OpenAPI 3.1 ``type: [T, "null"]`` 数组形态归一为 ``(T, 可空)``——与 anyOf/oneOf 可空包装同义。"""
+    schema_type = schema.get("type")
+    if isinstance(schema_type, list):
+        non_null = [item for item in schema_type if item != "null"]
+        return (non_null[0] if len(non_null) == 1 else non_null), "null" in schema_type
+    return schema_type, False
+
+
 def _collect_schema_signatures(
     spec: dict[str, Any],
     node: Any,
@@ -193,10 +202,11 @@ def _collect_schema_signatures(
     if not isinstance(schema, dict):
         return
 
+    effective_type, type_nullable = _effective_type(schema)
     sig: dict[str, Any] = {
-        "type": schema.get("type"),
+        "type": effective_type,
         "format": schema.get("format"),
-        "nullable": nullable,
+        "nullable": nullable or type_nullable,
     }
     if "enum" in schema:
         sig["enum"] = list(schema["enum"])

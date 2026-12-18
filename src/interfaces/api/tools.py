@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, status
 from fastapi.security import OAuth2PasswordBearer
@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from src.domain.entities.tool_version import ToolVersion
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 # 认证 Token 提取器（domain_dictionary:21 先例——从 Authorization: Bearer 头解析）
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
@@ -60,7 +61,7 @@ class ToolVersionResponse(BaseModel):
     version_id: str
     tool_id: str
     version: str
-    status: str
+    status: Literal["pending", "canary", "stable", "deprecated"]
     traffic_weight: int
     required_rollout_mode: str
     last_stable_at: datetime | None
@@ -147,6 +148,11 @@ def create_tools_router(
         "/{tool_id}/versions",
         response_model=ToolVersionResponse,
         status_code=status.HTTP_201_CREATED,
+        operation_id="registerToolVersion",
+        responses={
+            404: {"model": DomainErrorResponse, "description": "资源不存在"},
+            409: {"model": DomainErrorResponse, "description": "状态冲突"},
+        },
     )
     async def register_version(
         tool_id: uuid.UUID,
@@ -162,7 +168,12 @@ def create_tools_router(
         )
         return _to_version_response(tv)
 
-    @router.get("/{tool_id}/versions", response_model=ToolVersionListResponse)
+    @router.get(
+        "/{tool_id}/versions",
+        response_model=ToolVersionListResponse,
+        operation_id="listToolVersions",
+        responses={404: {"model": DomainErrorResponse, "description": "资源不存在"}},
+    )
     async def list_versions(
         tool_id: uuid.UUID,
         _: Any = Depends(get_current_user),
@@ -174,7 +185,15 @@ def create_tools_router(
             total=len(versions),
         )
 
-    @router.post("/{tool_id}/versions/{version}/publish", response_model=ToolVersionResponse)
+    @router.post(
+        "/{tool_id}/versions/{version}/publish",
+        response_model=ToolVersionResponse,
+        operation_id="publishToolVersion",
+        responses={
+            404: {"model": DomainErrorResponse, "description": "资源不存在"},
+            409: {"model": DomainErrorResponse, "description": "状态冲突"},
+        },
+    )
     async def publish_version(
         tool_id: uuid.UUID,
         version: str,
@@ -186,7 +205,15 @@ def create_tools_router(
         tv = await _service().publish_version(tool_id=tool_id, version=version, traffic_weight=weight)
         return _to_version_response(tv)
 
-    @router.post("/{tool_id}/rollback", response_model=ToolVersionResponse)
+    @router.post(
+        "/{tool_id}/rollback",
+        response_model=ToolVersionResponse,
+        operation_id="rollbackToolVersion",
+        responses={
+            404: {"model": DomainErrorResponse, "description": "资源不存在"},
+            409: {"model": DomainErrorResponse, "description": "状态冲突"},
+        },
+    )
     async def rollback(
         tool_id: uuid.UUID,
         body: RollbackRequest | None = None,
@@ -197,7 +224,15 @@ def create_tools_router(
         tv = await _service().rollback(tool_id=tool_id, target_version=target)
         return _to_version_response(tv)
 
-    @router.post("/{tool_id}/abort-canary", response_model=ToolVersionResponse)
+    @router.post(
+        "/{tool_id}/abort-canary",
+        response_model=ToolVersionResponse,
+        operation_id="abortCanary",
+        responses={
+            404: {"model": DomainErrorResponse, "description": "资源不存在"},
+            409: {"model": DomainErrorResponse, "description": "状态冲突"},
+        },
+    )
     async def abort_canary(
         tool_id: uuid.UUID,
         _: Any = Depends(get_current_user),
@@ -206,7 +241,12 @@ def create_tools_router(
         tv = await _service().abort_canary(tool_id=tool_id)
         return _to_version_response(tv)
 
-    @router.get("/{tool_id}/versions/traffic", response_model=TrafficViewResponse)
+    @router.get(
+        "/{tool_id}/versions/traffic",
+        response_model=TrafficViewResponse,
+        operation_id="getToolVersionTraffic",
+        responses={404: {"model": DomainErrorResponse, "description": "资源不存在"}},
+    )
     async def get_version_traffic(
         tool_id: uuid.UUID,
         _: Any = Depends(get_current_user),

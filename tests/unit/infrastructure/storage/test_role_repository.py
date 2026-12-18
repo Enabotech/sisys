@@ -194,3 +194,38 @@ class TestRoleRepository:
         assert len(result) == 1
         assert result[0].name == "admin"
         assert result[0].id == role_id
+
+    async def test_save_deduplicates_permissions_keeping_first_occurrence_order(self, repository, mock_session):
+        """保存角色时重复权限名按首次出现序去重：``("doc:read", "doc:write", "doc:read")`` 只解析/插入两次
+
+        去重前关联表对同一 (role_id, permission_id) 插入两次 → 唯一约束 IntegrityError（契约 fuzz 暴露）。
+        """
+        from src.domain.entities.role import Role
+
+        role_id = uuid4()
+        role = Role(
+            id=role_id,
+            name="ops",
+            description="ops",
+            permissions=("doc:read", "doc:write", "doc:read"),
+            is_system_reserved=False,
+            is_active=True,
+            created_at=None,
+            updated_at=None,
+        )
+        merged_model = mock.Mock()
+        merged_model.id = role_id
+        mock_session.merge.return_value = merged_model
+        readback = mock.Mock()
+        readback.fetchall.return_value = [("doc:read",), ("doc:write",)]
+        # 依次对应：delete 既有权限、两次 insert、权限回读 select
+        mock_session.execute.side_effect = [mock.Mock(), mock.Mock(), mock.Mock(), readback]
+        permission_ids = {"doc:read": uuid4(), "doc:write": uuid4()}
+        get_or_create = mock.AsyncMock(side_effect=lambda name: permission_ids[name])
+
+        with mock.patch.object(repository, "_get_or_create_permission", new=get_or_create):
+            result = await repository.save(role)
+
+        assert [call.args[0] for call in get_or_create.await_args_list] == ["doc:read", "doc:write"]
+        assert mock_session.execute.await_count == 4
+        assert result.permissions == ("doc:read", "doc:write")

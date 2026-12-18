@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import io
+import tempfile
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -434,3 +437,59 @@ class TestMetadataLengthLimit:
         errors = resp.json()["error"]["context"]["validation_errors"]
         assert any(error["field"] == "body.metadata" and error["type"] == "string_too_long" for error in errors), errors
         service.upload_batch.assert_not_awaited()
+
+
+def _assert_temp_file_in_tempdir(file_path: str) -> None:
+    """落盘路径须位于系统临时目录（后缀不含路径分隔符——越界即 500），并清理本测试产生的临时文件."""
+    path = Path(file_path)
+    assert path.parent == Path(tempfile.gettempdir()), file_path
+    path.unlink(missing_ok=True)
+
+
+class TestUnsafeFilenameSuffix:
+    """含路径分隔符的原始文件名不再拼进 ``NamedTemporaryFile(suffix=...)``（Story 7-6 契约冻结）.
+
+    原写法 ``suffix=f"_{file.filename}"`` 遇 ``dir/report.pdf`` 或 ``../../etc/passwd`` 时抛
+    ``FileNotFoundError`` / ``OSError`` → 500；现仅取安全扩展名后缀。
+    """
+
+    @pytest.mark.parametrize(
+        "filename",
+        ["dir/sub/report.pdf", "../../etc/passwd", "a\\b.pdf"],
+        ids=["slash", "traversal", "backslash"],
+    )
+    def test_single_upload_with_path_separators_is_201(self, filename: str) -> None:
+        """单文件上传：201 且落盘路径在临时目录内；原始文件名原样传给用例."""
+        client, service, _, _ = _make_app()
+        service.upload = AsyncMock(return_value=_make_doc())
+
+        resp = client.post(
+            "/api/v1/documents",
+            files={"file": (filename, io.BytesIO(b"%PDF content"), "application/pdf")},
+            headers={"X-Tenant-ID": "t1"},
+        )
+
+        assert resp.status_code == 201, resp.text
+        service.upload.assert_awaited_once()
+        assert service.upload.await_args.kwargs["filename"] == filename
+        _assert_temp_file_in_tempdir(service.upload.await_args.kwargs["file_path"])
+
+    def test_batch_upload_with_path_separators_is_200(self) -> None:
+        """批量上传：200 且每个落盘路径都在临时目录内."""
+        client, service, _, _ = _make_app()
+        service.upload_batch = AsyncMock(return_value={"total": 2, "success": 2, "failed": 0, "details": []})
+
+        resp = client.post(
+            "/api/v1/documents/batch",
+            files=[
+                ("files", ("dir/a.pdf", io.BytesIO(b"pdf-a"), "application/pdf")),
+                ("files", ("..\\b.txt", io.BytesIO(b"txt-b"), "text/plain")),
+            ],
+            headers={"X-Tenant-ID": "t1"},
+        )
+
+        assert resp.status_code == 200, resp.text
+        file_paths = service.upload_batch.await_args.kwargs["file_paths"]
+        assert len(file_paths) == 2
+        for file_path in file_paths:
+            _assert_temp_file_in_tempdir(file_path)

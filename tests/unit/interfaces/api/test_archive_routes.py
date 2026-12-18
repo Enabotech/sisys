@@ -9,6 +9,7 @@ import uuid
 from typing import Any
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -107,6 +108,21 @@ class TestListEntries:
             },
         )
         assert response.status_code == 200
+
+    @pytest.mark.parametrize("offset", [-1, 1_000_001], ids=["negative", "over-upper-bound"])
+    def test_offset_out_of_bounds_is_400(self, offset: int) -> None:
+        """offset 越界：400 + EXCEPTION_201 且查询用例零调用（Story 7-6 加上界 1_000_000——深偏移直达数据库 OFFSET）"""
+        client, service = _make_app()
+        response = client.get("/api/v1/archive/entries", params={"offset": offset})
+        assert response.status_code == 400, response.text
+        assert response.json()["error"]["code"] == "EXCEPTION_201"
+        service.query_archive.assert_not_awaited()
+
+    def test_offset_at_upper_bound_is_200(self) -> None:
+        """offset 恰在上限 1_000_000：200（边界值不被误拒）"""
+        client, _ = _make_app()
+        response = client.get("/api/v1/archive/entries", params={"offset": 1_000_000})
+        assert response.status_code == 200, response.text
 
 
 class TestGetEntry:

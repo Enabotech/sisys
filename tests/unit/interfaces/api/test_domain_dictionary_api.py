@@ -10,6 +10,7 @@ import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -291,6 +292,80 @@ class TestAuth:
 
         resp = client.get("/api/v1/documents/dictionary/entries")
         assert resp.status_code == 401
+
+
+# ===================================================================
+# 请求模型加界（Story 7-6 契约冻结）
+# ===================================================================
+
+
+class TestRequestBounds:
+    """``version`` 对齐 PG ``INT4`` 上限、``active`` 收紧 ``StrictBool``——越界/非布尔值 400 + EXCEPTION_201 且用例未被触达."""
+
+    @pytest.mark.parametrize(
+        "payload",
+        [{"entity_type": "CONCEPT", "version": 2_147_483_647}, {"entity_type": "CONCEPT", "version": 0}],
+        ids=["over-int4", "below-one"],
+    )
+    def test_update_entry_version_out_of_range_is_400(self, payload: dict[str, object]) -> None:
+        """修改词条的 version 越界：400 + EXCEPTION_201，update_entry 零调用."""
+        client, service = _make_app()
+
+        resp = client.put("/api/v1/documents/dictionary/entries/BLM", json=payload)
+
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["error"]["code"] == "EXCEPTION_201"
+        service.update_entry.assert_not_awaited()
+
+    def test_update_entry_version_at_int4_edge_is_200(self) -> None:
+        """version 恰为 INT4 上限减一（乐观锁 +1 后仍在 INT4 内）：200."""
+        client, service = _make_app()
+        service.update_entry = AsyncMock(return_value=_make_mock_entry(version=2_147_483_646))
+
+        resp = client.put(
+            "/api/v1/documents/dictionary/entries/BLM",
+            json={"entity_type": "CONCEPT", "version": 2_147_483_646},
+        )
+
+        assert resp.status_code == 200, resp.text
+
+    @pytest.mark.parametrize("value", ["false", 0], ids=["str", "int"])
+    def test_add_entry_non_boolean_active_is_400(self, value: object) -> None:
+        """添加词条的 active 非布尔值：400 + EXCEPTION_201，add_entry 零调用."""
+        client, service = _make_app()
+
+        resp = client.post(
+            "/api/v1/documents/dictionary/entries",
+            json={"term": "BLM", "entity_type": "CONCEPT", "active": value},
+        )
+
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["error"]["code"] == "EXCEPTION_201"
+        service.add_entry.assert_not_awaited()
+
+    def test_update_entry_non_boolean_active_is_400(self) -> None:
+        """修改词条的 active 非布尔值：400 + EXCEPTION_201，update_entry 零调用."""
+        client, service = _make_app()
+
+        resp = client.put(
+            "/api/v1/documents/dictionary/entries/BLM",
+            json={"entity_type": "CONCEPT", "version": 1, "active": "true"},
+        )
+
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["error"]["code"] == "EXCEPTION_201"
+        service.update_entry.assert_not_awaited()
+
+    @pytest.mark.parametrize("version", [0, 2_147_483_648], ids=["below-one", "over-int4"])
+    def test_rollback_version_out_of_range_is_400(self, version: int) -> None:
+        """回滚路径参数 version 越界：400 + EXCEPTION_201，rollback 零调用."""
+        client, service = _make_app()
+
+        resp = client.post(f"/api/v1/documents/dictionary/rollback/{version}")
+
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["error"]["code"] == "EXCEPTION_201"
+        service.rollback.assert_not_awaited()
 
 
 # ===================================================================

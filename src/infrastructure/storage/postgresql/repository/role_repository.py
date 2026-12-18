@@ -185,7 +185,7 @@ class RoleRepository(RoleRepositoryPort):
         await self._session.execute(role_permissions.delete().where(role_permissions.c.role_id == role_id))
 
         # 插入新权限（获取或创建权限记录）
-        for perm_name in permissions:
+        for perm_name in dict.fromkeys(permissions):
             perm_id = await self._get_or_create_permission(perm_name)
             await self._session.execute(role_permissions.insert().values(role_id=role_id, permission_id=perm_id))
 

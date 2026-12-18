@@ -669,6 +669,38 @@ class TestArchiveLogs:
         assert data["archived_count"] == 0
 
 
+class TestArchiveRequestBounds:
+    """``older_than_days`` 加界：``1..36500`` + ``StrictInt``（Story 7-6 契约冻结）.
+
+    加界前无上界——超大值使 ``timedelta(days=...)`` 溢出 500；``true`` 被 int 宽容强转为 1 漏网。
+    """
+
+    @pytest.mark.parametrize(
+        "payload",
+        [{"older_than_days": 36501}, {"older_than_days": 0}, {"older_than_days": True}],
+        ids=["over-upper-bound", "below-lower-bound", "bool"],
+    )
+    def test_archive_out_of_bounds_is_400_before_service(
+        self, fake_repo: FakeAuditRepository, fake_service: FakeAuditService, payload: dict[str, Any]
+    ) -> None:
+        """越界或非整数：400 + EXCEPTION_201，归档用例零调用."""
+        probe = AsyncMock(wraps=fake_service)
+        client = TestClient(_make_app(fake_repo, probe))
+
+        response = client.post("/api/v1/audit/archive", json=payload)
+
+        assert response.status_code == 400, response.text
+        assert response.json()["error"]["code"] == "EXCEPTION_201"
+        probe.archive.assert_not_awaited()
+
+    def test_archive_at_upper_bound_is_200(self, client: TestClient) -> None:
+        """恰在上限 36500（约 100 年）：200（边界值不被误拒）."""
+        response = client.post("/api/v1/audit/archive", json={"older_than_days": 36500})
+
+        assert response.status_code == 200, response.text
+        assert response.json()["archived_count"] == 0
+
+
 class TestAuditRouterPrefix:
     """Test router configuration."""
 

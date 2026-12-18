@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency, oauth2_scheme
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 
 class CheckpointSummaryViewResponse(BaseModel):
@@ -167,6 +168,7 @@ def create_checkpoints_router(
         "",
         response_model=list[CheckpointSummaryViewResponse],
         summary="查询 Checkpoint 列表",
+        operation_id="listCheckpoints",
     )
     async def list_plan_checkpoints(
         plan_id: UUID,
@@ -192,6 +194,11 @@ def create_checkpoints_router(
         "/{plan_id}/{checkpoint_no}",
         response_model=CheckpointRecoveryViewResponse,
         summary="查询 Checkpoint 详情",
+        operation_id="getCheckpointDetail",
+        responses={
+            404: {"model": DomainErrorResponse, "description": "资源不存在"},
+            409: {"model": DomainErrorResponse, "description": "状态冲突"},
+        },
     )
     async def get_checkpoint_detail(
         plan_id: UUID,
@@ -218,6 +225,11 @@ def create_checkpoints_router(
         "/recover",
         response_model=CheckpointRecoveryOutcomeResponse,
         summary="执行 Checkpoint 恢复",
+        operation_id="recoverCheckpoint",
+        responses={
+            404: {"model": DomainErrorResponse, "description": "资源不存在"},
+            409: {"model": DomainErrorResponse, "description": "状态冲突"},
+        },
     )
     async def recover_checkpoint(
         request: CheckpointRecoverRequest,

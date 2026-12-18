@@ -39,6 +39,10 @@ def create_metrics_router(
         summary="Prometheus metrics endpoint",
         description="Returns metrics in Prometheus text format for scraping by Prometheus server.",
         include_in_schema=metrics_enabled,
+        operation_id="getSystemMetrics",
+        responses={
+            500: {"description": "指标采集失败（Prometheus 文本）", "content": {"text/plain": {"schema": {"type": "string"}}}}
+        },
     )
     async def get_metrics() -> Response:
         """获取 Prometheus 格式指标

@@ -17,6 +17,7 @@ from src.domain.ports.crawler_client import CrawlerClientPort
 from src.domain.ports.resolver import get_resolver
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency, oauth2_scheme
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,8 @@ def create_crawler_router(
         status_code=status.HTTP_201_CREATED,
         summary="提交爬取任务",
         description="提交一个新的爬取任务到 Crawler Service",
+        operation_id="submitCrawlerTask",
+        responses={503: {"model": DomainErrorResponse, "description": "外部依赖不可用"}},
     )
     async def submit_task(
         request: SubmitTaskRequest,
@@ -189,6 +192,8 @@ def create_crawler_router(
         response_model=TaskStatusResponse,
         summary="查询任务状态",
         description="查询指定爬取任务的状态信息",
+        operation_id="getCrawlerTask",
+        responses={503: {"model": DomainErrorResponse, "description": "外部依赖不可用"}},
     )
     async def get_task_status(
         task_id: str,
@@ -229,6 +234,8 @@ def create_crawler_router(
         response_model=CancelTaskResponse,
         summary="取消任务",
         description="取消指定的爬取任务",
+        operation_id="cancelCrawlerTask",
+        responses={503: {"model": DomainErrorResponse, "description": "外部依赖不可用"}},
     )
     async def cancel_task(
         task_id: str,
@@ -261,6 +268,8 @@ def create_crawler_router(
         response_model=SupportedFormatsResponse,
         summary="列出支持的文件格式",
         description="获取 Crawler Service 支持的文件格式列表",
+        operation_id="listCrawlerFormats",
+        responses={503: {"model": DomainErrorResponse, "description": "外部依赖不可用"}},
     )
     async def list_supported_formats(
         current_user: TokenPayload = Depends(get_current_user),

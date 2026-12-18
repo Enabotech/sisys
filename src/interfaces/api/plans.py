@@ -21,11 +21,12 @@ import asyncio
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency, oauth2_scheme
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 # per-plan 锁字典（模块级纪律——CLAUDE.md Gotcha：实例变量协程间不共享）
 _plan_locks: dict[str, asyncio.Lock] = {}
@@ -198,6 +199,13 @@ def create_plans_router(
         "/generate",
         response_model=PlanGenerateResponse,
         summary="生成战略规划",
+        operation_id="generatePlan",
+        responses={
+            404: {"model": DomainErrorResponse, "description": "资源不存在"},
+            409: {"model": DomainErrorResponse, "description": "状态冲突"},
+            422: {"model": DomainErrorResponse, "description": "业务规则校验拒绝"},
+            500: {"model": DomainErrorResponse, "description": "服务器内部错误（可预期的外部依赖失败）"},
+        },
     )
     async def generate_plan(
         request: PlanGenerateRequest,
@@ -223,6 +231,8 @@ def create_plans_router(
         "/{plan_id}",
         response_model=BlmPlanningStatusResponse,
         summary="查询规划状态",
+        operation_id="getPlanStatus",
+        responses={404: {"model": DomainErrorResponse, "description": "资源不存在"}},
     )
     async def get_plan_status(
         plan_id: UUID,
@@ -247,6 +257,8 @@ def create_plans_router(
         "/{plan_id}/export",
         response_model=StrategicReportResponse,
         summary="导出战略报告",
+        operation_id="exportPlanReport",
+        responses={404: {"model": DomainErrorResponse, "description": "资源不存在"}},
     )
     async def export_plan_report(
         plan_id: UUID,
@@ -278,10 +290,11 @@ def create_plans_router(
         "/{plan_id}/trace",
         response_model=TraceabilityTreeResponse,
         summary="查询规划溯源树",
+        operation_id="getPlanTrace",
     )
     async def get_plan_trace(
         plan_id: UUID,
-        depth: int = 4,
+        depth: Annotated[int, Query(ge=1, le=4)] = 4,
         current_user: TokenPayload = Depends(get_current_user),
     ) -> TraceabilityTreeResponse:
         """返回 plan 域溯源树视图（OD-10；空树 build_degraded 降级为合法响应非 404）."""

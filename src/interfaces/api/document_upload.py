@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import tempfile
 import uuid
 from typing import Any, Callable
@@ -21,6 +22,7 @@ from src.domain.ports.auth_service import AuthServicePort
 from src.domain.value_objects.document_format import get_mime_type
 from src.domain.value_objects.token_payload import TokenPayload
 from src.interfaces.api.auth import get_current_user_dependency
+from src.interfaces.api.shared_models import DomainErrorResponse
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +107,13 @@ class BatchUploadResponse(BaseModel):
     details: list[dict[str, Any]]
 
 
+def _safe_suffix(filename: str | None) -> str:
+    """从上传文件名提取安全扩展名后缀（仅保留字母数字与 ``.``/``-``/``_``，消除 ``/`` 路径分隔符导致的 500）。"""
+    stem = (filename or "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", stem)
+    return f"_{cleaned}" if cleaned else ""
+
+
 def create_document_upload_router(
     upload_service: Any = None,
     chunked_manager: Any = None,
@@ -167,6 +176,7 @@ def create_document_upload_router(
         response_model=DocumentResponse,
         status_code=status.HTTP_201_CREATED,
         summary="单文件上传",
+        operation_id="uploadDocument",
     )
     async def upload_document(
         file: UploadFile,
@@ -179,7 +189,7 @@ def create_document_upload_router(
         content = await file.read()
         file_size = len(content)
 
-        with tempfile.NamedTemporaryFile(delete=False, suffix=f"_{file.filename}") as tmp:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=_safe_suffix(file.filename)) as tmp:
             tmp.write(content)
             tmp_path = tmp.name
 
@@ -213,6 +223,7 @@ def create_document_upload_router(
         "/batch",
         response_model=BatchUploadResponse,
         summary="批量上传",
+        operation_id="uploadDocumentsBatch",
     )
     async def upload_batch(
         files: list[UploadFile],
@@ -235,7 +246,7 @@ def create_document_upload_router(
                     "file_size_bytes": len(content),
                 }
             )
-            tmp = tempfile.NamedTemporaryFile(delete=False, suffix=f"_{f.filename}")
+            tmp = tempfile.NamedTemporaryFile(delete=False, suffix=_safe_suffix(f.filename))
             tmp.write(content)
             tmp.close()
             file_paths.append(tmp.name)
@@ -260,6 +271,7 @@ def create_document_upload_router(
         "/chunked/init",
         response_model=ChunkedInitResponse,
         summary="初始化分片上传",
+        operation_id="initChunkedUpload",
     )
     async def chunked_init(
         request: ChunkedInitRequest,
@@ -289,6 +301,11 @@ def create_document_upload_router(
         "/chunked/{upload_id}/parts/{part_number}",
         response_model=ChunkedPartResponse,
         summary="上传分片",
+        operation_id="uploadChunkedPart",
+        responses={
+            409: {"model": DomainErrorResponse, "description": "状态冲突"},
+            410: {"model": DomainErrorResponse, "description": "资源已消失（分片上传会话过期）"},
+        },
     )
     async def chunked_upload_part(
         upload_id: str,
@@ -323,6 +340,11 @@ def create_document_upload_router(
         "/chunked/{upload_id}/complete",
         response_model=DocumentResponse,
         summary="完成分片上传",
+        operation_id="completeChunkedUpload",
+        responses={
+            409: {"model": DomainErrorResponse, "description": "状态冲突"},
+            410: {"model": DomainErrorResponse, "description": "资源已消失（分片上传会话过期）"},
+        },
     )
     async def chunked_complete(
         upload_id: str,
@@ -378,6 +400,8 @@ def create_document_upload_router(
         "/{document_id}",
         response_model=DocumentResponse,
         summary="查询文档",
+        operation_id="getDocument",
+        responses={404: {"model": DomainErrorResponse, "description": "资源不存在"}},
     )
     async def get_document(
         document_id: uuid.UUID,
