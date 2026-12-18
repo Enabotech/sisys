@@ -33,7 +33,7 @@ from typing import Any
 
 import hypothesis.strategies as st
 import schemathesis
-from hypothesis import HealthCheck, settings
+from hypothesis import HealthCheck, given, settings
 from schemathesis.experimental import OPEN_API_3_1
 from schemathesis.generation import GenerationConfig
 from schemathesis.internal.result import Ok
@@ -428,6 +428,28 @@ def iter_ok_operations(schema: Any) -> Iterator[Any]:
 def schema_operation_ids(schema: Any) -> set[str]:
     """schema 内全部 ``operationId`` 集合。"""
     return {op_id for op in iter_ok_operations(schema) if isinstance(op_id := operation_id_of(op), str)}
+
+
+def operation_by_id(schema: Any, operation_id: str) -> Any:
+    """按 ``operationId`` 在 schema 中定位操作（不在集合内即 ``StopIteration``——冻结表陈旧的红信号）。"""
+    return next(op for op in iter_ok_operations(schema) if operation_id_of(op) == operation_id)
+
+
+def run_examples(operation: Any, runner: Callable[[Any], None], *, max_examples: int = DEFAULT_MAX_EXAMPLES) -> None:
+    """在 Hypothesis 内对操作策略逐例执行 ``runner``（确定性 profile：固定种子、无 deadline）。
+
+    每个操作是独立 pytest 测试节点（经 ``operationId`` 参数化），不使用 ``from_pytest_fixture`` 懒加载——
+    该路径经 ``pytest_subtests`` 把每个操作报成子测试（本项目无 subtests 先例与规划）。失败时由 Hypothesis
+    自动收缩为最小复现用例后抛出。
+    """
+    profile = settings.get_profile(CONTRACT_PROFILE)
+
+    @settings(parent=profile, max_examples=max_examples)
+    @given(case=operation.as_strategy())
+    def _examples(case: Any) -> None:
+        runner(case)
+
+    _examples()
 
 
 def issue_admin_token(*, username: str | None = None) -> tuple[str, str]:
@@ -826,9 +848,11 @@ __all__ = [
     "iter_ok_operations",
     "load_contract_schema",
     "no_lifespan_asgi",
+    "operation_by_id",
     "operation_id_of",
     "postgres_env",
     "restore_resolver",
+    "run_examples",
     "schema_operation_ids",
     "schema_violations",
     "service_reachable",

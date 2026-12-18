@@ -2,7 +2,9 @@
 
 复用 ``_schemathesis_runtime``：独立临时 PG 库（``alembic upgrade head``）+ 全量 Resolver 快照 7 步逆序 teardown +
 持久传输 + ``GenerationConfig(with_security_parameters=False, allow_x00=False)`` + 管理员令牌注入
-（``POST /auth/logout`` 单独签发一次性专用 JWT，绝不吊销共享令牌）。
+（``POST /auth/logout`` 单独签发一次性专用 JWT，绝不吊销共享令牌）。Positive 层每个操作按冻结 ``operationId``
+在收集期参数化为独立测试节点（不使用 ``from_pytest_fixture`` 懒加载——该路径经 ``pytest_subtests`` 报子测试，
+本项目无 subtests 先例与规划），每例在 Hypothesis 内按确定性 profile 生成。
 
 - Positive：全部 56 个非排除操作（``72 − 16``），2xx/4xx 符合契约；双守卫必然 2xx 基线 17/17（14 受保护 + 3 透传）。
 - Negative 四桶互斥完备 ``11 + 7 + 26 + 12 == 56``：原生 11（``DataGenerationMethod.negative``）、B1 7（零路径纯 query）、
@@ -29,7 +31,6 @@ from tests.contracts._schemathesis_runtime import (
     B1_QUERY_ONLY_OPERATIONS,
     B2_PATH_PARAMETER_OPERATIONS,
     B3_ZERO_INPUT_OPERATIONS,
-    CONTRACT_SETTINGS,
     IMPLEMENTED_OPERATION_IDS,
     MUST_SUCCEED_PASSTHROUGH,
     MUST_SUCCEED_PROTECTED,
@@ -45,7 +46,9 @@ from tests.contracts._schemathesis_runtime import (
     exclude_operations,
     issue_admin_token,
     iter_ok_operations,
+    operation_by_id,
     operation_id_of,
+    run_examples,
     schema_operation_ids,
     service_reachable,
 )
@@ -60,7 +63,8 @@ pytestmark = [
 _SUITE_TIMINGS: dict[str, float] = {}
 _NEGATIVE_EXAMPLES = int(os.getenv("SISYS_CONTRACT_MAX_EXAMPLES", "25"))
 
-schema = schemathesis.from_pytest_fixture("auth_contract_schema")
+#: 认证层 Positive 主 schema 覆盖的 54 个操作（56 − 2 个慢操作，慢操作由专属控例用例覆盖）；按 ``operationId`` 参数化
+_POSITIVE_OPERATION_IDS: tuple[str, ...] = tuple(sorted(AUTHENTICATED_OPERATION_IDS - set(OPERATION_MAX_EXAMPLES)))
 
 
 @pytest.fixture(scope="module")
@@ -98,15 +102,21 @@ def static_spec() -> dict[str, Any]:
     return load_static_spec()
 
 
-@schema.parametrize()
-@CONTRACT_SETTINGS
-def test_authenticated_positive_contract(auth_contract_schema: Any, admin_token: tuple[str, str], case: Any) -> None:
-    """认证 Positive：2xx/4xx 全部符合契约；必然 2xx 基线操作 100% 产出 2xx（零非预期 401/403）。"""
-    operation_id = operation_id_of(case.operation)
+@pytest.mark.parametrize("operation_id", _POSITIVE_OPERATION_IDS)
+def test_authenticated_positive_contract(auth_contract_schema: Any, admin_token: tuple[str, str], operation_id: str) -> None:
+    """认证 Positive：每个非排除操作以确定性 profile 生成用例带令牌调用，2xx/4xx 全部符合契约；
+    必然 2xx 基线操作 100% 产出 2xx（零非预期 401/403）。"""
+    operation = operation_by_id(auth_contract_schema, operation_id)
+    assert len(_POSITIVE_OPERATION_IDS) == 54
+    assert set(_POSITIVE_OPERATION_IDS) == schema_operation_ids(auth_contract_schema)
     token = issue_admin_token()[0] if operation_id == "logout" else admin_token[0]
-    response = call_with_token(case, token)
-    if operation_id in MUST_SUCCEED_PROTECTED:
-        assert 200 <= response.status_code < 300, (operation_id, response.status_code, response.text)
+
+    def _run(case: Any) -> None:
+        response = call_with_token(case, token)
+        if operation_id in MUST_SUCCEED_PROTECTED:
+            assert 200 <= response.status_code < 300, (operation_id, response.status_code, response.text)
+
+    run_examples(operation, _run)
 
 
 class TestAuthenticatedCoverage:

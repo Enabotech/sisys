@@ -1,7 +1,9 @@
 """AC-3 Schemathesis 运行态契约测试——匿名层（全部 72 个已实现操作，Story 7-6）。
 
-契约源为静态规范 ``docs/api/openapi.yaml``（``from_pytest_fixture`` 延迟加载，收集期零 ``create_app()`` 副作用），
-应用经 ``_schemathesis_runtime.contract_runtime`` 构造（全量 Resolver 快照 + 持久传输 + 7 步逆序 teardown）。
+契约源为静态规范 ``docs/api/openapi.yaml``；每个操作按冻结 ``operationId`` 在收集期参数化为独立测试节点
+（收集期零 ``create_app()`` 副作用；不使用 ``from_pytest_fixture`` 懒加载——该路径经 ``pytest_subtests`` 把
+每个操作报成子测试，本项目无 subtests 先例与规划），应用经 ``_schemathesis_runtime.contract_runtime`` 构造
+（全量 Resolver 快照 + 持久传输 + 7 步逆序 teardown），每例在 Hypothesis 内按确定性 profile 生成。
 匿名层断言：67 个受保护操作 401 + ``WWW-Authenticate: Bearer`` + ``EXCEPTION_205``；5 个透传操作返回声明状态；
 ``GET /system/metrics`` 分别覆盖白名单 IP 200 ``text/plain`` 与默认非白名单 IP 403 ``DomainErrorResponse``。
 
@@ -23,7 +25,6 @@ from schemathesis.exceptions import CheckFailed
 
 from tests.contracts._openapi_reconcile import load_static_spec
 from tests.contracts._schemathesis_runtime import (
-    CONTRACT_SETTINGS,
     IMPLEMENTED_OPERATION_IDS,
     OPERATION_MAX_EXAMPLES,
     PENDING_OPERATION_IDS,
@@ -33,7 +34,9 @@ from tests.contracts._schemathesis_runtime import (
     exclude_operations,
     iter_ok_operations,
     no_lifespan_asgi,
+    operation_by_id,
     operation_id_of,
+    run_examples,
     schema_operation_ids,
     service_reachable,
 )
@@ -47,7 +50,8 @@ pytestmark = [
 
 _SUITE_TIMINGS: dict[str, float] = {}
 
-schema = schemathesis.from_pytest_fixture("anonymous_contract_schema")
+#: 主 schema 覆盖的 70 个操作（72 − 2 个慢操作，慢操作由专属控例用例覆盖）；按 ``operationId`` 参数化
+_ANONYMOUS_OPERATION_IDS: tuple[str, ...] = tuple(sorted(IMPLEMENTED_OPERATION_IDS - set(OPERATION_MAX_EXAMPLES)))
 
 
 @pytest.fixture(scope="module")
@@ -74,7 +78,7 @@ def static_spec() -> dict[str, Any]:
 
 
 def draw_cases(operation: Any, count: int) -> list[Any]:
-    """以固定种子从操作策略抽取 ``count`` 个用例。"""
+    """以固定种子从操作策略抽取 ``count`` 个用例（收集后逐个调用，供控例与负向桶使用）。"""
     drawn: list[Any] = []
 
     @settings(
@@ -92,12 +96,9 @@ def draw_cases(operation: Any, count: int) -> list[Any]:
     return drawn
 
 
-@schema.parametrize()
-@CONTRACT_SETTINGS
-def test_anonymous_contract(anonymous_contract_schema: Any, case: Any) -> None:
-    """匿名调用：受保护操作 401 + WWW-Authenticate（随机路径段不规范时被网关路径校验先于认证以 400 拒绝）；
+def _assert_anonymous_case(case: Any, operation_id: str) -> None:
+    """匿名调用单例断言：受保护操作 401 + WWW-Authenticate（随机路径段不规范时被网关路径校验先于认证以 400 拒绝）；
     透传操作返回声明状态；全部默认检查通过。"""
-    operation_id = operation_id_of(case.operation)
     response = case.call_and_validate()
     if operation_id in _PASSTHROUGH_OPERATION_IDS:
         return
@@ -111,6 +112,15 @@ def test_anonymous_contract(anonymous_contract_schema: Any, case: Any) -> None:
     assert response.status_code == 401, (operation_id, response.status_code, response.text)
     assert response.headers["WWW-Authenticate"] == "Bearer"
     assert response.json()["error"]["code"] == "EXCEPTION_205"
+
+
+@pytest.mark.parametrize("operation_id", _ANONYMOUS_OPERATION_IDS)
+def test_anonymous_contract(anonymous_contract_schema: Any, operation_id: str) -> None:
+    """每个已实现操作以确定性 profile 生成用例匿名调用（每操作独立测试节点，Hypothesis 失败自动收缩）。"""
+    operation = operation_by_id(anonymous_contract_schema, operation_id)
+    assert len(_ANONYMOUS_OPERATION_IDS) == 70
+    assert operation_id not in PENDING_OPERATION_IDS
+    run_examples(operation, lambda case: _assert_anonymous_case(case, operation_id))
 
 
 _LEGAL_PATH_VALUES = {"uuid": "11111111-1111-1111-1111-111111111111", "integer": "1"}
