@@ -1,22 +1,27 @@
 """SDD 架构约束验证测试——API 契约治理（Story 7-6 — AC-8 / W-14）。
 
-Task 11.4 落位 ``TestToolchainHooksReachable``：pre-commit 三 ``pre-push`` 钩子、Makefile 目标与
-``scripts/tools/validate_schemas.py`` 全部指向真实路径且可执行（此前 ``validate-openapi`` 指向不存在的
-``openapi/openapi.yaml``、``pytest-bdd`` 指向不存在的 ``tests/features/`` 并携带无效 ``--bdd-verbose``、
-``validate-schemas`` 带 ``types: [python]`` 致纯规范改动永不触发）。Task 13 在本文件扩展分层白盒、判环、
-验证器自检、CLI 轻量与 ``W-01``~``W-14`` 双向对账。
+- Task 11.4 落位 ``TestToolchainHooksReachable`` / ``TestMakefileTargetsReachable`` / ``TestValidateSchemasScript``：
+  pre-commit 三 ``pre-push`` 钩子、Makefile 目标与 ``scripts/tools/validate_schemas.py`` 全部指向真实路径且可执行
+  （此前 ``validate-openapi`` 指向不存在的 ``openapi/openapi.yaml``、``pytest-bdd`` 指向不存在的 ``tests/features/``
+  并携带无效 ``--bdd-verbose``、``validate-schemas`` 带 ``types: [python]`` 致纯规范改动永不触发）。
+- Task 13 落位分层白盒（验证器 A）、顶层 import 判环与验证器自检、CLI 轻量（验证器 B）与 ``W-01``~``W-14``
+  接线清单双向对账；``TestCoverageGatesInterfacesTier`` 守卫接口层 ≥85% 覆盖率档位（Task 11.7）。
 
 Author: SISYS Team
 """
 
 from __future__ import annotations
 
+import ast
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+
+from tests.unit.architecture.test_arch_accessibility import _find_cycle, _iter_full_imports
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _PRE_COMMIT = _REPO_ROOT / ".pre-commit-config.yaml"
@@ -199,3 +204,291 @@ class TestCoverageGatesInterfacesTier:
             "src/interfaces": 85,
             "src": 80,
         }
+
+
+# =============================================================================
+# Task 13：分层白盒 / 判环 / 验证器自检 / CLI 轻量 / W-01~W-14 双向对账
+# =============================================================================
+
+_STORY_PATH = _REPO_ROOT / "_bmad-output" / "implementation-artifacts" / "stories" / "7-6-api-contract-testing-openapi.md"
+_SRC_ROOT = _REPO_ROOT / "src"
+
+_DOMAIN_NEW_FILES: tuple[str, ...] = (
+    "src/domain/value_objects/api_contract.py",
+    "src/domain/services/openapi_compatibility.py",
+    "src/domain/services/openapi_spec_linter.py",
+    "src/domain/ports/openapi_spec_loader.py",
+    "src/domain/ports/openapi_spec_validator.py",
+)
+_APPLICATION_NEW_FILES: tuple[str, ...] = (
+    "src/application/ports/api_contract.py",
+    "src/application/services/api_contract_service.py",
+)
+_INFRASTRUCTURE_NEW_FILES: tuple[str, ...] = (
+    "src/infrastructure/contracts/__init__.py",
+    "src/infrastructure/contracts/yaml_spec_loader.py",
+    "src/infrastructure/contracts/openapi_spec_validator_adapter.py",
+    "src/infrastructure/config/api_contract.py",
+)
+_INTERFACES_NEW_FILES: tuple[str, ...] = (
+    "src/interfaces/api/openapi_schema.py",
+    "src/interfaces/api/request_id.py",
+    "src/interfaces/cli/controllers/contract_controller.py",
+    "src/interfaces/cli/commands/contract_commands.py",
+)
+_ALL_NEW_SRC_FILES: tuple[str, ...] = (
+    _DOMAIN_NEW_FILES + _APPLICATION_NEW_FILES + _INFRASTRUCTURE_NEW_FILES + _INTERFACES_NEW_FILES
+)
+_CLI_CONTROLLER = "src/interfaces/cli/controllers/contract_controller.py"
+_CLI_COMMANDS = "src/interfaces/cli/commands/contract_commands.py"
+#: CLI 两模块顶层禁导入的重模块（延迟到 ``real_runner`` 函数体内经端口解析后使用）
+_CLI_TOP_LEVEL_FORBIDDEN: tuple[str, ...] = (
+    "yaml",
+    "openapi_spec_validator",
+    "jsonschema",
+    "referencing",
+    "pydantic",
+    "fastapi",
+    "schemathesis",
+    "hypothesis",
+    "src.domain.services",
+    "src.domain.value_objects",
+    "src.application.services",
+    "src.application.ports.api_contract",
+    "src.infrastructure",
+)
+_EXPECTED_WIRING_IDS: tuple[str, ...] = tuple(f"W-{index:02d}" for index in range(1, 15))
+
+
+def _parse_module(rel_path: str) -> tuple[str, ast.Module]:
+    """读取仓库相对路径源码并解析为 (源码, AST)。"""
+    source = (_REPO_ROOT / rel_path).read_text(encoding="utf-8")
+    return source, ast.parse(source, filename=rel_path)
+
+
+def _module_name(rel_path: str) -> str:
+    """仓库相对路径 → 点分模块名（``__init__`` 截去）。"""
+    parts = rel_path[:-3].split("/")
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def _top_level_imports(tree: ast.Module) -> list[str]:
+    """仅模块顶层语句（跳过函数 / 类体与 ``TYPE_CHECKING`` 块）的全部 import 目标（含 ``from pkg import sub``）."""
+    targets: list[str] = []
+
+    def _visit(stmts: list[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.If) and isinstance(stmt.test, ast.Name) and stmt.test.id == "TYPE_CHECKING":
+                continue
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if isinstance(stmt, ast.Import):
+                targets.extend(alias.name for alias in stmt.names)
+            elif isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module:
+                targets.append(stmt.module)
+                targets.extend(f"{stmt.module}.{alias.name}" for alias in stmt.names if alias.name != "*")
+            elif isinstance(stmt, ast.If):
+                _visit(stmt.body)
+                _visit(stmt.orelse)
+            elif isinstance(stmt, ast.Try):
+                _visit(stmt.body)
+                for handler in stmt.handlers:
+                    _visit(handler.body)
+                _visit(stmt.orelse)
+                _visit(stmt.finalbody)
+
+    _visit(tree.body)
+    return targets
+
+
+def _hits(imports: list[str], forbidden: tuple[str, ...]) -> list[str]:
+    """返回命中禁止前缀（模块自身或其子模块）的导入。"""
+    return [mod for mod in imports for prefix in forbidden if mod == prefix or mod.startswith(f"{prefix}.")]
+
+
+def _definition_sites(function_name: str) -> list[str]:
+    """``src/`` 下 ``def <function_name>`` 的定义点（文件相对路径列表，AST 精确计数）."""
+    sites: list[str] = []
+    for path in sorted(_SRC_ROOT.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        if any(isinstance(node, ast.FunctionDef) and node.name == function_name for node in ast.walk(tree)):
+            sites.append(str(path.relative_to(_REPO_ROOT)))
+    return sites
+
+
+class TestHexagonalLayerBoundaries:
+    """验证器 A：本 Story 新增模块分层落位（函数体内延迟导入与 ``from pkg import sub`` 一并覆盖）。"""
+
+    @pytest.mark.parametrize("rel_path", _DOMAIN_NEW_FILES)
+    def test_domain_new_files_zero_external_and_outer_layers(self, rel_path: str) -> None:
+        """领域层新增 5 文件零第三方依赖、禁导入外层，全文禁出现 pydantic / sqlalchemy 字串。"""
+        source, tree = _parse_module(rel_path)
+        imports = _iter_full_imports(tree, _module_name(rel_path), is_package=rel_path.endswith("__init__.py"))
+        external = [
+            mod
+            for mod in imports
+            if mod.split(".", 1)[0] not in sys.stdlib_module_names
+            and mod.split(".", 1)[0] != "__future__"
+            and not mod.startswith("src.domain")
+        ]
+        assert external == [], (rel_path, external)
+        assert _hits(imports, ("src.application", "src.infrastructure", "src.interfaces")) == [], rel_path
+        assert "pydantic" not in source.lower() and "sqlalchemy" not in source.lower(), rel_path
+
+    @pytest.mark.parametrize("rel_path", _APPLICATION_NEW_FILES)
+    def test_application_new_files_forbid_outer_layers(self, rel_path: str) -> None:
+        """应用层新增 2 文件禁导入 infrastructure / interfaces / composition_root / entrypoints。"""
+        _, tree = _parse_module(rel_path)
+        imports = _iter_full_imports(tree, _module_name(rel_path))
+        assert _hits(imports, ("src.infrastructure", "src.interfaces", "src.composition_root", "src.entrypoints")) == []
+
+    @pytest.mark.parametrize("rel_path", _INFRASTRUCTURE_NEW_FILES)
+    def test_infrastructure_contracts_forbid_interfaces_layer(self, rel_path: str) -> None:
+        """R3 适配器 4 文件禁导入 interfaces / composition_root / entrypoints。"""
+        _, tree = _parse_module(rel_path)
+        imports = _iter_full_imports(tree, _module_name(rel_path), is_package=rel_path.endswith("__init__.py"))
+        assert _hits(imports, ("src.interfaces", "src.composition_root", "src.entrypoints")) == [], rel_path
+
+    @pytest.mark.parametrize("rel_path", _INTERFACES_NEW_FILES)
+    def test_interfaces_new_files_forbid_infrastructure_and_entrypoints(self, rel_path: str) -> None:
+        """接口层新增 4 文件禁导入 infrastructure / composition_root / entrypoints。"""
+        _, tree = _parse_module(rel_path)
+        imports = _iter_full_imports(tree, _module_name(rel_path))
+        assert _hits(imports, ("src.infrastructure", "src.composition_root", "src.entrypoints")) == [], rel_path
+
+
+class TestCycleDetectionAndValidatorSelfCheck:
+    """新增模块顶层 import 判环（DFS）与验证器正负内存样本自检。"""
+
+    def test_new_modules_top_level_import_graph_is_acyclic(self) -> None:
+        """15 个新增模块顶层依赖图非空且无环（``TYPE_CHECKING`` 块跳过，``from pkg import mod`` 计边）。"""
+        known = {_module_name(path) for path in _ALL_NEW_SRC_FILES}
+        graph: dict[str, set[str]] = {}
+        for rel_path in _ALL_NEW_SRC_FILES:
+            _, tree = _parse_module(rel_path)
+            edges: set[str] = set()
+            for target in _top_level_imports(tree):
+                module = _module_name(rel_path)
+                if target in known and target != module:
+                    edges.add(target)
+            graph[_module_name(rel_path)] = edges
+        assert any(graph.values()), "依赖图不能为空（防空图假绿）"
+        cycle = _find_cycle(graph)
+        assert cycle is None, f"检测到模块循环依赖: {' -> '.join(cycle)}"
+
+    def test_validators_memory_positive_and_negative_self_check(self) -> None:
+        """验证器正负样本自检：延迟导入 / ``from src import infrastructure`` / 相对导入绕过必红，合法必过。"""
+        ok_domain = ast.parse("import re\nfrom src.domain.exceptions import ValidationError\n")
+        bad_domain = ast.parse("import pydantic\n")
+        assert _iter_full_imports(ok_domain) == ["re", "src.domain.exceptions", "src.domain.exceptions.ValidationError"]
+        assert "pydantic" in _iter_full_imports(bad_domain)
+
+        ok_iface = ast.parse("from src.application.ports.api_contract import ApiContractServicePort\n")
+        bad_lazy = ast.parse("def f():\n    from src.infrastructure.config.api_contract import build_api_contract_service\n")
+        bad_from_src = ast.parse("from src import infrastructure\n")
+        bad_relative = ast.parse("from ....infrastructure.config import api_contract\n")
+        forbidden = ("src.infrastructure",)
+        assert _hits(_iter_full_imports(ok_iface), forbidden) == []
+        assert _hits(_iter_full_imports(bad_lazy), forbidden)
+        assert _hits(_iter_full_imports(bad_from_src), forbidden)
+        assert _hits(_iter_full_imports(bad_relative, "src.interfaces.cli.controllers.contract_controller"), forbidden)
+
+        top_level_ok = ast.parse("import typer\n\ndef f():\n    import yaml\n")
+        top_level_bad = ast.parse("import typer\nimport yaml\n")
+        assert _hits(_top_level_imports(top_level_ok), _CLI_TOP_LEVEL_FORBIDDEN) == []
+        assert _hits(_top_level_imports(top_level_bad), _CLI_TOP_LEVEL_FORBIDDEN) == ["yaml"]
+
+        tree_a = ast.parse("from pkg import b\n")
+        tree_b = ast.parse("from pkg import a\n")
+        graph = {
+            "pkg.a": {"pkg.b"} if "pkg.b" in _top_level_imports(tree_a) else set(),
+            "pkg.b": {"pkg.a"} if "pkg.a" in _top_level_imports(tree_b) else set(),
+        }
+        assert graph == {"pkg.a": {"pkg.b"}, "pkg.b": {"pkg.a"}}
+        assert _find_cycle(graph) is not None
+        assert _find_cycle({"pkg.a": {"pkg.b"}, "pkg.b": set()}) is None
+
+
+class TestCliLightweightWiring:
+    """验证器 B：CLI 两模块顶层零重导入、控制器零 typer、``sanitize_request_id`` 在 ``src/`` 内唯一定义。"""
+
+    @pytest.mark.parametrize("rel_path", (_CLI_CONTROLLER, _CLI_COMMANDS))
+    def test_cli_modules_top_level_zero_heavy_imports(self, rel_path: str) -> None:
+        """两模块顶层（含 ``try`` / ``if`` 块）零重模块导入；函数体内延迟导入不计。"""
+        _, tree = _parse_module(rel_path)
+        assert _hits(_top_level_imports(tree), _CLI_TOP_LEVEL_FORBIDDEN) == [], rel_path
+
+    def test_controller_never_imports_typer(self) -> None:
+        """控制器全文（含函数体）零 ``typer`` 导入。"""
+        _, tree = _parse_module(_CLI_CONTROLLER)
+        assert _hits(_iter_full_imports(tree, _module_name(_CLI_CONTROLLER)), ("typer",)) == []
+
+    def test_sanitize_request_id_defined_exactly_once(self) -> None:
+        """``sanitize_request_id`` 在 ``src/`` 内恰一处 ``def``（唯一真源，零私有重复实现）。"""
+        assert _definition_sites("sanitize_request_id") == ["src/interfaces/api/request_id.py"]
+
+
+def _parse_story_wiring_table() -> list[tuple[str, str]]:
+    """解析本 Story「链路接线断言清单」5 列表（编号 | 组件 | 符号锚 | 验证内容 | 承载测试文件与 AST 定义标识）。"""
+    text = _STORY_PATH.read_text(encoding="utf-8")
+    header = re.search(
+        r"^\|\s*编号\s*\|\s*接线组件\s*/\s*路径\s*\|.+\n\|[-|\s]+\|\n((?:\|.*\n)+)",
+        text,
+        flags=re.MULTILINE,
+    )
+    assert header is not None, "未在故事文件中找到 5 列链路接线断言清单表"
+    rows: list[tuple[str, str]] = []
+    for raw_line in header.group(1).strip().splitlines():
+        cols = [column.strip().strip("`") for column in raw_line.strip().strip("|").split("|")]
+        assert len(cols) == 5, f"接线清单行应有 5 列: {raw_line}"
+        rows.append((cols[0], cols[4]))
+    return rows
+
+
+class TestWiringChecklistBidirectional:
+    """``W-01``~``W-14`` 接线清单逐行显式双向对账：清单行 ↔ 承载定义一一映射，删行或删承载均红。"""
+
+    def test_wiring_rows_frozen_to_14_and_unique_carriers(self) -> None:
+        """编号恰为 ``W-01``~``W-14`` 且承载 (文件, 符号) 两两互异。"""
+        rows = _parse_story_wiring_table()
+        assert tuple(row[0] for row in rows) == _EXPECTED_WIRING_IDS
+        carriers = [row[1] for row in rows]
+        assert len(set(carriers)) == len(carriers), "承载符号在清单行间重复"
+
+    @pytest.mark.parametrize("w_id", _EXPECTED_WIRING_IDS)
+    def test_each_wiring_row_resolves_to_existing_definition(self, w_id: str) -> None:
+        """每行承载文件存在且 ``::def`` / ``::class`` 符号经 AST 定义核验在位。"""
+        rows = dict(_parse_story_wiring_table())
+        anchor = rows[w_id]
+        assert "::" in anchor, f"{w_id} 缺少 :: 分隔符: {anchor}"
+        rel_file, symbol_spec = anchor.split("::", 1)
+        target = _REPO_ROOT / rel_file
+        assert target.is_file(), f"{w_id} 承载文件不存在: {rel_file}"
+        tree = ast.parse(target.read_text(encoding="utf-8"), filename=rel_file)
+        if symbol_spec.startswith("def "):
+            name = symbol_spec[len("def ") :].strip()
+            defined = {node.name for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        elif symbol_spec.startswith("class "):
+            name = symbol_spec[len("class ") :].strip()
+            defined = {node.name for node in ast.walk(tree) if isinstance(node, ast.ClassDef)}
+        else:
+            pytest.fail(f"{w_id} 未知符号锚格式: {symbol_spec}")
+        assert name in defined, f"{w_id} 在 {rel_file} 中未找到定义 {name}"
+
+    def test_every_carrier_class_tests_its_component(self) -> None:
+        """承载类非空壳：每个 ``::class`` 承载至少含 2 个测试方法（防仅挂名不验证）。"""
+        rows = _parse_story_wiring_table()
+        for w_id, anchor in rows:
+            rel_file, symbol_spec = anchor.split("::", 1)
+            if not symbol_spec.startswith("class "):
+                continue
+            class_name = symbol_spec[len("class ") :].strip()
+            tree = ast.parse((_REPO_ROOT / rel_file).read_text(encoding="utf-8"), filename=rel_file)
+            node = next((item for item in ast.walk(tree) if isinstance(item, ast.ClassDef) and item.name == class_name), None)
+            assert node is not None, (w_id, class_name)
+            test_methods = [
+                item
+                for item in node.body
+                if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef) and item.name.startswith("test_")
+            ]
+            assert len(test_methods) >= 2, f"{w_id} 承载类 {class_name} 仅 {len(test_methods)} 个测试方法"

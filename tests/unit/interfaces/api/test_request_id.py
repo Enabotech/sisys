@@ -30,7 +30,7 @@ _SRC = Path(__file__).resolve().parents[4] / "src" / "interfaces" / "api"
 _VALID_FORM = re.compile(r"[\x21-\x7e]{1,128}")
 
 
-class TestSanitizeFunction:
+class TestRequestIdSanitization:
     """``sanitize_request_id``：RFC 9110 可见 ASCII ``[\x21-\x7e]{1,128}``，非 ``None`` 标量先 ``str()``，非法返 ``None``."""
 
     @pytest.mark.parametrize(
