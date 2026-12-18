@@ -12,9 +12,11 @@ from .auto_trigger_events import AutoTriggered
 from .base import DomainEvent
 from .checkpoint_events import CheckpointReached, CheckpointRecovered
 from .compliance_events import (
+    BackupCompletedEvent,
     CrossBorderTransferRequested,
     DataIntegrityViolationEvent,
     DataSovereigntyViolation,
+    EncryptionKeyRotatedEvent,
     IntrusionDetectedEvent,
     MFAChallengeIssuedEvent,
     PIPLDataAccessRequested,
@@ -33,7 +35,11 @@ from .isolation_events import IsolationLevelSwitched
 from .memory_events import MemoryChanged
 from .planning_events import BlmStageCompleted, PlanningStarted, StrategicDeviationWarning
 from .routing_events import RoutingDecided
+from .saga_events import SagaStatusChanged
+from .sandbox_events import SandboxExecutionFailed, SandboxSessionStarted, SandboxSessionTerminated
+from .tool_chain_events import ToolChainExecuted
 from .tool_events import ToolExecuted
+from .tool_schema_events import ToolSchemaValidationFailed
 from .tool_version_events import (
     ToolRolledBack,
     ToolVersionPublished,
@@ -90,6 +96,14 @@ __all__ = [
     "CrossBorderTransferRequested",
     "DataSovereigntyViolation",
     "PIPLDataAccessRequested",
+    "BackupCompletedEvent",
+    "EncryptionKeyRotatedEvent",
+    "SagaStatusChanged",
+    "SandboxExecutionFailed",
+    "SandboxSessionStarted",
+    "SandboxSessionTerminated",
+    "ToolChainExecuted",
+    "ToolSchemaValidationFailed",
     "RAGIndexed",
     "ReportGenerated",
     "WorkflowSubmitted",

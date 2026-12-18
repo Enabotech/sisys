@@ -21,9 +21,17 @@ from typing import Any, Optional, cast
 import pytest
 import yaml
 
-import src.domain.events  # noqa: F401 —— 包级导入即注册（被测行为本身）
+# ``from src.domain.events import ...`` 即触发包级 ``__init__`` 导入（被测的注册行为本身）
 from src.domain.events import DomainEvent
 from src.domain.events.enums import IsolationLevel
+
+
+class _ContractLevel(enum.Enum):
+    """合成样本事件的元素枚举（须定义在模块顶层——``get_type_hints`` 以模块 globals 解析注解）。"""
+
+    LOW = "low"
+    HIGH = "high"
+
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _EVENTS_DIR = _REPO_ROOT / "src" / "domain" / "events"
@@ -142,39 +150,38 @@ class TestContainerTypedRestoration:
         key = "ContractSyntheticContainerEvent"
         uid = uuid.uuid4()
 
-        class _Level(enum.Enum):
-            LOW = "low"
-            HIGH = "high"
-
         @dataclass(frozen=True)
         class _Synthetic(DomainEvent):
             event_type: str = field(default=key, init=False)
             ids: list[uuid.UUID] = field(default_factory=list)
-            mapping: dict[str, _Level] = field(default_factory=dict)
-            pair: tuple[uuid.UUID, _Level] | None = None
+            mapping: dict[str, _ContractLevel] = field(default_factory=dict)
+            pair: tuple[uuid.UUID, _ContractLevel] | None = None
             maybe_ids: Optional[list[uuid.UUID]] = None
             name: str = ""
 
         try:
             assert key in DomainEvent._registry
-            payload: dict[str, Any] = {
+            # 子类专属字段位于 wire 报文的 ``payload`` 下（与 ``to_dict`` 形态一致）
+            data: dict[str, Any] = {
                 "event_id": str(uuid.uuid4()),
                 "event_type": key,
                 "timestamp": datetime.now(UTC).isoformat(),
-                "ids": [str(uid)],
-                "mapping": {"a": "high"},
-                "pair": [str(uid), "low"],
-                "maybe_ids": [str(uid)],
-                "name": "plain",
+                "payload": {
+                    "ids": [str(uid)],
+                    "mapping": {"a": "high"},
+                    "pair": [str(uid), "low"],
+                    "maybe_ids": [str(uid)],
+                    "name": "plain",
+                },
             }
-            restored = cast(Any, DomainEvent.from_dict(payload))
+            restored = cast(Any, DomainEvent.from_dict(data))
             assert restored.ids == [uid] and type(restored.ids) is list
-            assert restored.mapping == {"a": _Level.HIGH}
-            assert restored.pair == (uid, _Level.LOW) and type(restored.pair) is tuple
+            assert restored.mapping == {"a": _ContractLevel.HIGH}
+            assert restored.pair == (uid, _ContractLevel.LOW) and type(restored.pair) is tuple
             assert restored.maybe_ids == [uid]
             assert restored.name == "plain"
-            payload["maybe_ids"] = None
-            assert cast(Any, DomainEvent.from_dict(payload)).maybe_ids is None
+            data["payload"]["maybe_ids"] = None
+            assert cast(Any, DomainEvent.from_dict(data)).maybe_ids is None
         finally:
             DomainEvent._registry.pop(key, None)
 
@@ -195,7 +202,7 @@ class TestContainerTypedRestoration:
                         "event_id": str(uuid.uuid4()),
                         "event_type": key,
                         "timestamp": datetime.now(UTC).isoformat(),
-                        "items": "abc",
+                        "payload": {"items": "abc"},
                     },
                 ),
             )
@@ -216,7 +223,8 @@ def test_channel_double_registration_fifty_six_keys() -> None:
     assert set(yaml_events) == set(ChannelRouter.DEFAULT_MAPPINGS)
     for event_type, mapping in ChannelRouter.DEFAULT_MAPPINGS.items():
         declared = yaml_events[event_type]
-        assert declared["redis_channel"] == mapping.redis_channel, event_type
+        # 可靠通道（RabbitMQ）独占的事件无 redis_channel 键（Mapping.redis_channel 为 None）
+        assert declared.get("redis_channel") == mapping.redis_channel, event_type
         assert declared.get("rabbitmq_routing_key") == mapping.rabbitmq_routing_key, event_type
         assert declared["delivery_mode"] == mapping.delivery_mode.value, event_type
         assert declared["description"] == mapping.description, event_type

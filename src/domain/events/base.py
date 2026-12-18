@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Mapping, MutableMapping, MutableSequence, Sequence
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any, ClassVar, get_args, get_origin, get_type_hints
+from types import UnionType
+from typing import Any, ClassVar, Union, get_args, get_origin, get_type_hints
 
 from src.domain.exceptions import EntityValidationError
 
@@ -367,15 +369,16 @@ class DomainEvent:
 
     @classmethod
     def _deserialize_value(cls, value: Any, target_type: Any) -> Any:
-        """反序列化 payload 值为原始 Python 类型
+        """反序列化 payload 值为原始 Python 类型（精确分派：``None`` → 联合 → 容器 → 标量）
 
-        处理 UUID、datetime、Enum 及容器类型（list、dict），
-        正确处理 uuid.UUID | None 等联合类型。
+        - 联合（``typing.Union`` / ``types.UnionType``）：逐非-``None`` 分支递归，``Optional[容器]`` 由此剥壳
+        - 容器：``list`` / ``MutableSequence`` → ``list``；``tuple``（变长 ``Ellipsis`` / 定长 ``zip``）→ ``tuple``；
+          ``Sequence``（显式排除 ``str`` / ``bytes``——裸字符串不被当作字符序列拆分）→ 不可变 ``tuple``；
+          ``dict`` / ``Mapping`` / ``MutableMapping`` → ``dict``
+        - 标量：``UUID`` / ``datetime`` / ``Enum``
 
-        放行策略（有意宽容）：具体类型分支均有 isinstance(value, str) 守卫——
-        合法往返的序列化值恒为 str（to_dict 保证）；非 str 标量（畸形生产方
-        写入的 int 等）不匹配任何分支时原样透传而非报错，由构造方类型注解
-        与下游消费方兜底。
+        放行策略（有意宽容）：标量分支均有 isinstance(value, str) 守卫——合法往返的序列化值恒为 str
+        （to_dict 保证）；不匹配任何分支的值原样透传而非报错，由构造方类型注解与下游消费方兜底。
         """
         if value is None:
             return None
@@ -383,8 +386,7 @@ class DomainEvent:
         origin = get_origin(target_type)
         args = get_args(target_type)
 
-        # Handle Optional / Union types: try each arg in order
-        if origin is not None:
+        if origin in (Union, UnionType):
             for arg in args:
                 if arg is type(None):
                     continue
@@ -392,21 +394,27 @@ class DomainEvent:
                     return cls._deserialize_value(value, arg)
                 except (ValueError, TypeError):
                     continue
-            # If no arg matched, return as-is
             return value
 
-        # Concrete types
+        if origin in (list, MutableSequence) and isinstance(value, list):
+            return [cls._deserialize_value(item, args[0] if args else Any) for item in value]
+        if origin is tuple and isinstance(value, list):
+            if len(args) == 2 and args[1] is Ellipsis:
+                return tuple(cls._deserialize_value(item, args[0]) for item in value)
+            if args and len(args) == len(value):
+                return tuple(cls._deserialize_value(item, arg) for item, arg in zip(value, args))
+            return value
+        if origin is Sequence and isinstance(value, list) and not isinstance(value, (str, bytes, bytearray)):
+            return tuple(cls._deserialize_value(item, args[0] if args else Any) for item in value)
+        if origin in (dict, Mapping, MutableMapping) and isinstance(value, dict):
+            key_type = args[0] if args else Any
+            val_type = args[1] if args else Any
+            return {cls._deserialize_value(k, key_type): cls._deserialize_value(v, val_type) for k, v in value.items()}
+
         if target_type is uuid.UUID and isinstance(value, str):
             return uuid.UUID(value)
         if target_type is datetime and isinstance(value, str):
             return datetime.fromisoformat(value)
         if isinstance(target_type, type) and issubclass(target_type, Enum) and isinstance(value, str):
             return target_type(value)
-        if origin is list and isinstance(value, list):
-            item_type = args[0] if args else Any
-            return [cls._deserialize_value(item, item_type) for item in value]
-        if origin is dict and isinstance(value, dict):
-            key_type = args[0] if args else Any
-            val_type = args[1] if args else Any
-            return {cls._deserialize_value(k, key_type): cls._deserialize_value(v, val_type) for k, v in value.items()}
         return value

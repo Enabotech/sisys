@@ -359,7 +359,7 @@ class TestSAPProtocolVersionErrorConstruction:
     def test_non_string_version_converted_via_repr(self) -> None:
         """非字符串原始值经 repr() 转为字符串。"""
         cls = _load_protocol_version_error()
-        error = cls(1.0, ("1.0",))  # type: ignore[arg-type]
+        error = cls(1.0, ("1.0",))
         assert isinstance(error.context["protocol_version"], str)
         assert error.context["protocol_version"] == "1.0"
 
