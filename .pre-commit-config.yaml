@@ -140,37 +140,38 @@ repos:
         # 强制检测：防止密钥、密码、Token 等敏感信息提交
 
   # =========================================
-  # SDD 工具链验证（Story 0.1 验收标准 - 强制）
+  # SDD 工具链验证（Story 0.1 验收标准 - 强制；Story 7-6 修复路径与触发条件）
   # =========================================
   - repo: local
     hooks:
       - id: validate-schemas
-        name: "验证领域事件 Schema"
+        name: "验证 API 契约与领域事件注册"
         entry: poetry run python scripts/tools/validate_schemas.py
         language: system
-        types: [python]
         pass_filenames: false
-        stages: [push]
+        stages: [pre-push]
         verbose: true
-        # 强制验证：领域事件 Schema 符合 Pydantic 模型
+        # 强制验证：串联 R2 ApiContractServicePort.check_spec（主规范严格口径 + 嵌入规范宽松口径）
+        # 与领域事件包级注册 53 事件；不带 types: [python]——纯 docs/api/*.yaml 改动同样触发
 
       - id: validate-openapi
         name: "验证 OpenAPI 规范"
-        entry: poetry run openapi-spec-validator openapi/openapi.yaml
+        entry: poetry run openapi-spec-validator docs/api/openapi.yaml docs/api/openapi-embedding.yaml docs/api/baselines/openapi-v0.1.0.yaml
         language: system
         pass_filenames: false
-        stages: [push]
+        stages: [pre-push]
         verbose: true
-        # 强制验证：OpenAPI 3.1 规范符合性
+        # 强制验证：主规范 / 嵌入微服务规范 / 首版基线的 OAS 3.1 结构符合性
 
       - id: pytest-bdd
-        name: "运行 BDD 验收测试"
-        entry: poetry run pytest tests/features/ --bdd-verbose
+        name: "收集 BDD 验收测试"
+        entry: poetry run pytest -o addopts= --strict-markers tests/acceptance --collect-only -q -p no:cacheprovider
         language: system
         pass_filenames: false
-        stages: [push]
+        stages: [pre-push]
         verbose: true
-        # 强制验证：Gherkin 验收测试通过
+        # 强制验证：Gherkin 场景与步骤绑定可收集（-o addopts= 绕过全局 --cov/-n auto；
+        # 全量 BDD 执行由 CI 承载）
 
 # =========================================
 # CI-specific configuration

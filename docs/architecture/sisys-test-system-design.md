@@ -584,7 +584,15 @@ class TestMyPortContract:
 | `test_port_contract_auth_security.py` | 认证安全端口 |
 | `test_port_contract_agent_engine.py` | Agent 引擎端口 |
 | `test_port_contract_workflow_engine.py` | 工作流引擎端口 |
-| `test_api_contract_*.py` | API 契约（audit/rbac/equilibrium） |
+| `test_api_contract_*.py` | API 契约（audit/rbac/equilibrium/accessibility/summary 等 16 个领域契约） |
+| `test_api_contract_openapi_conformance.py` | 静态规范 `docs/api/openapi.yaml` 结构纯净度 L1–L8、冻结常量（operationId 全表 / `S(op)` / 待实现白名单）与 AC-1 门禁（Story 7-6） |
+| `test_api_contract_openapi_runtime_drift.py` | 运行时 `create_app().openapi()` ↔ 静态规范双向零漂移与 400/401/403/429/500 行为一致性（Story 7-6） |
+| `test_api_contract_openapi_runtime{,_auth}.py` | Schemathesis 运行态契约：匿名层 72 操作 / 认证层 56 操作 Positive + 四桶 Negative + 行为一致性九类（Story 7-6；共享运行态 `tests/contracts/_schemathesis_runtime.py`） |
+| `test_api_contract_compatibility.py` | 向后兼容门禁：基线 `docs/api/baselines/openapi-v0.1.0.yaml` SHA-256 锁定、15 类破坏性变更检出（Story 7-6） |
+| `test_database_contract_alembic.py` | Alembic 全链往返与 ORM ↔ 迁移四维分层对账（Story 7-6） |
+| `test_event_contract_registry.py` / `test_sap_contract_message.py` | 领域事件 53 全量注册与类型化还原 / SAP 消息 16 字段与协议版本兼容（Story 7-6） |
+
+**执行入口**：`make validate-contracts`（`tests/contracts/test_api_contract_*.py`，进程内 ASGI——Schemathesis 以静态规范为契约源驱动真实 `create_app()`，不依赖 `localhost:8000`）与 `make test-contracts`（`tests/contracts/` 全量）；规范校验与兼容门禁另有 CLI `sisys contract check|compat|diff`（`--dry-run` 零装配预览、`--format json|table|pretty|accessible`）。
 
 ### 6.4 验收测试（tests/acceptance/）
 
@@ -852,9 +860,11 @@ def verify_consumer(event_loop, rabbitmq_consumer):
 | mypy | 类型检查 | commit |
 | bandit | 安全扫描 | commit |
 | detect-secrets | 密钥检测 | commit |
-| validate-schemas | 领域事件 Schema 验证 | push |
-| validate-openapi | OpenAPI 3.1 规范验证 | push |
-| pytest-bdd | BDD 验收测试 | push |
+| validate-schemas | API 契约校验薄入口 `scripts/tools/validate_schemas.py`：R2 `ApiContractServicePort.check_spec`（主规范严格 + 嵌入规范宽松）+ 领域事件包级注册 53；不带 `types: [python]`，纯 `docs/api/*.yaml` 改动同样触发 | pre-push |
+| validate-openapi | `openapi-spec-validator` 校验主规范 / 嵌入规范 / 首版基线三份 OAS 3.1 文档 | pre-push |
+| pytest-bdd | `tests/acceptance` 收集（`-o addopts= --strict-markers --collect-only`，绕过全局 `--cov`/`-n auto`；全量 BDD 由 CI 承载） | pre-push |
+
+> Story 7-6 修复：原 `validate-openapi` 指向不存在的 `openapi/openapi.yaml`、`pytest-bdd` 指向不存在的 `tests/features/` 并携带无效 `--bdd-verbose`、`validate-schemas` 带 `types: [python]` 致纯规范改动永不触发——三钩子路径、触发条件与阶段由 `tests/unit/architecture/test_arch_api_contract.py::TestToolchainHooksReachable` 守卫。Makefile 同步：`validate-schemas` / `validate-openapi` / `validate-contracts` / `test-contracts` / `test-bdd` 统一经 `$(POETRY) run` 并指向真实路径。
 
 ---
 
@@ -869,15 +879,16 @@ def verify_consumer(event_loop, rabbitmq_consumer):
 | domain | ≥90% | 核心业务逻辑，零容忍未测试路径 |
 | application | ≥85% | 用例编排，高价值业务流 |
 | infrastructure | ≥75% | 适配器层，部分外部服务行为难以测试 |
-| interfaces | ≥70% | API 路由，依赖框架行为 |
+| interfaces | ≥85% | 接口适配（Story 7-6 摸底实测 96% 达标后由 ≥70% 增设为独立档位，清偿 7-4-OD-25 / 7-5-OD-6） |
 | **overall** | **≥80%** | **系统级质量基线** |
 
-**对标优化**：由于 `pytest-cov` 的 `--cov-fail-under` 不支持按模块设置不同阈值（[GitHub Issue #728](https://github.com/pytest-dev/pytest-cov/issues/728)），规划创建自定义 CI 覆盖率门禁脚本：
+**对标优化**：由于 `pytest-cov` 的 `--cov-fail-under` 不支持按模块设置不同阈值（[GitHub Issue #728](https://github.com/pytest-dev/pytest-cov/issues/728)），CI 以 `scripts/check_coverage_gates.py` 执行分层门禁（唯一真源 `COVERAGE_GATES`，由 `tests/unit/architecture/test_arch_api_contract.py::TestCoverageGatesInterfacesTier` 守卫）：
 
 ```bash
-# 规划：分层覆盖率检查脚本
 coverage report --include="src/domain/*" --fail-under=90
 coverage report --include="src/application/*" --fail-under=85
+coverage report --include="src/infrastructure/*" --fail-under=75
+coverage report --include="src/interfaces/*" --fail-under=85
 coverage report --include="src/*" --fail-under=80
 ```
 

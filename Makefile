@@ -93,22 +93,31 @@ hooks-validate: hooks-run validate-schemas validate-openapi
 # -----------------------------------------------------------------------------
 # SDD 工具链验证（Story 0.1 验收标准）
 # -----------------------------------------------------------------------------
-.PHONY: validate-schemas validate-openapi validate-contracts sdd-validate
+# Story 7-6：统一经 $(POETRY) run，路径修正为真实规范文件，契约测试改为进程内 ASGI
+.PHONY: validate-schemas validate-openapi validate-contracts test-contracts sdd-validate
 
 validate-schemas:
-	@echo "🔍 验证领域事件 Schema..."
-	$(PYTHON) scripts/tools/validate_schemas.py
-	@echo "✅ Schema 验证通过"
+	@echo "🔍 验证 API 契约与领域事件注册..."
+	$(POETRY) run python scripts/tools/validate_schemas.py
+	@echo "✅ 契约与事件注册验证通过"
 
 validate-openapi:
 	@echo "🔍 验证 OpenAPI 规范..."
-	$(OPENAPI_VALIDATOR) openapi/openapi.yaml
-	@echo "✅ OpenAPI 验证通过"
+	$(POETRY) run openapi-spec-validator docs/api/openapi.yaml docs/api/openapi-embedding.yaml docs/api/baselines/openapi-v0.1.0.yaml
+	@echo "✅ OpenAPI 规范验证通过"
 
+# 进程内 ASGI 契约测试（Schemathesis 以静态规范为契约源驱动真实 create_app()，不依赖 localhost:8000）
+# Schemathesis CLI 等价命令：poetry run schemathesis run --experimental openapi-3.1 docs/api/openapi.yaml
+# （不加 --fixups fast_api：该 fixup 破坏 OAS 3.1 exclusiveMinimum；运行态细节见 tests/contracts/_schemathesis_runtime.py）
 validate-contracts:
 	@echo "🔍 执行 API 契约测试..."
-	$(SCHEMATHESIS) run http://localhost:8000/openapi.json --checks all
+	$(POETRY) run pytest tests/contracts/test_api_contract_*.py
 	@echo "✅ 契约测试通过"
+
+# 全量契约测试（含事件 / 端口 / 数据库契约）
+test-contracts:
+	@echo "🧪 运行全部契约测试..."
+	$(POETRY) run pytest tests/contracts/
 
 sdd-validate: validate-schemas validate-openapi
 	@echo "✅ SDD 规范验证全部通过"
@@ -258,7 +267,7 @@ code-quality: lint format-check type-check
 # -----------------------------------------------------------------------------
 # 测试（Story 0.2 验收标准 - 阶段 2）
 # -----------------------------------------------------------------------------
-.PHONY: test test-cov test-cov-html test-cov-domain test-cov-application test-cov-infrastructure test-cov-gates test-unit test-integration test-e2e pytest
+.PHONY: test test-cov test-cov-html test-cov-domain test-cov-application test-cov-infrastructure test-cov-gates test-unit test-integration test-e2e test-contracts test-bdd pytest
 
 test: pytest
 
@@ -312,10 +321,11 @@ test-e2e:
 	@echo "🧪 运行 E2E 测试..."
 	$(POETRY) run pytest tests/e2e/
 
-# SDD 验收测试（Story 0.1 验收标准）
+# SDD 验收测试（Story 0.1 验收标准；Story 7-6 修正路径——Gherkin 场景位于 tests/acceptance/，
+# pytest-bdd 无 --bdd-verbose 选项）
 test-bdd:
 	@echo "🧪 运行 BDD 验收测试..."
-	$(POETRY) run pytest tests/features/ --bdd-verbose
+	$(POETRY) run pytest tests/acceptance/ -v
 
 # -----------------------------------------------------------------------------
 # 安全扫描（Story 0.2 验收标准 - 阶段 4）
@@ -866,9 +876,10 @@ help:
 	@echo "  make hooks-validate - 预提交 Hooks 完整验证"
 	@echo ""
 	@echo "🔍 SDD 规范验证:"
-	@echo "  make validate-schemas   - 验证领域事件 Schema"
-	@echo "  make validate-openapi   - 验证 OpenAPI 规范"
-	@echo "  make validate-contracts - 执行 API 契约测试"
+	@echo "  make validate-schemas   - 验证 API 契约与领域事件注册"
+	@echo "  make validate-openapi   - 验证 OpenAPI 规范（主规范/嵌入规范/基线）"
+	@echo "  make validate-contracts - 执行 API 契约测试（进程内 ASGI）"
+	@echo "  make test-contracts     - 运行全部契约测试"
 	@echo "  make sdd-validate       - 执行所有 SDD 验证"
 	@echo ""
 	@echo "🔧 代码质量:"

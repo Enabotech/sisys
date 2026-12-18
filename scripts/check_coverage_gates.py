@@ -5,6 +5,7 @@
     - domain: ≥90%（核心业务逻辑，零容忍未测试路径）
     - application: ≥85%（用例编排，高价值业务流）
     - infrastructure: ≥75%（集成依赖多，容忍外部适配边界）
+    - interfaces: ≥85%（接口适配——Story 7-6 摸底实测 96% 达标后增设，清偿 7-4-OD-25 / 7-5-OD-6）
     - overall: ≥80%（系统级质量基线）
 
 使用：
@@ -25,6 +26,15 @@ from __future__ import annotations
 
 import subprocess
 import sys
+
+#: 分层门禁清单：(路径, 阈值, 描述)
+COVERAGE_GATES: tuple[tuple[str, int, str], ...] = (
+    ("src/domain", 90, "核心业务逻辑"),
+    ("src/application", 85, "用例编排"),
+    ("src/infrastructure", 75, "基础设施适配"),
+    ("src/interfaces", 85, "接口适配"),
+    ("src", 80, "系统整体"),
+)
 
 
 def check_coverage(path: str, threshold: int) -> tuple[bool, float]:
@@ -63,12 +73,7 @@ def main():
     print("分层覆盖率门禁检查")
     print("=" * 60)
 
-    checks = [
-        ("src/domain", 90, "核心业务逻辑"),
-        ("src/application", 85, "用例编排"),
-        ("src/infrastructure", 75, "基础设施适配"),
-        ("src", 80, "系统整体"),
-    ]
+    checks = COVERAGE_GATES
 
     results = []
     all_pass = True
